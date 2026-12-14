@@ -1,0 +1,484 @@
+// 极简 mock API：http://127.0.0.1:13901
+// 用法：node scripts/mock-server.mjs
+// 配合 vite dev：CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
+import { deflateSync } from 'node:zlib'
+import { createServer } from 'node:http'
+
+const PORT = 13901
+
+// ---------- 内存文件树 ----------
+// dirs: Map<dirPath, Map<name, item>>
+const now = Date.now()
+const iso = (offsetDays = 0) => new Date(now - offsetDays * 86400e3).toISOString()
+
+function file(name, size, ageDays = 1) {
+  return { name, kind: 'file', size, modified: iso(ageDays), content_hash: `hash-${name}` }
+}
+function dir(name, ageDays = 3) {
+  return { name, kind: 'dir', size: 0, modified: iso(ageDays) }
+}
+
+const dirs = new Map()
+function ensureDir(path) {
+  if (!dirs.has(path)) dirs.set(path, new Map())
+  return dirs.get(path)
+}
+function parentOf(path) {
+  if (path === '/') return null
+  const idx = path.lastIndexOf('/')
+  return idx <= 0 ? '/' : path.slice(0, idx)
+}
+function baseName(path) {
+  const t = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+  const idx = t.lastIndexOf('/')
+  return idx === -1 ? t : t.slice(idx + 1)
+}
+function addFile(path, size, ageDays) {
+  const parent = ensureDir(parentOf(path))
+  parent.set(baseName(path), file(baseName(path), size, ageDays))
+}
+function addDir(path, ageDays) {
+  ensureDir(path)
+  const parent = ensureDir(parentOf(path))
+  parent.set(baseName(path), dir(baseName(path), ageDays))
+}
+
+// 根目录
+addDir('/文档', 0.5)
+addDir('/图片', 2)
+addDir('/音乐', 5)
+addDir('/视频', 1)
+addDir('/备份', 10)
+addFile('/readme.txt', 1024 * 3, 0.2)
+addFile('/年度总结.md', 45 * 1024, 0.1)
+
+// /文档
+addFile('/文档/工作计划.txt', 18 * 1024, 0.3)
+addFile('/文档/会议记录.md', 12 * 1024, 1.2)
+addFile('/文档/预算表.csv', 2048 * 1024, 2)
+addDir('/文档/项目报告', 1)
+addFile('/文档/项目报告/阶段一.pdf', 5 * 1024 * 1024, 1.5)
+addFile('/文档/项目报告/阶段二.pdf', 7 * 1024 * 1024, 0.8)
+
+// /图片
+addFile('/图片/风景.jpg', 4 * 1024 * 1024, 0.4)
+addFile('/图片/猫.png', 2 * 1024 * 1024, 3)
+addFile('/图片/壁纸.webp', 6 * 1024 * 1024, 7)
+addDir('/图片/旅行', 4)
+addFile('/图片/旅行/beach.jpg', 8 * 1024 * 1024, 4)
+
+// /音乐
+addFile('/音乐/demo.mp3', 9 * 1024 * 1024, 2)
+addFile('/音乐/无损.flac', 40 * 1024 * 1024, 6)
+
+// /视频
+addFile('/视频/演示.mp4', 120 * 1024 * 1024, 1.1)
+
+let loggedIn = true
+const account = 'mock_user@139.com'
+
+// ---------- SSE ----------
+const sseClients = new Set()
+function sseSend(obj) {
+  const data = `data: ${JSON.stringify(obj)}\n\n`
+  for (const res of sseClients) res.write(data)
+}
+
+const transfers = new Map() // id -> task
+let taskSeq = 0
+
+function makeTask(name, total, kind) {
+  const id = `mock-${kind}-${++taskSeq}`
+  const task = { id, kind, name, total, processed: 0, confirmed: false, status: 'running', error: null }
+  transfers.set(id, task)
+  // 模拟进度：~2s 完成
+  const steps = 10
+  let step = 0
+  const timer = setInterval(() => {
+    step += 1
+    if (step >= steps) {
+      task.processed = total
+      task.status = 'completed'
+      sseSend({ ...task })
+      clearInterval(timer)
+    } else {
+      task.processed = Math.round((total * step) / steps)
+      sseSend({ ...task })
+    }
+  }, 200)
+  return task
+}
+
+// 演示任务（启动 2s 后推送一次完整进度演示）
+setTimeout(() => {
+  makeTask('演示_云端备份.mp4', 88 * 1024 * 1024, 'upload')
+}, 2000)
+
+// ---------- 1x1 PNG（thumb/preview 用） ----------
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    t[n] = c
+  }
+  return t
+})()
+function crc32(buf) {
+  let c = ~0
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8)
+  return ~c >>> 0
+}
+function chunk(type, data) {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length)
+  const t = Buffer.from(type, 'ascii')
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(Buffer.concat([t, data])))
+  return Buffer.concat([len, t, data, crc])
+}
+function tinyPng(r, g, b) {
+  const w = 64
+  const h = 64
+  const raw = Buffer.alloc((w * 3 + 1) * h)
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0
+    for (let x = 0; x < w; x++) {
+      const i = y * (w * 3 + 1) + 1 + x * 3
+      raw[i] = Math.round(r * (y / h) + 133 * (1 - y / h))
+      raw[i + 1] = Math.round(g * (y / h) + 131 * (1 - y / h))
+      raw[i + 2] = Math.round(b * (y / h) + 235 * (1 - y / h))
+    }
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2 // RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+// ---------- HTTP ----------
+const json = (res, code, obj) => {
+  const body = JSON.stringify(obj)
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(body)
+}
+const ok = (res, obj = { ok: true }) => json(res, 200, obj)
+const bad = (res, code, msg, errorCode = code) => json(res, code, { code: errorCode, message: msg })
+
+function listDir(path, page, pageSize) {
+  const map = dirs.get(path)
+  if (!map) return null
+  const items = [...map.values()].sort((a, b) =>
+    a.kind === b.kind ? a.name.localeCompare(b.name, 'zh-Hans-CN') : a.kind === 'dir' ? -1 : 1,
+  )
+  const start = (page - 1) * pageSize
+  return { path, total: items.length, items: items.slice(start, start + pageSize) }
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+  })
+}
+
+function readJson(req) {
+  return readBody(req).then((buf) => {
+    try {
+      return JSON.parse(buf.toString('utf8') || '{}')
+    } catch {
+      return {}
+    }
+  })
+}
+
+function exists(path) {
+  if (dirs.has(path)) return true
+  const parent = dirs.get(parentOf(path))
+  return Boolean(parent?.has(baseName(path)))
+}
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`)
+  const p = url.pathname
+  const q = url.searchParams
+
+  // CORS（便于任意端口前端调试）
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204)
+    return res.end()
+  }
+
+  try {
+    // ---------- auth ----------
+    if (p === '/api/auth/status') {
+      return ok(res, {
+        logged_in: loggedIn,
+        account: loggedIn ? account : null,
+        token_expire_time: new Date(now + 20 * 3600e3).toISOString(),
+        refresh_due: new Date(now + 3600e3).toISOString(),
+      })
+    }
+    if (p === '/api/auth/login' && req.method === 'POST') {
+      const body = await readJson(req)
+      const token = String(body.token ?? '')
+      if (!token.trim()) return bad(res, 400, 'token 不能为空')
+      if (token.length < 10) return bad(res, 400, 'token 看起来无效（过短）')
+      loggedIn = true
+      return ok(res)
+    }
+    if (p === '/api/auth/logout' && req.method === 'POST') {
+      loggedIn = false
+      return ok(res)
+    }
+
+    // ---------- files ----------
+    if (p === '/api/files/list') {
+      const path = q.get('path') || '/'
+      const page = Math.max(1, Number(q.get('page') || 1))
+      const pageSize = Math.max(1, Number(q.get('page_size') || 500))
+      const result = listDir(path, page, pageSize)
+      if (!result) return bad(res, 404, `目录不存在：${path}`)
+      return ok(res, result)
+    }
+    if (p === '/api/files/mkdir' && req.method === 'POST') {
+      const body = await readJson(req)
+      const path = String(body.path ?? '').replace(/\/+$/, '') || '/'
+      if (!path.startsWith('/')) return bad(res, 400, '路径必须以 / 开头')
+      // mkdir_all 语义
+      const segs = path.split('/').filter(Boolean)
+      let acc = ''
+      for (const s of segs) {
+        acc += `/${s}`
+        if (!dirs.has(acc)) addDir(acc, 0)
+      }
+      return ok(res)
+    }
+    if (p === '/api/files/rename' && req.method === 'POST') {
+      const body = await readJson(req)
+      const source = String(body.source ?? '')
+      const targetName = String(body.target_name ?? '').trim()
+      if (!targetName) return bad(res, 400, 'target_name 不能为空')
+      const parentPath = parentOf(source)
+      const parent = dirs.get(parentPath)
+      const oldName = baseName(source)
+      if (!parent || !parent.has(oldName)) return bad(res, 404, `源不存在：${source}`)
+      if (parent.has(targetName) && targetName !== oldName) {
+        if (!body.force) return bad(res, 409, `目标已存在：${targetName}`, 'conflict')
+        parent.delete(targetName) // force：直接顶掉旧目标（mock 层面）
+      }
+      const item = parent.get(oldName)
+      parent.delete(oldName)
+      item.name = targetName
+      parent.set(targetName, item)
+      // 目录重命名：重key目录及其所有后代
+      if (dirs.has(source)) {
+        const newSource = parentPath === '/' ? `/${targetName}` : `${parentPath}/${targetName}`
+        for (const [k, v] of [...dirs.entries()].filter(([k2]) => k2 === source || k2.startsWith(`${source}/`))) {
+          dirs.delete(k)
+          dirs.set(newSource + k.slice(source.length), v)
+        }
+      }
+      return ok(res)
+    }
+    if ((p === '/api/files/move' || p === '/api/files/copy') && req.method === 'POST') {
+      const body = await readJson(req)
+      const sources = Array.isArray(body.sources) ? body.sources : []
+      const targetDir = String(body.target_dir ?? '')
+      if (!dirs.has(targetDir)) return bad(res, 404, `目标目录不存在：${targetDir}`)
+      const targetParent = dirs.get(targetDir)
+      const isCopy = p === '/api/files/copy'
+      for (const src of sources) {
+        const parent = dirs.get(parentOf(src))
+        const name = baseName(src)
+        const item = parent?.get(name)
+        if (!item) return bad(res, 404, `源不存在：${src}`)
+        if (targetDir === src || targetDir.startsWith(`${src === '/' ? '' : src}/`)) {
+          return bad(res, 400, '不能移动/复制到自身或其子目录')
+        }
+        const existing = targetParent.get(name)
+        if (existing) {
+          if (isCopy) {
+            const identical =
+              existing.kind === 'file' && item.kind === 'file' && existing.content_hash === item.content_hash
+            if (body.allow_file_conflict !== true && !identical) {
+              return bad(res, 409, `目标已存在同名：${name}`, 'conflict')
+            }
+          } else if (existing.kind === 'file' && item.kind === 'file') {
+            return bad(res, 409, `目标已存在同名：${name}`, 'conflict')
+          }
+        }
+        targetParent.set(name, isCopy ? { ...item, name } : item)
+        if (dirs.has(src)) {
+          const dst = targetDir === '/' ? `/${name}` : `${targetDir}/${name}`
+          dirs.set(dst, dirs.get(src))
+          if (!isCopy) dirs.delete(src)
+        }
+        if (!isCopy) parent.delete(name)
+      }
+      return ok(res)
+    }
+    if (p === '/api/files/delete' && req.method === 'POST') {
+      const body = await readJson(req)
+      const path = String(body.path ?? '')
+      if (dirs.has(path)) {
+        if (!body.recursive) return bad(res, 400, '目录需 recursive')
+        dirs.delete(path)
+      }
+      const parent = dirs.get(parentOf(path))
+      if (!parent?.has(baseName(path))) return bad(res, 404, `不存在：${path}`)
+      parent.delete(baseName(path))
+      return ok(res)
+    }
+
+    // ---------- downloads ----------
+    if (p === '/api/downloads' && req.method === 'POST') {
+      const body = await readJson(req)
+      const remotePath = String(body.remote_path ?? '')
+      if (!exists(remotePath)) return bad(res, 404, `不存在：${remotePath}`)
+      const task = makeTask(baseName(remotePath), 20 * 1024 * 1024, 'download')
+      return ok(res, { task_id: task.id })
+    }
+    if (p.startsWith('/api/downloads/') && req.method === 'GET') {
+      const id = decodeURIComponent(p.slice('/api/downloads/'.length))
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="mock-download.txt"`,
+      })
+      return res.end(`Cirrus mock download content for task ${id}\n`)
+    }
+    if (p.startsWith('/api/downloads/') && req.method === 'DELETE') return ok(res)
+
+    // ---------- transfers ----------
+    if (p === '/api/transfers') {
+      const all = [...transfers.values()]
+      return ok(res, {
+        active: all.filter((t) => t.status === 'running'),
+        finished: all.filter((t) => t.status !== 'running'),
+      })
+    }
+    if (p.startsWith('/api/transfers/') && req.method === 'DELETE') {
+      const id = decodeURIComponent(p.slice('/api/transfers/'.length))
+      const t = transfers.get(id)
+      if (t) {
+        t.status = 'cancelled'
+        sseSend({ ...t })
+      }
+      return ok(res)
+    }
+
+    // ---------- events (SSE) ----------
+    if (p === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      })
+      res.write(`: connected\n\n`)
+      sseClients.add(res)
+      const hb = setInterval(() => res.write(`: ping\n\n`), 15000)
+      req.on('close', () => {
+        clearInterval(hb)
+        sseClients.delete(res)
+      })
+      return
+    }
+
+    // ---------- upload ----------
+    if (p === '/api/upload' && req.method === 'POST') {
+      const body = await readBody(req)
+      // 粗略解析 multipart 中的 filename，生成对应 mock 任务
+      const text = body.toString('latin1')
+      const names = [...text.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
+      if (!names.length) return bad(res, 400, '未找到文件字段')
+      for (const n of names) {
+        makeTask(decodeURIComponent(n), 15 * 1024 * 1024, 'upload')
+      }
+      return ok(res, { received: names.length })
+    }
+    if (p === '/api/upload/local' && req.method === 'POST') {
+      const body = await readJson(req)
+      const localPath = String(body.local_path ?? '')
+      if (!localPath.trim()) return bad(res, 400, 'local_path 不能为空')
+      makeTask(localPath.split(/[\\/]/).pop() || 'local.bin', 12 * 1024 * 1024, 'upload')
+      return ok(res)
+    }
+
+    // ---------- sync ----------
+    if (p === '/api/sync/plan' && req.method === 'POST') {
+      const body = await readJson(req)
+      const src = `${body.source?.type ?? 'cloud'}:${body.source?.path ?? ''}`
+      const actions = [
+        { action: 'copy', source: `${src}/工作计划.txt`, dest: `/工作计划.txt`, size: 18 * 1024 },
+        { action: 'copy', source: `${src}/风景.jpg`, dest: `/风景.jpg`, size: 4 * 1024 * 1024 },
+        { action: 'skip', source: `${src}/无损.flac`, dest: '-', size: 40 * 1024 * 1024, note: '已存在且一致' },
+        ...(body.options?.delete ? [{ action: 'delete', source: '/过期数据/', dest: '-', size: 0 }] : []),
+      ]
+      return ok(res, { plan_id: `plan-${++taskSeq}`, actions })
+    }
+    if (p === '/api/sync/execute' && req.method === 'POST') {
+      const body = await readJson(req)
+      const planId = String(body.plan_id ?? '')
+      if (!planId) return bad(res, 400, 'plan_id 不能为空')
+      // kind=sync 的 SSE 进度事件（id=plan_id）
+      const total = 6
+      let step = 0
+      const timer = setInterval(() => {
+        step += 1
+        const done = step >= total
+        sseSend({
+          id: planId,
+          kind: 'sync',
+          name: '同步任务',
+          total: total * 1024 * 1024,
+          processed: Math.min(step, total) * 1024 * 1024,
+          confirmed: false,
+          status: done ? 'completed' : 'running',
+          error: null,
+        })
+        if (done) clearInterval(timer)
+      }, 350)
+      return ok(res)
+    }
+
+    // ---------- system / media ----------
+    if (p === '/api/system/info') {
+      return ok(res, {
+        version: '0.1.0-mock',
+        port: PORT,
+        cache_dir: 'C:\\Users\\user\\AppData\\Local\\cirrus\\cache',
+        logged_in: loggedIn,
+      })
+    }
+    if (p === '/api/system/clear-cache' && req.method === 'POST') return ok(res)
+    if (p === '/api/thumb' || p === '/api/preview') {
+      const path = q.get('path') || ''
+      const isText = /\.(txt|md|csv)$/i.test(path)
+      if (isText && p === '/api/preview') {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+        return res.end(`Cirrus mock 预览内容：${path}\n这是一个用于验证文本预览的示例文件。\n`.repeat(8))
+      }
+      res.writeHead(200, { 'Content-Type': 'image/png' })
+      return res.end(tinyPng(103, 101, 198))
+    }
+
+    bad(res, 404, `mock 未实现：${req.method} ${p}`)
+  } catch (err) {
+    bad(res, 500, `mock 内部错误：${err?.message ?? err}`)
+  }
+})
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`[mock] Cirrus mock API listening on http://127.0.0.1:${PORT}`)
+})

@@ -1,0 +1,120 @@
+//! REST API 路由、静态资源（rust-embed 嵌入的前端）与 SPA 回退。
+
+pub mod auth;
+pub mod downloads;
+pub mod events;
+pub mod files;
+pub mod media;
+pub mod sync;
+pub mod system;
+pub mod transfers;
+pub mod upload;
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{header, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::Router;
+use rust_embed::RustEmbed;
+use tower_http::trace::TraceLayer;
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// 前端构建产物：release 下嵌入二进制，debug 下从磁盘动态读取。
+/// 目录当前仅含 `.gitkeep`（前端由前端团队构建）。
+#[derive(RustEmbed)]
+#[folder = "../../frontend/dist"]
+struct Assets;
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/auth/status", get(auth::status))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/files/list", get(files::list))
+        .route("/api/files/mkdir", post(files::mkdir))
+        .route("/api/files/rename", post(files::rename))
+        .route("/api/files/move", post(files::move_entries))
+        .route("/api/files/copy", post(files::copy))
+        .route("/api/files/delete", post(files::delete))
+        .route("/api/downloads", post(downloads::create))
+        .route(
+            "/api/downloads/{id}",
+            get(downloads::serve).delete(downloads::remove),
+        )
+        .route("/api/upload", post(upload::multipart))
+        .route("/api/upload/local", post(upload::local))
+        .route("/api/transfers", get(transfers::list))
+        .route("/api/transfers/{id}", delete(transfers::cancel))
+        .route("/api/events", get(events::sse))
+        .route("/api/sync/plan", post(sync::plan))
+        .route("/api/sync/execute", post(sync::execute))
+        .route("/api/preview", get(media::preview))
+        .route("/api/thumb", get(media::thumb))
+        .route("/api/system/info", get(system::info))
+        .route("/api/system/clear-cache", post(system::clear_cache))
+        .fallback(fallback)
+        // 上传走 multipart 大文件，放开 axum 默认 2MB 限制。
+        .layer(DefaultBodyLimit::disable())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// 非 `/api` 的 GET 请求：优先返回嵌入的静态文件，否则回退 `index.html`
+/// （SPA 前端路由）；前端未构建时返回占位页。
+async fn fallback(req: Request) -> Response {
+    let path = req.uri().path();
+    if path.starts_with("/api/") {
+        return ApiError::not_found("接口不存在").into_response();
+    }
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let rel = path.trim_start_matches('/');
+    if !rel.is_empty()
+        && let Some(file) = Assets::get(rel) {
+            return static_file(file.data, rel, "public, max-age=3600");
+        }
+    match Assets::get("index.html") {
+        Some(file) => static_file(file.data, "index.html", "no-cache"),
+        None => placeholder_page(),
+    }
+}
+
+fn static_file(data: Cow<'static, [u8]>, path: &str, cache_control: &'static str) -> Response {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    (
+        [
+            (header::CONTENT_TYPE, mime.as_ref()),
+            (header::CACHE_CONTROL, cache_control),
+        ],
+        data.to_vec(),
+    )
+        .into_response()
+}
+
+/// 前端尚未构建时的占位页（保持 `GET /` 返回 200 HTML）。
+fn placeholder_page() -> Response {
+    let html = r#"<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Cirrus</title></head>
+<body style="font-family:system-ui,sans-serif;margin:4rem;color:#333">
+  <h1>Cirrus 后端已运行</h1>
+  <p>前端尚未构建。请在 <code>frontend/</code> 目录执行
+     <code>npm install &amp;&amp; npm run build</code> 后重启本程序。</p>
+  <p>后端 API 正常可用，例如 <a href="/api/system/info">/api/system/info</a></p>
+</body>
+</html>"#;
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        html,
+    )
+        .into_response()
+}

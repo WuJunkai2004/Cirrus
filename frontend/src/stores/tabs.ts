@@ -1,0 +1,276 @@
+import { defineStore } from 'pinia'
+import { uid } from '../utils/format'
+import { basename, parentPath } from '../utils/path'
+
+/** 每 pane 的文件浏览视图状态 */
+export interface FileViewState {
+  id: string
+  path: string
+  history: string[]
+  hIndex: number
+  selection: string[]
+  sortKey: 'name' | 'size' | 'modified'
+  sortAsc: boolean
+  viewMode: 'grid' | 'list'
+  search: string
+}
+
+/**
+ * pane 布局二叉树：leaf = FileView；split 可递归任意分割。
+ * dir 'h' = 左右分屏，'v' = 上下分屏；ratio ∈ [0.2, 0.8]。
+ */
+export type PaneTree =
+  | { type: 'leaf'; view: FileViewState }
+  | { type: 'split'; dir: 'h' | 'v'; ratio: number; children: [PaneTree, PaneTree] }
+
+export interface Tab {
+  id: string
+  title: string
+  /** 预留图标名（当前固定 'cloud'） */
+  icon: string
+  pane: PaneTree
+}
+
+const RECENT_KEY = 'cirrus.recent_dirs'
+const HISTORY_CAP = 100
+
+export function makeViewState(path = '/'): FileViewState {
+  return {
+    id: uid(),
+    path,
+    history: [path],
+    hIndex: 0,
+    selection: [],
+    sortKey: 'name',
+    sortAsc: true,
+    viewMode: 'grid',
+    search: '',
+  }
+}
+
+function makeLeaf(path = '/'): PaneTree {
+  return { type: 'leaf', view: makeViewState(path) }
+}
+
+function firstLeafView(t: PaneTree): FileViewState {
+  let n = t
+  while (n.type === 'split') n = n.children[0]
+  return n.view
+}
+
+function allLeafViews(t: PaneTree, out: FileViewState[] = []): FileViewState[] {
+  if (t.type === 'leaf') out.push(t.view)
+  else {
+    allLeafViews(t.children[0], out)
+    allLeafViews(t.children[1], out)
+  }
+  return out
+}
+
+/** 不可变式替换指定 leaf（返回相同引用表示未变化） */
+function mapLeaf(t: PaneTree, paneId: string, fn: (v: FileViewState) => PaneTree): PaneTree {
+  if (t.type === 'leaf') return t.view.id === paneId ? fn(t.view) : t
+  const a = mapLeaf(t.children[0], paneId, fn)
+  const b = mapLeaf(t.children[1], paneId, fn)
+  return a === t.children[0] && b === t.children[1] ? t : { ...t, children: [a, b] }
+}
+
+/** 移除 leaf，兄弟子树提升；根 leaf 直接移除返回 null */
+function removeLeafNode(t: PaneTree, paneId: string): PaneTree | null {
+  if (t.type === 'leaf') return null
+  const [a, b] = t.children
+  if (a.type === 'leaf' && a.view.id === paneId) return b
+  if (b.type === 'leaf' && b.view.id === paneId) return a
+  const ra = removeLeafNode(a, paneId)
+  if (ra) return { ...t, children: [ra, b] }
+  const rb = removeLeafNode(b, paneId)
+  if (rb) return { ...t, children: [a, rb] }
+  return null
+}
+
+export const useTabsStore = defineStore('tabs', {
+  state: () => ({
+    tabs: [] as Tab[],
+    activeTabId: '',
+    /** tabId -> 当前聚焦 paneId（拆分/粘贴等操作目标） */
+    focusedPane: {} as Record<string, string>,
+    /** 全局刷新 tick：任何 mutation 后 bump，所有 FileView 重载 */
+    refreshTick: 0,
+  }),
+  getters: {
+    activeTab(state): Tab | null {
+      return state.tabs.find((t) => t.id === state.activeTabId) ?? null
+    },
+  },
+  actions: {
+    tabTitle(tab: Tab): string {
+      return basename(firstLeafView(tab.pane).path) || '根目录'
+    },
+
+    // ---------- 标签 ----------
+    addTab(path = '/'): Tab {
+      const tab: Tab = { id: uid(), title: '新标签页', icon: 'cloud', pane: makeLeaf(path) }
+      tab.title = this.tabTitle(tab)
+      this.tabs.push(tab)
+      this.activeTabId = tab.id
+      this.focusedPane[tab.id] = firstLeafView(tab.pane).id
+      return tab
+    },
+    closeTab(id: string) {
+      const idx = this.tabs.findIndex((t) => t.id === id)
+      if (idx === -1) return
+      this.tabs.splice(idx, 1)
+      if (this.activeTabId === id) {
+        const next = this.tabs[Math.min(idx, this.tabs.length - 1)]
+        this.activeTabId = next?.id ?? ''
+      }
+    },
+    activateTab(id: string) {
+      if (this.tabs.some((t) => t.id === id)) this.activeTabId = id
+    },
+    moveTab(from: number, to: number) {
+      if (from === to) return
+      if (from < 0 || to < 0 || from >= this.tabs.length || to >= this.tabs.length) return
+      const [tab] = this.tabs.splice(from, 1)
+      this.tabs.splice(to, 0, tab)
+    },
+    closeOtherTabs(id: string) {
+      this.tabs = this.tabs.filter((t) => t.id === id)
+      this.activeTabId = id
+    },
+    closeTabsToRight(id: string) {
+      const idx = this.tabs.findIndex((t) => t.id === id)
+      if (idx === -1) return
+      this.tabs = this.tabs.slice(0, idx + 1)
+      if (!this.tabs.some((t) => t.id === this.activeTabId)) this.activeTabId = id
+    },
+
+    // ---------- pane 焦点 ----------
+    focusPane(tabId: string, paneId: string) {
+      this.focusedPane[tabId] = paneId
+    },
+    isFocused(tabId: string, paneId: string): boolean {
+      return (this.focusedPane[tabId] ?? '') === paneId
+    },
+
+    // ---------- 分屏树 ----------
+    splitPane(tabId: string, paneId: string, dir: 'h' | 'v') {
+      const tab = this.tabs.find((t) => t.id === tabId)
+      if (!tab) return
+      const source = allLeafViews(tab.pane).find((v) => v.id === paneId)
+      if (!source) return
+      const fresh = makeViewState(source.path)
+      tab.pane = mapLeaf(tab.pane, paneId, (v) => ({
+        type: 'split',
+        dir,
+        ratio: 0.5,
+        children: [{ type: 'leaf', view: v }, { type: 'leaf', view: fresh }],
+      }))
+      this.focusedPane[tabId] = fresh.id
+    },
+    closePane(tabId: string, paneId: string) {
+      const tab = this.tabs.find((t) => t.id === tabId)
+      if (!tab || tab.pane.type !== 'split') return
+      const next = removeLeafNode(tab.pane, paneId)
+      if (!next) return
+      tab.pane = next
+      const leaves = allLeafViews(tab.pane)
+      if (!leaves.some((l) => l.id === this.focusedPane[tabId])) {
+        this.focusedPane[tabId] = leaves[0]?.id ?? ''
+      }
+    },
+
+    // ---------- pane 内导航 ----------
+    findView(paneId: string): FileViewState | null {
+      for (const tab of this.tabs) {
+        const view = allLeafViews(tab.pane).find((v) => v.id === paneId)
+        if (view) return view
+      }
+      return null
+    },
+    findTabOfPane(paneId: string): Tab | null {
+      return this.tabs.find((t) => allLeafViews(t.pane).some((v) => v.id === paneId)) ?? null
+    },
+    updateTitleOfPane(paneId: string) {
+      const tab = this.findTabOfPane(paneId)
+      if (tab) tab.title = this.tabTitle(tab)
+    },
+    navigate(paneId: string, path: string) {
+      const v = this.findView(paneId)
+      if (!v) return
+      const target = path || '/'
+      if (target === v.path) return
+      v.path = target
+      v.history = v.history.slice(0, v.hIndex + 1)
+      v.history.push(target)
+      if (v.history.length > HISTORY_CAP) v.history.shift()
+      v.hIndex = v.history.length - 1
+      v.selection = []
+      v.search = ''
+      this.updateTitleOfPane(paneId)
+      if (target !== '/') this.pushRecent(target)
+    },
+    goBack(paneId: string) {
+      const v = this.findView(paneId)
+      if (!v || v.hIndex <= 0) return
+      v.hIndex -= 1
+      v.path = v.history[v.hIndex] ?? '/'
+      v.selection = []
+      v.search = ''
+      this.updateTitleOfPane(paneId)
+    },
+    goForward(paneId: string) {
+      const v = this.findView(paneId)
+      if (!v || v.hIndex >= v.history.length - 1) return
+      v.hIndex += 1
+      v.path = v.history[v.hIndex] ?? '/'
+      v.selection = []
+      v.search = ''
+      this.updateTitleOfPane(paneId)
+    },
+    goUp(paneId: string) {
+      const v = this.findView(paneId)
+      if (!v) return
+      const parent = parentPath(v.path)
+      if (parent !== v.path) this.navigate(paneId, parent)
+    },
+    setSort(paneId: string, key: FileViewState['sortKey'], asc?: boolean) {
+      const v = this.findView(paneId)
+      if (!v) return
+      if (v.sortKey === key && asc === undefined) v.sortAsc = !v.sortAsc
+      else v.sortKey = key
+      if (asc !== undefined) v.sortAsc = asc
+    },
+    setViewMode(paneId: string, mode: FileViewState['viewMode']) {
+      const v = this.findView(paneId)
+      if (v) v.viewMode = mode
+    },
+    setSearch(paneId: string, q: string) {
+      const v = this.findView(paneId)
+      if (v) v.search = q
+    },
+
+    // ---------- 全局刷新 / 最近目录 ----------
+    bumpRefresh() {
+      this.refreshTick += 1
+    },
+    pushRecent(path: string) {
+      try {
+        const arr: unknown = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? '[]')
+        const prev = Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []
+        const next = [path, ...prev.filter((p) => p !== path)].slice(0, 8)
+        window.localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+    },
+    recentDirs(): string[] {
+      try {
+        const arr: unknown = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? '[]')
+        return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []
+      } catch {
+        return []
+      }
+    },
+  },
+})

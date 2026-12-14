@@ -1,0 +1,292 @@
+//! 上传：multipart 流式落盘后转发 139，以及本地路径直传。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::extract::multipart::{Field, MultipartError};
+use axum::extract::{Multipart, State};
+use axum::Json;
+use cloud139::UploadOptions;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use crate::transfer::{Transfer, TransferKind, TransferStatus};
+use crate::util;
+
+/// 单个待上传文件：临时落盘路径 + 携带的相对子路径。
+struct UploadItem {
+    temp: PathBuf,
+    sub_path: String,
+}
+
+#[derive(Deserialize)]
+pub struct LocalUploadDto {
+    pub local_path: String,
+    pub remote_dir: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// `POST /api/upload`：multipart 上传。
+///
+/// 表单字段：`path`（远程目录）、`force`（可选）；其余携带 `filename`
+/// 的字段视为文件。`filename` 可能包含相对子路径（如 `sub/dir/a.txt`，
+/// 目录拖拽上传），后端会先对父目录 `mkdir_all` 再上传。
+pub async fn multipart(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<Value>> {
+    let upload_dir = state.uploads_dir.join(Uuid::new_v4().to_string());
+    tokio::fs::create_dir_all(&upload_dir).await?;
+
+    let mut remote_dir = String::new();
+    let mut force = false;
+    let mut items: Vec<UploadItem> = Vec::new();
+
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(field) => field,
+            Err(e) => {
+                let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+                return Err(multipart_error(e));
+            }
+        };
+        let Some(field) = field else { break };
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "path" => remote_dir = field.text().await.unwrap_or_default(),
+            "force" => {
+                force = matches!(
+                    field.text().await.unwrap_or_default().trim(),
+                    "true" | "1" | "on"
+                )
+            }
+            _ => {
+                // 没有文件名的字段忽略（容忍前端附加的文本字段）。
+                let filename = match field.file_name() {
+                    Some(f) if !f.is_empty() => f.to_string(),
+                    _ => continue,
+                };
+                match store_field(&upload_dir, &filename, field).await {
+                    Ok(item) => items.push(item),
+                    Err(e) => {
+                        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+
+    if items.is_empty() {
+        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+        return Err(ApiError::bad_request("请求中未包含文件字段"));
+    }
+
+    let remote_dir = {
+        let d = remote_dir.trim();
+        if d.is_empty() {
+            "/".to_string()
+        } else {
+            d.to_string()
+        }
+    };
+    let name = if items.len() == 1 {
+        util::basename_of(&items[0].sub_path)
+    } else {
+        format!("上传 {} 个文件", items.len())
+    };
+    let transfer = state.register_transfer(TransferKind::Upload, name, remote_dir.clone());
+    transfer.register_cleanup(upload_dir.clone());
+
+    let items = Arc::new(items);
+    let task_transfer = Arc::clone(&transfer);
+    let task = multipart_upload_task(
+        Arc::clone(&state),
+        task_transfer,
+        remote_dir.clone(),
+        force,
+        Arc::clone(&items),
+        upload_dir,
+    );
+    let handle = tokio::spawn(task);
+    transfer.attach_handle(handle);
+    Ok(Json(json!({"task_id": transfer.id.to_string()})))
+}
+
+/// multipart 上传的后台任务体（库 future 的 Send 推断受 rustc #102472 影响，
+/// 传输链路统一放入阻塞线程 + `block_on` 执行以绕过）。
+async fn multipart_upload_task(
+    state: Arc<AppState>,
+    transfer: Arc<Transfer>,
+    remote_dir: String,
+    force: bool,
+    items: Arc<Vec<UploadItem>>,
+    upload_dir: PathBuf,
+) {
+    transfer.set_status(TransferStatus::Running, None);
+    state.emit_transfer(&transfer, true);
+    let result = {
+        let state = Arc::clone(&state);
+        let transfer = Arc::clone(&transfer);
+        match tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(run_upload(state, transfer, remote_dir, force, items))
+        })
+        .await
+        {
+            Ok(inner) => inner,
+            Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
+        }
+    };
+    // 无论成败都清理本请求的临时目录。
+    let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+    transfer.complete(result.map(|_| None).map_err(|e: ApiError| e.message));
+    state.emit_transfer(&transfer, true);
+}
+
+/// `POST /api/upload/local`：后端直接读本机文件上传（单用户可信模型，
+/// 前端需显式确认）。支持文件或目录。
+pub async fn local(
+    State(state): State<Arc<AppState>>,
+    Json(dto): Json<LocalUploadDto>,
+) -> ApiResult<Json<Value>> {
+    let local = PathBuf::from(dto.local_path.trim());
+    if local.as_os_str().is_empty() {
+        return Err(ApiError::bad_request("local_path 不能为空"));
+    }
+    let remote_dir = {
+        let d = dto.remote_dir.trim();
+        if d.is_empty() {
+            "/".to_string()
+        } else {
+            d.to_string()
+        }
+    };
+    tokio::fs::metadata(&local)
+        .await
+        .map_err(|_| ApiError::not_found("本地路径不存在"))?;
+    let name = local
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "upload".to_string());
+    let transfer = state.register_transfer(TransferKind::Upload, name, remote_dir.clone());
+
+    let force = dto.force;
+    let task_transfer = Arc::clone(&transfer);
+    let task = local_upload_task(
+        Arc::clone(&state),
+        task_transfer,
+        local,
+        remote_dir,
+        force,
+    );
+    let handle = tokio::spawn(task);
+    transfer.attach_handle(handle);
+    Ok(Json(json!({"task_id": transfer.id.to_string()})))
+}
+
+/// 本地路径上传的后台任务体（同 multipart，走阻塞线程 + `block_on`）。
+async fn local_upload_task(
+    state: Arc<AppState>,
+    transfer: Arc<Transfer>,
+    local: PathBuf,
+    remote_dir: String,
+    force: bool,
+) {
+    transfer.set_status(TransferStatus::Running, None);
+    state.emit_transfer(&transfer, true);
+    let result = {
+        let state = Arc::clone(&state);
+        let transfer = Arc::clone(&transfer);
+        match tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(run_local_upload(state, transfer, local, remote_dir, force))
+        })
+        .await
+        {
+            Ok(inner) => inner,
+            Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
+        }
+    };
+    transfer.complete(result.map(|_| None).map_err(|e: ApiError| e.message));
+    state.emit_transfer(&transfer, true);
+}
+
+/// 把 multipart 文件字段流式写入临时目录。
+///
+/// 临时文件名保留原始 basename（cloud139 以本地文件名作为云端文件名），
+/// 每个请求独占一个 uuid 子目录避免并发冲突。
+async fn store_field(dir: &Path, filename: &str, mut field: Field<'_>) -> ApiResult<UploadItem> {
+    let base = util::sanitize_filename(&util::basename_of(filename));
+    let temp = dir.join(if base.is_empty() {
+        format!("{}.bin", Uuid::new_v4())
+    } else {
+        base
+    });
+    let mut file = tokio::fs::File::create(&temp).await?;
+    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(UploadItem {
+        temp,
+        sub_path: filename.to_string(),
+    })
+}
+
+fn multipart_error(e: MultipartError) -> ApiError {
+    ApiError::bad_request(format!("上传请求解析失败：{e}"))
+}
+
+async fn run_upload(
+    state: Arc<AppState>,
+    transfer: Arc<Transfer>,
+    remote_dir: String,
+    force: bool,
+    items: Arc<Vec<UploadItem>>,
+) -> Result<(), ApiError> {
+    // 共享客户端：为带子路径的文件创建云端父目录。
+    let base = state.client().await?;
+    for item in items.iter() {
+        if let Some((parent, _)) = item.sub_path.rsplit_once('/')
+            && !parent.is_empty() {
+                let dir = util::join_remote(&remote_dir, parent);
+                util::ensure_remote_dir(Arc::clone(&base), dir).await?;
+            }
+    }
+    // 专属客户端：绑定进度桥接。
+    let config = state.fresh_config().await?;
+    let client = state.progress_client(config, Arc::clone(&transfer))?;
+    let mut options = UploadOptions::default();
+    options.force = force;
+    for item in items.iter() {
+        client
+            .upload_with_options(&item.temp, &remote_dir, options)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn run_local_upload(
+    state: Arc<AppState>,
+    transfer: Arc<Transfer>,
+    local: PathBuf,
+    remote_dir: String,
+    force: bool,
+) -> Result<(), ApiError> {
+    let base = state.client().await?;
+    util::ensure_remote_dir(Arc::clone(&base), remote_dir.clone()).await?;
+    let config = state.fresh_config().await?;
+    let client = state.progress_client(config, Arc::clone(&transfer))?;
+    let mut options = UploadOptions::default();
+    options.force = force;
+    client
+        .upload_with_options(&local, &remote_dir, options)
+        .await?;
+    Ok(())
+}

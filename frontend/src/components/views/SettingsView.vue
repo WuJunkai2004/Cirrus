@@ -1,0 +1,214 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { Database, LoaderCircle, LogOut, Moon, Monitor, Palette, Sun, Trash2, User } from 'lucide-vue-next'
+import { systemApi } from '../../api/system'
+import type { SystemInfo } from '../../api/types'
+import { useAuthStore } from '../../stores/auth'
+import { useSettingsStore, type ThemeMode } from '../../stores/settings'
+import { useDialogsStore } from '../../stores/dialogs'
+import { useToastStore } from '../../stores/toast'
+import { formatTime } from '../../utils/format'
+
+const settings = useSettingsStore()
+const auth = useAuthStore()
+const dialogs = useDialogsStore()
+const toast = useToastStore()
+
+const info = ref<SystemInfo | null>(null)
+const infoLoading = ref(true)
+const clearing = ref(false)
+
+async function loadInfo() {
+  infoLoading.value = true
+  try {
+    info.value = await systemApi.info()
+  } catch {
+    info.value = null
+  } finally {
+    infoLoading.value = false
+  }
+}
+onMounted(loadInfo)
+
+const themeOptions: Array<{ key: ThemeMode; label: string; icon: unknown }> = [
+  { key: 'auto', label: '跟随系统', icon: Monitor },
+  { key: 'light', label: '浅色', icon: Sun },
+  { key: 'dark', label: '深色', icon: Moon },
+]
+
+function onBackgroundPick(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > 6 * 1024 * 1024) {
+    toast.warning('背景图过大（>6MB），可能占用较多存储空间')
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    settings.setBackground(typeof reader.result === 'string' ? reader.result : null)
+    toast.success('背景图已更新')
+  }
+  reader.readAsDataURL(file)
+}
+
+function clearBackground() {
+  settings.setBackground(null)
+  toast.info('已关闭背景图')
+}
+
+function clearCache() {
+  dialogs.open({
+    kind: 'confirm',
+    title: '清空缓存',
+    message: `将删除临时缓存目录（${info.value?.cache_dir ?? ''}）中的全部内容，进行中的传输可能受影响。继续？`,
+    confirmText: '清空',
+    danger: true,
+    submit: async () => {
+      clearing.value = true
+      try {
+        await systemApi.clearCache()
+        toast.success('缓存已清空')
+      } finally {
+        clearing.value = false
+      }
+    },
+  })
+}
+
+function logout() {
+  dialogs.open({
+    kind: 'confirm',
+    title: '退出登录',
+    message: '将清除本机保存的凭据（%APPDATA%/cirrus），需要重新登录。',
+    confirmText: '退出',
+    danger: true,
+    submit: () => auth.logout(),
+  })
+}
+</script>
+
+<template>
+  <div class="h-full overflow-auto p-4">
+    <div class="mx-auto flex max-w-2xl flex-col gap-4">
+      <!-- 外观 -->
+      <section class="glass rounded-2xl p-5">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <Palette :size="16" class="text-primary" />
+          外观
+        </h2>
+
+        <div class="mt-4">
+          <div class="text-xs text-dim">主题</div>
+          <div class="mt-1.5 flex gap-1.5">
+            <button
+              v-for="opt in themeOptions"
+              :key="opt.key"
+              class="flex items-center gap-1.5 rounded-[0.625rem] px-3 py-1.5 text-[13px] transition-colors duration-200"
+              :class="
+                settings.mode === opt.key
+                  ? 'bg-primary/15 text-primary'
+                  : 'text-dim hover:bg-base-content/3'
+              "
+              @click="settings.setMode(opt.key)"
+            >
+              <component :is="opt.icon" :size="15" />
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-4">
+          <div class="flex items-center justify-between text-xs text-dim">
+            <span>玻璃模糊强度</span>
+            <span class="tabular-nums">{{ settings.blur }} px</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="39"
+            :value="settings.blur"
+            class="range range-primary range-xs mt-1.5 w-full"
+            @input="(e) => settings.setBlur(Number((e.target as HTMLInputElement).value))"
+          />
+          <div class="glass mt-2 flex h-14 items-center justify-center rounded-xl text-xs text-faint">
+            模糊效果预览（当前 {{ settings.blur }}px）
+          </div>
+        </div>
+
+        <div class="mt-4">
+          <div class="text-xs text-dim">背景图</div>
+          <div class="mt-1.5 flex items-center gap-2">
+            <label class="btn btn-ghost btn-sm rounded-[0.625rem]">
+              选择图片
+              <input type="file" accept="image/*" class="hidden" @change="onBackgroundPick" />
+            </label>
+            <button
+              v-if="settings.background"
+              class="btn btn-ghost btn-sm rounded-[0.625rem]"
+              @click="clearBackground"
+            >
+              关闭背景
+            </button>
+            <img
+              v-if="settings.background"
+              :src="settings.background"
+              alt="背景预览"
+              class="h-9 w-14 rounded-md object-cover"
+            />
+          </div>
+        </div>
+      </section>
+
+      <!-- 账号 -->
+      <section class="glass rounded-2xl p-5">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <User :size="16" class="text-primary" />
+          账号
+        </h2>
+        <div class="mt-3 space-y-1 text-xs text-dim">
+          <div>账号：{{ auth.account }}</div>
+          <div>token 到期：{{ formatTime(auth.tokenExpire) }}</div>
+        </div>
+        <div class="mt-3">
+          <button class="btn btn-error btn-outline btn-sm rounded-[0.625rem]" @click="logout">
+            <LogOut :size="14" />
+            退出登录
+          </button>
+        </div>
+      </section>
+
+      <!-- 系统 -->
+      <section class="glass rounded-2xl p-5">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <Database :size="16" class="text-primary" />
+          系统
+        </h2>
+        <div v-if="infoLoading" class="mt-3 flex items-center gap-2 text-xs text-faint">
+          <LoaderCircle :size="13" class="animate-spin" />
+          读取系统信息…
+        </div>
+        <div v-else-if="info" class="mt-3 space-y-1 text-xs text-dim">
+          <div>版本：{{ info.version || '-' }}</div>
+          <div v-if="info.port != null">端口：{{ info.port }}</div>
+          <div class="break-all">缓存目录：{{ info.cache_dir || '-' }}</div>
+        </div>
+        <div v-else class="mt-3 text-xs text-faint">后端不可达</div>
+        <div class="mt-3">
+          <button
+            class="btn btn-ghost btn-sm rounded-[0.625rem]"
+            :disabled="clearing || !info"
+            @click="clearCache"
+          >
+            <Trash2 :size="14" />
+            清空缓存
+          </button>
+        </div>
+      </section>
+
+      <p class="pb-2 text-center text-[11px] text-faint">
+        Cirrus — 第三方中国移动云盘（139）客户端 · 仅监听 127.0.0.1
+      </p>
+    </div>
+  </div>
+</template>

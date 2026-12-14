@@ -1,0 +1,43 @@
+import { http, enc } from './client'
+import type { FileListResult } from './types'
+
+const PAGE_SIZE = 500
+
+async function listAll(path: string): Promise<FileListResult['items']> {
+  const first = await http.get<FileListResult>(
+    `/api/files/list?path=${enc(path)}&page=1&page_size=${PAGE_SIZE}`,
+  )
+  const items = [...first.items]
+  let page = 1
+  while (items.length < first.total && page < 50) {
+    page += 1
+    const next = await http.get<FileListResult>(
+      `/api/files/list?path=${enc(path)}&page=${page}&page_size=${PAGE_SIZE}`,
+    )
+    if (!next.items.length) break
+    items.push(...next.items)
+  }
+  return items
+}
+
+export const filesApi = {
+  /** 拉取目录全部条目（自动翻页） */
+  listAll,
+  listPage: (path: string, page = 1, pageSize = PAGE_SIZE) =>
+    http.get<FileListResult>(`/api/files/list?path=${enc(path)}&page=${page}&page_size=${pageSize}`),
+  /** mkdir_all 语义 */
+  mkdir: (path: string) => http.post<{ ok?: boolean }>('/api/files/mkdir', { path }),
+  rename: (source: string, targetName: string, force = false) =>
+    http.post<{ ok?: boolean }>('/api/files/rename', { source, target_name: targetName, force }),
+  move: (sources: string[], targetDir: string) =>
+    http.post<{ ok?: boolean }>('/api/files/move', { sources, target_dir: targetDir }),
+  copy: (sources: string[], targetDir: string, allowFileConflict = false) =>
+    http.post<{ ok?: boolean }>('/api/files/copy', {
+      sources,
+      target_dir: targetDir,
+      allow_file_conflict: allowFileConflict,
+    }),
+  /** 移入云盘回收站 */
+  delete: (path: string, recursive = true) =>
+    http.post<{ ok?: boolean }>('/api/files/delete', { path, recursive }),
+}
