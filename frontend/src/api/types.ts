@@ -31,6 +31,30 @@ export interface SystemInfo {
   logged_in?: boolean
 }
 
+export interface WebdavStatus {
+  enabled: boolean
+  public: boolean
+  read_only: boolean
+  port: number
+  username: string
+  password_set: boolean
+  running: boolean
+  /** 最近一次启停失败的原因 */
+  error: string | null
+  /** 运行中时可用的访问地址；没运行为空数组 */
+  urls: string[]
+}
+
+export interface WebdavSetRequest {
+  enabled: boolean
+  public: boolean
+  read_only: boolean
+  port: number
+  username: string
+  /** 省略 / 空串 = 不改密码；非空 = 设置新密码 */
+  password?: string
+}
+
 export type TransferStatus = string
 
 export interface TransferEvent {

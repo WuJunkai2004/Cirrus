@@ -77,6 +77,24 @@ addFile('/视频/演示.mp4', 120 * 1024 * 1024, 1.1)
 let loggedIn = true
 const account = 'mock_user@139.com'
 
+// ---------- WebDAV（内存状态） ----------
+const webdav = {
+  enabled: false,
+  public: false,
+  read_only: false,
+  port: 13980,
+  username: '',
+  password_set: false,
+}
+function webdavStatus() {
+  return {
+    ...webdav,
+    running: webdav.enabled,
+    error: null,
+    urls: webdav.enabled ? [`http://127.0.0.1:${webdav.port}/`] : [],
+  }
+}
+
 // ---------- SSE ----------
 const sseClients = new Set()
 function sseSend(obj) {
@@ -213,7 +231,7 @@ const server = createServer(async (req, res) => {
 
   // CORS（便于任意端口前端调试）
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS')
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
   if (req.method === 'OPTIONS') {
     res.writeHead(204)
@@ -462,6 +480,21 @@ const server = createServer(async (req, res) => {
       })
     }
     if (p === '/api/system/clear-cache' && req.method === 'POST') return ok(res)
+
+    // ---------- webdav ----------
+    if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())
+    if (p === '/api/system/webdav' && req.method === 'PUT') {
+      const body = await readJson(req)
+      const port = Number(body.port)
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return bad(res, 400, '端口无效')
+      webdav.enabled = Boolean(body.enabled)
+      webdav.public = Boolean(body.public)
+      webdav.read_only = Boolean(body.read_only)
+      webdav.port = port
+      webdav.username = String(body.username ?? '')
+      if (typeof body.password === 'string' && body.password) webdav.password_set = true
+      return ok(res, webdavStatus())
+    }
     if (p === '/api/thumb' || p === '/api/preview') {
       const path = q.get('path') || ''
       const isText = /\.(txt|md|csv)$/i.test(path)

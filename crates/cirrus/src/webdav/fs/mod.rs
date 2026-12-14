@@ -1,0 +1,536 @@
+//! 云盘 → WebDAV 文件系统适配（实现 dav-server 的 `DavFileSystem` / `DavFile`）。
+//!
+//! WebDAV 根路径 `/` 对应云盘根目录。所有 cloud139 调用都经 `AppState::blocking`，
+//! 写操作成功后必须 `state.invalidate_dirs(...)`，否则网页端会看到旧列表。
+//!
+//! - 本文件：[`CloudFs`]（目录级操作与路径解析）；
+//! - [`meta`]：条目元数据、时间 / 位置换算的纯函数；
+//! - [`file`]：单文件的读（按位置打开的下载流）与写（暂存 + 整文件上传）。
+
+mod file;
+mod meta;
+
+use std::sync::Arc;
+
+use cloud139::{Cloud139, ClientError, ConflictOptions, RemoveOptions};
+use dav_server::davpath::DavPath;
+use dav_server::fs::{
+    DavDirEntry, DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsStream,
+    GuardedFileSystem, OpenOptions, ReadDirMeta,
+};
+use uuid::Uuid;
+
+use crate::error::ApiError;
+use crate::state::AppState;
+use crate::util;
+
+use file::{Staging, download_to_staging, upload_staged};
+use meta::{ItemMeta, remote_path_of};
+
+/// 构造挂在 WebDAV 处理器上的云盘文件系统。
+pub fn filesystem(state: Arc<AppState>) -> Box<dyn GuardedFileSystem<()>> {
+    Box::new(CloudFs { state })
+}
+
+/// 云盘文件系统：无内部状态，靠 `AppState` 的共享客户端与目录列表缓存干活。
+#[derive(Clone)]
+pub struct CloudFs {
+    pub(super) state: Arc<AppState>,
+}
+
+impl CloudFs {
+    /// 解析云端路径的条目元数据；根目录返回合成的目录元数据。
+    /// 库没有单条目 stat 接口，实现走「列父目录按名查找」。
+    async fn lookup_str(&self, remote: &str) -> Result<ItemMeta, FsError> {
+        if remote == "/" {
+            return Ok(ItemMeta::root());
+        }
+        let parent = util::parent_of(remote).unwrap_or_else(|| "/".to_string());
+        let name = util::basename_of(remote);
+        let (_, items) = self
+            .state
+            .dir_items(&parent)
+            .await
+            .map_err(fs_err_of_api)?;
+        items
+            .iter()
+            .find(|item| item.name == name)
+            .map(ItemMeta::of)
+            .ok_or(FsError::NotFound)
+    }
+
+    /// 删除（移入回收站）：文件与目录共用（dav-server 删目录时会先递归
+    /// 删空子项，这里每次只面对单个条目；递归选项保底兜住残余子项）。
+    async fn remove_entry(&self, path: &DavPath) -> Result<(), FsError> {
+        let remote = remote_path_of(path);
+        if remote == "/" {
+            return Err(FsError::Forbidden);
+        }
+        let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
+        let own = remote.clone();
+        let path_arg = remote;
+        // 删除留痕：出了事能从日志查出 WebDAV 什么时候删了什么。
+        tracing::info!("WebDAV 删除：{path_arg}");
+        cloud_call(&self.state, move |client| {
+            tokio::runtime::Handle::current()
+                .block_on(client.remove_with_options(&path_arg, RemoveOptions::recursive()))
+        })
+        .await?;
+        // 照 api/files.rs::delete：父目录与条目自身都要失效。
+        self.state.invalidate_dirs(&[&parent, &own]);
+        Ok(())
+    }
+
+    /// 跨目录移动且改名：云端移动任务按条目 ID 搬进目标目录、名字保持不变，
+    /// 因此先在原目录把来源改名（原目录已有同名条目时用唯一的临时名），
+    /// 再移动——落地名即目标名；用过临时名就在落地后再改成正式名。
+    /// 移动失败时把第一步的改名回滚（尽力而为，失败只记日志）。
+    /// 失败路径同样失效两个目录：中间步骤可能已部分生效。
+    async fn move_with_rename(
+        &self,
+        source: &str,
+        from_parent: &str,
+        to_parent: &str,
+        final_name: &str,
+    ) -> Result<(), FsError> {
+        // 原目录的现有名字：决定第一步改名是否需要临时名。
+        let (_, items) = self
+            .state
+            .dir_items(from_parent)
+            .await
+            .map_err(fs_err_of_api)?;
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        let plan = plan_cross_dir_rename(&names, final_name);
+
+        // 第一步：原目录内改名（正式名或临时名）。
+        let src = source.to_string();
+        let new_name = plan.first_name.clone();
+        cloud_call(&self.state, move |client| {
+            tokio::runtime::Handle::current().block_on(
+                client.rename_with_options(&src, &new_name, ConflictOptions::allow_file_conflict()),
+            )
+        })
+        .await?;
+
+        // 第二步：移动（来源此时已叫 first_name）。失败则回滚第一步的改名。
+        let moved_src = util::join_remote(from_parent, &plan.first_name);
+        let dest = to_parent.to_string();
+        if let Err(e) = cloud_call(&self.state, move |client| {
+            tokio::runtime::Handle::current().block_on(
+                client.move_entries_with_options(
+                    &[moved_src],
+                    &dest,
+                    ConflictOptions::allow_file_conflict(),
+                ),
+            )
+        })
+        .await
+        {
+            self.state.invalidate_dirs(&[from_parent, to_parent]);
+            let original_name = util::basename_of(source);
+            if plan.first_name != original_name {
+                let back = util::join_remote(from_parent, &plan.first_name);
+                tracing::warn!("WebDAV 移动失败，回滚改名：{back} → {original_name}");
+                if let Err(re) = cloud_call(&self.state, move |client| {
+                    tokio::runtime::Handle::current().block_on(
+                        client.rename_with_options(
+                            &back,
+                            &original_name,
+                            ConflictOptions::allow_file_conflict(),
+                        ),
+                    )
+                })
+                .await
+                {
+                    tracing::warn!(
+                        "WebDAV 移动失败的改名回滚也未成功，来源可能停留在临时名：{re:?}"
+                    );
+                }
+            }
+            return Err(e);
+        }
+
+        // 第三步：临时名 → 正式名。移动是云端异步任务，条目可能晚一两拍才落到目标目录，
+        // 失败就稍等重试。移动已经成功，这里最终仍失败只记日志，不谎报整体失败。
+        if plan.needs_final_rename {
+            let in_target = util::join_remote(to_parent, &plan.first_name);
+            let final_owned = final_name.to_string();
+            let mut last_err: Option<FsError> = None;
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    self.state.invalidate_dirs(&[to_parent]);
+                }
+                let path = in_target.clone();
+                let name = final_owned.clone();
+                match cloud_call(&self.state, move |client| {
+                    tokio::runtime::Handle::current()
+                        .block_on(client.rename_with_options(&path, &name, ConflictOptions::allow_file_conflict()))
+                })
+                .await
+                {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if let Some(e) = last_err {
+                tracing::warn!(
+                    "WebDAV 移动后的改名失败，条目在 {to_parent} 下保留临时名 {}：{e:?}",
+                    plan.first_name
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// 名字不同的复制走本机中转：`open_file` 整文件流落暂存，再按 PUT 的
+    /// 方式上传（目标已有同名文件先移入回收站）。成败都清暂存。
+    async fn copy_via_staging(
+        &self,
+        source: &str,
+        target: &str,
+        to_parent: &str,
+    ) -> Result<(), FsError> {
+        let staging = Staging::create(&self.state.uploads_dir, &util::basename_of(target))
+            .await
+            .map_err(local_io_err)?;
+        if let Err(e) = download_to_staging(&self.state, source, &staging).await {
+            staging.cleanup().await;
+            return Err(e);
+        }
+        // upload_staged 消费 staging：成败都清，成功后失效目标父目录。
+        upload_staged(self, staging, target, to_parent).await
+    }
+}
+
+/// 执行一次云端调用：`state.client()` 取客户端（未登录 → `Forbidden`，
+/// 临期自动续期），移交阻塞线程执行。
+///
+/// 库的 async future 无法通过 rustc 的 Send 泛化推断（#102472），因此
+/// 闭包体内联库调用 + `block_on`：闭包本身只捕获 owned 值（Send 检查
+/// 直接通过），`block_on` 对 future 不做 Send 要求。闭包返回值类型即
+/// `T`，推断不收敛时在调用点用 turbofish 标注（参考 `api/auth.rs::login`）。
+async fn cloud_call<T>(
+    state: &Arc<AppState>,
+    op: impl FnOnce(Arc<Cloud139>) -> Result<T, ClientError> + Send + 'static,
+) -> Result<T, FsError>
+where
+    T: Send + 'static,
+{
+    let client = state.client().await.map_err(fs_err_of_api)?;
+    let result: Result<T, ClientError> = state
+        .blocking(move || op(client))
+        .await
+        .map_err(fs_err_of_api)?;
+    result.map_err(fs_err_of)
+}
+
+/// `ClientError` → `FsError`：先转 `ApiError` 拿 HTTP 语义，再按状态码映射。
+fn fs_err_of(err: ClientError) -> FsError {
+    fs_err_of_api(err.into())
+}
+
+/// `FsError` 只有枚举值不带错误信息，映射前先记下真实错误。
+fn fs_err_of_api(err: ApiError) -> FsError {
+    tracing::warn!("WebDAV 云端操作失败：{} {}", err.status.as_u16(), err.message);
+    match err.status.as_u16() {
+        404 => FsError::NotFound,
+        409 => FsError::Exists,
+        401 | 403 => FsError::Forbidden,
+        _ => FsError::GeneralFailure,
+    }
+}
+
+/// 本地临时文件 IO 失败 → `FsError`（错误细节进日志）。
+pub(super) fn local_io_err(err: std::io::Error) -> FsError {
+    tracing::warn!("WebDAV 本地暂存 IO 失败：{err}");
+    FsError::GeneralFailure
+}
+
+impl DavFileSystem for CloudFs {
+    fn open<'a>(
+        &'a self,
+        path: &'a DavPath,
+        options: OpenOptions,
+    ) -> FsFuture<'a, Box<dyn DavFile>> {
+        Box::pin(async move {
+            let file = self.open_path(path, options).await?;
+            Ok(Box::new(file) as Box<dyn DavFile>)
+        })
+    }
+
+    fn read_dir<'a>(
+        &'a self,
+        path: &'a DavPath,
+        _meta: ReadDirMeta,
+    ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
+        Box::pin(async move {
+            let remote = remote_path_of(path);
+            // 无符号链接，Data 与 DataSymlink 语义相同，元数据直接随条目给出。
+            let (_, items) = self
+                .state
+                .dir_items(&remote)
+                .await
+                .map_err(fs_err_of_api)?;
+            let entries: Vec<meta::CloudDirEntry> =
+                items.iter().map(meta::CloudDirEntry::of).collect();
+            let stream = futures::stream::iter(entries.into_iter().map(|entry| {
+                Ok(Box::new(entry) as Box<dyn DavDirEntry>)
+            }));
+            Ok(Box::pin(stream) as FsStream<Box<dyn DavDirEntry>>)
+        })
+    }
+
+    fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
+        Box::pin(async move {
+            let remote = remote_path_of(path);
+            let meta = self.lookup_str(&remote).await?;
+            Ok(Box::new(meta) as Box<dyn DavMetaData>)
+        })
+    }
+
+    fn symlink_metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
+        // 无符号链接：与 metadata 相同。dav-server 对 CloudFs 同时有
+        // DavFileSystem 与 GuardedFileSystem 两个 trait 的 metadata，需显式选择。
+        Box::pin(DavFileSystem::metadata(self, path))
+    }
+
+    fn create_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
+        Box::pin(async move {
+            let remote = remote_path_of(path);
+            if remote == "/" {
+                return Err(FsError::Forbidden);
+            }
+            // MKCOL 语义：已存在报 Exists（库的 mkdir_all 对已存在视为成功，先查一次）。
+            match self.lookup_str(&remote).await {
+                Err(FsError::NotFound) => {}
+                Err(e) => return Err(e),
+                Ok(_) => return Err(FsError::Exists),
+            }
+            let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
+            let path = remote;
+            cloud_call(&self.state, move |client| {
+                tokio::runtime::Handle::current().block_on(client.mkdir_all(&path))
+            })
+            .await?;
+            self.state.invalidate_dirs(&[&parent]);
+            Ok(())
+        })
+    }
+
+    fn remove_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
+        Box::pin(async move { self.remove_entry(path).await })
+    }
+
+    fn remove_file<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
+        Box::pin(async move { self.remove_entry(path).await })
+    }
+
+    fn rename<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()> {
+        Box::pin(async move {
+            let source = remote_path_of(from);
+            let target = remote_path_of(to);
+            if source == "/" || target == "/" {
+                return Err(FsError::Forbidden);
+            }
+            let from_parent = util::parent_of(&source).unwrap_or_else(|| "/".to_string());
+            let to_parent = util::parent_of(&target).unwrap_or_else(|| "/".to_string());
+            // dav-server 在 Overwrite: T 时已先删目标，这里不会遇到同名目录冲突；
+            // 同名文件冲突交给云端裁决（允许文件同名提交）。
+            if from_parent == to_parent {
+                // 同目录：库的重命名只接受单个目标名称。
+                let name = util::basename_of(&target);
+                let src = source.clone();
+                cloud_call(&self.state, move |client| {
+                    tokio::runtime::Handle::current().block_on(
+                        client.rename_with_options(&src, &name, ConflictOptions::allow_file_conflict()),
+                    )
+                })
+                .await?;
+                self.state.invalidate_dirs(&[&from_parent]);
+            } else {
+                let final_name = util::basename_of(&target);
+                if final_name == util::basename_of(&source) {
+                    // 跨目录同名：一次移动即可（落地名就是目标名）。失效集合照
+                    // api/files.rs::move_entries：目标目录 + 来源父目录 + 来源自身。
+                    let dest = to_parent.clone();
+                    let src = source.clone();
+                    cloud_call(&self.state, move |client| {
+                        tokio::runtime::Handle::current().block_on(
+                            client.move_entries_with_options(
+                                &[src],
+                                &dest,
+                                ConflictOptions::allow_file_conflict(),
+                            ),
+                        )
+                    })
+                    .await?;
+                } else {
+                    // 跨目录且改名：云端移动任务不改名（按条目 ID 搬进目标目录），
+                    // 先改名再移动（见 move_with_rename）。
+                    self.move_with_rename(&source, &from_parent, &to_parent, &final_name)
+                        .await?;
+                }
+                self.state
+                    .invalidate_dirs(&[&to_parent, &from_parent, &source]);
+            }
+            Ok(())
+        })
+    }
+
+    fn copy<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()> {
+        Box::pin(async move {
+            let source = remote_path_of(from);
+            let target = remote_path_of(to);
+            if source == "/" || target == "/" {
+                return Err(FsError::Forbidden);
+            }
+            // dav-server 对目录 COPY 自己递归（create_dir + 逐个文件 copy），
+            // 到达这里的 source 恒为文件；目标已存在时 dav-server 已先行删除。
+            let to_parent = util::parent_of(&target).unwrap_or_else(|| "/".to_string());
+            if needs_staged_copy(&util::basename_of(&source), &util::basename_of(&target)) {
+                // 改名复制：云端任务按条目 ID 搬进目标目录、名字不变，经本机中转。
+                self.copy_via_staging(&source, &target, &to_parent).await?;
+            } else {
+                // 同名：云端复制任务（快、免中转流量）。
+                let dest = to_parent.clone();
+                let src = source.clone();
+                cloud_call(&self.state, move |client| {
+                    tokio::runtime::Handle::current().block_on(
+                        client.copy_with_options(
+                            &[src],
+                            &dest,
+                            ConflictOptions::allow_file_conflict(),
+                        ),
+                    )
+                })
+                .await?;
+            }
+            self.state.invalidate_dirs(&[&to_parent]);
+            Ok(())
+        })
+    }
+}
+
+/// 复制是否需要经本机中转：云端的复制任务按条目 ID 搬进目标目录、
+/// 名字保持不变，目标名不同时只能「下载再上传」。
+fn needs_staged_copy(source_name: &str, target_name: &str) -> bool {
+    source_name != target_name
+}
+
+/// 跨目录移动改名时的步骤规划。
+#[derive(Debug, PartialEq, Eq)]
+struct RenamePlan {
+    /// 第一步在原目录把来源改成的名字：正式目标名，或同名冲突时的唯一临时名。
+    first_name: String,
+    /// 第一步用了临时名：移动落地后还要补一次改名。
+    needs_final_rename: bool,
+}
+
+/// 规划跨目录改名移动：`existing` 是来源所在目录现有的全部条目名。
+/// 原目录还没有叫 `final_name` 的条目就直接一步改到位；否则先改成唯一
+/// 临时名，移动落地后再改回 `final_name`。
+fn plan_cross_dir_rename(existing: &[&str], final_name: &str) -> RenamePlan {
+    if existing.contains(&final_name) {
+        RenamePlan {
+            needs_final_rename: true,
+            first_name: unique_name(existing, final_name),
+        }
+    } else {
+        RenamePlan {
+            needs_final_rename: false,
+            first_name: final_name.to_string(),
+        }
+    }
+}
+
+/// 在 `existing` 之外生成一个唯一临时名：保留原名作前缀（便于辨认），
+/// 追加短随机后缀，并复查不与现有条目撞名。
+fn unique_name(existing: &[&str], for_name: &str) -> String {
+    loop {
+        let candidate =
+            format!("{for_name}.webdav-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        if !existing.contains(&candidate.as_str()) {
+            return candidate;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_api_errors_to_fs_errors_by_status() {
+        assert_eq!(fs_err_of_api(ApiError::not_found("x")), FsError::NotFound);
+        assert_eq!(fs_err_of_api(ApiError::conflict("x")), FsError::Exists);
+        assert_eq!(fs_err_of_api(ApiError::forbidden("x")), FsError::Forbidden);
+        assert_eq!(
+            fs_err_of_api(ApiError::unauthorized("x")),
+            FsError::Forbidden
+        );
+        assert_eq!(
+            fs_err_of_api(ApiError::internal("x")),
+            FsError::GeneralFailure
+        );
+        assert_eq!(
+            fs_err_of_api(ApiError::bad_request("x")),
+            FsError::GeneralFailure
+        );
+    }
+
+    #[test]
+    fn fs_is_cloneable_and_send_sync() {
+        // dav-server 的 blanket impl（DavFileSystem + Clone + Send + Sync
+        // → GuardedFileSystem<()>）依赖这三个自动 trait，编译期守住。
+        fn assert_ok<T: Clone + Send + Sync>() {}
+        assert_ok::<CloudFs>();
+    }
+
+    #[test]
+    fn copy_needs_staging_only_when_names_differ() {
+        assert!(!needs_staged_copy("hello.txt", "hello.txt"));
+        assert!(needs_staged_copy("hello.txt", "copy.txt"));
+        // 大小写不同也算不同名（云端名区分大小写）。
+        assert!(needs_staged_copy("a", "A"));
+    }
+
+    #[test]
+    fn rename_plan_goes_direct_when_name_is_free() {
+        let plan = plan_cross_dir_rename(&["x.txt", "z"], "y.txt");
+        assert_eq!(plan.first_name, "y.txt");
+        assert!(!plan.needs_final_rename);
+    }
+
+    #[test]
+    fn rename_plan_uses_temp_name_when_taken() {
+        let existing = ["y.txt", "z"];
+        let plan = plan_cross_dir_rename(&existing, "y.txt");
+        assert_ne!(plan.first_name, "y.txt");
+        assert!(plan.first_name.starts_with("y.txt.webdav-"));
+        assert!(!existing.contains(&plan.first_name.as_str()));
+        assert!(plan.needs_final_rename);
+    }
+
+    #[test]
+    fn temp_names_are_unique_and_prefixed() {
+        let first = unique_name(&["a.txt.webdav-00000000"], "a.txt");
+        let second = unique_name(&[first.as_str()], "a.txt");
+        assert!(first.starts_with("a.txt.webdav-"));
+        assert!(second.starts_with("a.txt.webdav-"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn rename_plan_paths_cover_rollback() {
+        // 回滚只在「第一步改过名」时发生：直接方案 first_name == final_name，
+        // 临时名方案 first_name != final_name —— move 失败时按此判断是否回滚。
+        let direct = plan_cross_dir_rename(&[], "b.txt");
+        assert_eq!(direct.first_name, "b.txt");
+        let staged = plan_cross_dir_rename(&["b.txt"], "b.txt");
+        assert_ne!(staged.first_name, "b.txt");
+    }
+}

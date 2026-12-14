@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 /// 默认首选端口。
 pub const DEFAULT_PORT: u16 = 13900;
+/// WebDAV 服务默认端口（与 mock 的 13901 错开，开发时两者会同时运行）。
+pub const DEFAULT_WEBDAV_PORT: u16 = 13980;
 
 /// `config.toml` 中的应用设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +22,8 @@ pub struct AppSettings {
     pub auto_open: bool,
     /// 是否生成图片缩略图（关闭后 `/api/thumb` 直接返回原图）。
     pub enable_thumbs: bool,
+    /// WebDAV 服务设置。
+    pub webdav: WebdavSettings,
 }
 
 impl Default for AppSettings {
@@ -29,7 +33,44 @@ impl Default for AppSettings {
             cache_dir: None,
             auto_open: true,
             enable_thumbs: true,
+            webdav: WebdavSettings::default(),
         }
+    }
+}
+
+/// `config.toml` 中 `[webdav]` 段：独立端口的 WebDAV 服务（Basic 认证）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebdavSettings {
+    /// 开启 WebDAV 服务。
+    pub enabled: bool,
+    /// 监听 `0.0.0.0`（局域网 / 公网可达）；关闭时只监听 `127.0.0.1`。
+    pub public: bool,
+    /// 只读：只允许浏览和下载，拒绝一切写操作。
+    pub read_only: bool,
+    pub port: u16,
+    pub username: String,
+    /// 密码的 argon2id PHC 字符串，不是明文；为空表示尚未设置密码。
+    pub password_hash: String,
+}
+
+impl Default for WebdavSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            public: false,
+            read_only: false,
+            port: DEFAULT_WEBDAV_PORT,
+            username: String::new(),
+            password_hash: String::new(),
+        }
+    }
+}
+
+impl WebdavSettings {
+    /// 是否已设置可用的登录凭据。
+    pub fn has_credentials(&self) -> bool {
+        !self.username.is_empty() && !self.password_hash.is_empty()
     }
 }
 

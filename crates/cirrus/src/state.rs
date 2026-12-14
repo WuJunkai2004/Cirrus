@@ -13,7 +13,7 @@ use cloud139::auth::{refresh_token_if_due, RefreshOptions};
 use cloud139::progress::Progress;
 use cloud139::{Cloud139, Config as CloudConfig, FileItem, ListOptions};
 
-use crate::config::{self, AppSettings};
+use crate::config::{self, AppSettings, WebdavSettings};
 use crate::error::{ApiError, ApiResult};
 use crate::progress::FileProgress;
 use crate::transfer::{Transfer, TransferKind};
@@ -55,6 +55,12 @@ pub struct AppState {
     pub events_tx: broadcast::Sender<String>,
     /// 上次触发缓存清理的时刻（节流用）。
     last_cache_trim: Mutex<Option<Instant>>,
+    /// 当前生效的 WebDAV 设置（与 `config.toml` 同步）。
+    pub webdav_settings: RwLock<WebdavSettings>,
+    /// 运行中的 WebDAV 服务实例；启动失败时为 `None`，原因见 `webdav_error`。
+    pub webdav: Mutex<Option<crate::webdav::Instance>>,
+    /// 最近一次 WebDAV 启停失败的错误；成功后清空。
+    pub webdav_error: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -75,6 +81,7 @@ impl AppState {
             }
         }
         let credentials_path = config_dir.join("credentials.toml");
+        let webdav_settings = RwLock::new(settings.webdav.clone());
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL);
         let state = Arc::new(Self {
             port,
@@ -94,6 +101,9 @@ impl AppState {
             list_cache: crate::list_cache::ListCache::new(),
             events_tx,
             last_cache_trim: Mutex::new(None),
+            webdav_settings,
+            webdav: Mutex::new(None),
+            webdav_error: Mutex::new(None),
         });
         // 恢复已保存的凭据。
         if let Some(config) = config::load_credentials(&credentials_path) {

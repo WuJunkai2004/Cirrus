@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Database, LoaderCircle, LogOut, Moon, Monitor, Palette, Sun, Trash2, User } from 'lucide-vue-next'
+import { Check, Copy, Database, LoaderCircle, LogOut, Moon, Monitor, Network, Palette, Sun, Trash2, User } from 'lucide-vue-next'
 import { systemApi } from '../../api/system'
-import type { SystemInfo } from '../../api/types'
+import type { SystemInfo, WebdavStatus, WebdavSetRequest } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore, type ThemeMode } from '../../stores/settings'
 import { useDialogsStore } from '../../stores/dialogs'
@@ -29,11 +29,6 @@ async function loadInfo() {
     infoLoading.value = false
   }
 }
-onMounted(() => {
-  loadInfo()
-  // 进入设置页时静默刷新账号状态：token 可能刚被后台自动续期
-  void auth.refresh(true)
-})
 
 const themeOptions: Array<{ key: ThemeMode; label: string; icon: unknown }> = [
   { key: 'auto', label: '跟随系统', icon: Monitor },
@@ -83,6 +78,75 @@ function clearCache() {
     },
   })
 }
+
+// ---------- WebDAV ----------
+const wd = ref<WebdavStatus | null>(null)
+const wdLoading = ref(true)
+const wdSaving = ref(false)
+const wdEnabled = ref(false)
+const wdPublic = ref(false)
+const wdReadOnly = ref(false)
+const wdPort = ref(13980)
+const wdUsername = ref('')
+const wdPassword = ref('')
+
+async function loadWebdav() {
+  wdLoading.value = true
+  try {
+    wd.value = await systemApi.webdav()
+    wdEnabled.value = wd.value.enabled
+    wdPublic.value = wd.value.public
+    wdReadOnly.value = wd.value.read_only
+    wdPort.value = wd.value.port
+    wdUsername.value = wd.value.username
+    wdPassword.value = ''
+  } catch {
+    wd.value = null
+  } finally {
+    wdLoading.value = false
+  }
+}
+
+/** 密码留空 = 不改；保存会启停服务，启停失败体现在响应的 error 字段 */
+async function saveWebdav() {
+  if (!wd.value) return
+  wdSaving.value = true
+  try {
+    const body: WebdavSetRequest = {
+      enabled: wdEnabled.value,
+      public: wdPublic.value,
+      read_only: wdReadOnly.value,
+      port: wdPort.value,
+      username: wdUsername.value.trim(),
+    }
+    if (wdPassword.value) body.password = wdPassword.value
+    wd.value = await systemApi.setWebdav(body)
+    wdPassword.value = ''
+    // 设置已落盘，但服务可能没起来（端口被占用等）：这时提示原因，不报「已保存」
+    if (wd.value.error) toast.error(wd.value.error)
+    else toast.success('已保存')
+  } catch {
+    // 校验失败 http 已弹 toast
+  } finally {
+    wdSaving.value = false
+  }
+}
+
+async function copyWebdavUrl(url: string) {
+  try {
+    await navigator.clipboard.writeText(url)
+    toast.success('已复制')
+  } catch {
+    toast.error('复制失败')
+  }
+}
+
+onMounted(() => {
+  loadInfo()
+  loadWebdav()
+  // 进入设置页时静默刷新账号状态：token 可能刚被后台自动续期
+  void auth.refresh(true)
+})
 
 function logout() {
   dialogs.open({
@@ -211,6 +275,117 @@ function logout() {
             退出登录
           </button>
         </div>
+      </section>
+
+      <!-- WebDAV -->
+      <section class="cirrus-glass rounded-2xl p-5">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <Network :size="16" class="text-primary" />
+          WebDAV
+        </h2>
+        <div v-if="wdLoading" class="mt-3 flex items-center gap-2 text-xs text-faint">
+          <LoaderCircle :size="13" class="animate-spin" />
+          读取设置…
+        </div>
+        <div v-else-if="!wd" class="mt-3 text-xs text-faint">后端不可达</div>
+        <template v-else>
+          <div class="mt-3 flex flex-col gap-2 text-xs">
+            <label class="flex items-center gap-2">
+              <input v-model="wdEnabled" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
+              启用
+            </label>
+            <label class="flex items-center gap-2" :class="wdEnabled ? 'cursor-pointer' : 'opacity-50'">
+              <input
+                v-model="wdPublic"
+                type="checkbox"
+                class="checkbox checkbox-sm checkbox-primary"
+                :disabled="!wdEnabled"
+              />
+              公网访问
+            </label>
+            <label class="flex items-center gap-2" :class="wdEnabled ? 'cursor-pointer' : 'opacity-50'">
+              <input
+                v-model="wdReadOnly"
+                type="checkbox"
+                class="checkbox checkbox-sm checkbox-primary"
+                :disabled="!wdEnabled"
+              />
+              只读
+            </label>
+          </div>
+
+          <div class="mt-4 grid gap-3 sm:grid-cols-2">
+            <div>
+              <div class="text-xs text-dim">端口</div>
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                class="input input-sm mt-1 h-7 min-h-0 w-full rounded-[0.625rem] font-mono text-xs"
+                :value="wdPort"
+                @change="(e) => (wdPort = Number((e.target as HTMLInputElement).value))"
+              />
+            </div>
+            <div>
+              <div class="text-xs text-dim">账号</div>
+              <input
+                v-model="wdUsername"
+                type="text"
+                class="input input-sm mt-1 h-7 min-h-0 w-full rounded-[0.625rem] text-xs"
+              />
+            </div>
+            <div class="sm:col-span-2">
+              <div class="text-xs text-dim">密码</div>
+              <div class="relative mt-1">
+                <input
+                  v-model="wdPassword"
+                  type="password"
+                  autocomplete="new-password"
+                  class="input input-sm h-7 min-h-0 w-full rounded-[0.625rem] text-xs"
+                />
+                <Check
+                  v-if="wd.password_set"
+                  :size="14"
+                  class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-success"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div v-if="wdPublic && wdEnabled" class="mt-3 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning">
+            公网访问为明文 HTTP
+          </div>
+
+          <div v-if="wd.error" class="mt-3 rounded-xl bg-error/10 px-3 py-2 text-xs break-all text-error">
+            {{ wd.error }}
+          </div>
+
+          <div v-if="wd.running && wd.urls.length" class="mt-3">
+            <div class="text-xs text-dim">地址</div>
+            <div class="mt-1 space-y-0.5">
+              <button
+                v-for="u in wd.urls"
+                :key="u"
+                class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors duration-200 hover:bg-base-content/3"
+                @click="copyWebdavUrl(u)"
+              >
+                <Copy :size="13" class="shrink-0 text-faint" />
+                <span class="truncate font-mono">{{ u }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-4 flex justify-end">
+            <button
+              class="btn btn-primary btn-sm rounded-[0.625rem]"
+              :disabled="wdSaving || !wd"
+              @click="saveWebdav"
+            >
+              <LoaderCircle v-if="wdSaving" :size="14" class="animate-spin" />
+              保存
+            </button>
+          </div>
+        </template>
       </section>
 
       <!-- 系统 -->

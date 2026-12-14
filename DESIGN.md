@@ -16,7 +16,9 @@ Cirrus/
 │           ├── config.rs   # 凭据与设置持久化
 │           ├── state.rs    # AppState（cloud139 client、SSE 广播）
 │           ├── api/        # REST API 模块（按域拆文件）
+│           ├── webdav/     # WebDAV 服务（独立监听 + Basic 认证 + 云盘适配）
 │           └── events.rs   # SSE 事件（传输进度）
+├── vendor/cloud139/        # 139 客户端库的 vendored 补丁版（path 依赖）
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
     ├── vite.config.ts      # dev 代理 /api → 127.0.0.1
     ├── src/
@@ -46,6 +48,7 @@ Cirrus/
 - **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
 - 本地路径上传：`POST /api/upload/local {path}` —— 因为只跑在本机，允许后端直接读本地文件上传（单用户可信模型），UI 需显式确认。
 - 凭据持久化到 `%APPDATA%/cirrus/`（dirs crate），不在 URL/日志中泄漏 token。
+- **WebDAV 服务**（`webdav/`）：独立端口（默认 13980）+ Basic 认证，把云盘根目录暴露成 WebDAV，可在设置页开启，可选监听 `0.0.0.0` 供局域网 / 公网访问、可切只读。它和主服务是两个监听：WebDAV 端口上没有网页、没有 REST API、不经过 `guard.rs`；主服务始终只监听回环地址。密码以 argon2id 哈希存进 `config.toml`。删除一律移入云盘回收站，删目录是一次整体调用；针对根目录的写请求一律拒绝。明文 HTTP + Basic 认证，公网场景由用户自行评估（界面上有一句提醒）。
 - 错误统一 `{ code, message }` JSON，HTTP 状态码正确。
 
 ## 前端设计规范（Win11 Explorer × zashboard 玻璃风）
@@ -108,9 +111,10 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | GET | /api/thumb | `?path=`：图片缩略图（下载原图 + 本地缩放，可开关）。网格已改用列表直链直连 CDN，此端点仅作兜底 |
 | GET | /api/system/info | 版本/端口/缓存目录/凭据状态 |
 | POST | /api/system/clear-cache | 清空临时缓存目录 |
+| GET / PUT | /api/system/webdav | WebDAV 设置与运行状态；PUT 立即生效（启停 / 重启监听），启停失败体现在响应的 `error` 字段 |
 
 后端细节要求：
-- `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，源自 upstream `f7ac917`，见其 README.md）引入：补丁把列表响应中的缩略图 CDN 直链透出为 `FileItem.thumbnail_url`（上游已请求并解析但丢弃）。
+- `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，源自 upstream `f7ac917`，见其 README.md）引入：补丁把列表响应中的缩略图 CDN 直链透出为 `FileItem.thumbnail_url`（上游已请求并解析但丢弃）；另加流式下载接口 `Cloud139::open_file(remote, range)`（支持 Range、不落盘，供 WebDAV 边下边传）。
 - **目录列表 TTL 缓存**（`list_cache.rs`）：每目录全量条目缓存 5 分钟，写操作（mkdir/rename/move/copy/delete/upload）精准失效目标目录及后代，同步执行后整体清空；`/api/files/list` 的分页只是缓存切片，`stat_remote`（预览定位）同样吃缓存。实测冷 922ms → 热 7ms。
 - 每次操作前检查 `is_token_refresh_due()` → `refresh_token_if_due()` → 原子持久化（tokio Mutex 单飞防并发续期）。
 - 进度桥接：`Cloud139::with_progress` 工厂 → 每任务独立 `TransferProgress` 实现 → 更新任务注册表 + tokio broadcast → SSE。

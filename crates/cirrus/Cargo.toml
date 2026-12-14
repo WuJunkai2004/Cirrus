@@ -33,3 +33,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracin
 zip = { version = "2", default-features = false, features = ["deflate"] }
 walkdir = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# WebDAV 文件系统适配：dav-server 的 DavFile 读写接口以 bytes::Bytes 为载体
+bytes = "1.12.2"
+dav-server = { version = "0.12.0", default-features = false, features = ["proppatch"] }
+argon2 = "0.6.0"
+base64 = "0.23.1"
+if-addrs = "0.16.0"

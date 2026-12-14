@@ -12,10 +12,12 @@ mod progress;
 mod state;
 mod transfer;
 mod util;
+mod webdav;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 
 use crate::config::default_config_dir;
 
@@ -57,6 +59,8 @@ async fn main() {
     let state = state::AppState::build(port, settings, config_dir, cache_dir);
     // 启动时清理一次超限的缩略图 / 预览缓存（后台线程，不阻塞启动）。
     state.schedule_cache_trim();
+    // 配置里开启了 WebDAV 时自动启动；失败只记录，不影响主服务。
+    api::webdav::autostart(Arc::clone(&state)).await;
 
     let url = format!("http://127.0.0.1:{port}");
     println!("Cirrus 已启动：{url}");

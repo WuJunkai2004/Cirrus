@@ -7,7 +7,7 @@
 ## 布局
 
 - `crates/cirrus/` — 唯一的 workspace 成员，纯 bin crate（没有 `lib.rs`，也没有测试）。入口 `src/main.rs`；全部路由集中在 `src/api/mod.rs::router`，每个域一个 handler 文件；共享状态是 `src/state.rs::AppState`。
-- `vendor/cloud139/` — 139 客户端库的 vendored 补丁版，path 依赖且被 `exclude` 出 workspace：根目录 `cargo test` 不会跑它的测试，而 `cargo fmt --all` 会把它一起格式化。相对上游的补丁只有 `FileItem.thumbnail_url`，清单在其 `README.md`，改补丁时同步更新。
+- `vendor/cloud139/` — 139 客户端库的 vendored 补丁版，path 依赖且被 `exclude` 出 workspace：根目录 `cargo test` 不会跑它的测试，而 `cargo fmt --all` 会把它一起格式化。相对上游的补丁有两处（`FileItem.thumbnail_url`、流式下载接口 `Cloud139::open_file`），清单在其 `README.md`，改补丁时同步更新。它自己的 `target/` 很大（跑库测试才生成），已 gitignore。
 - `frontend/` — Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa。`dist/` 被 rust-embed 嵌入，已 gitignore。
 
 ## 命令
@@ -35,11 +35,11 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 
 ## 验证与测试
 
-- 无 CI、无 git hook：Rust 侧只有 `crates/cirrus/src/guard.rs` 里的一组纯函数单元测试（请求来源校验 `verify_origin`），其余没有测试，`cargo test` 只跑这些。Rust 改动的门槛是 `cargo clippy --all-targets`（当前零警告，保持）；前端的门槛是 `vue-tsc`（开了 `noUnusedLocals` / `noUnusedParameters`）。
+- 无 CI、无 git hook：Rust 侧的单元测试都是纯函数测试——`guard.rs`（请求来源校验 `verify_origin`）、`webdav/`（认证、根目录保护、云盘适配的换算）、`api/webdav.rs`（设置校验），`cargo test` 只跑这些。Rust 改动的门槛是 `cargo clippy --all-targets`（当前零警告，保持）；前端的门槛是 `vue-tsc`（开了 `noUnusedLocals` / `noUnusedParameters`）。
 - **不要顺手整体 `cargo fmt`**：现有代码按 2021 风格排序 import，多行调用 / let-chain 的排版也是手写的，在当前工具链（rustfmt 1.92）下 `cargo fmt --check` 几乎每个源文件都有 diff。整体格式化会制造触及所有文件的无关 diff；新代码跟随周围风格。
 - 前端冒烟：先起 mock（13901）和 dev（5173），再 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，找不到时设 `CHROME_PATH`）。截图落在 `frontend/verify-*.png`，未被 gitignore，提交时别带上。
 - 真实后端需要已登录的 139 账号：凭据在 `%APPDATA%\cirrus\credentials.toml`（首次要在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。同目录 `config.toml` 默认 `auto_open = true`，每次启动都会弹浏览器，后台运行前改成 `false`。日志级别用 `RUST_LOG`（默认 `info,cloud139=warn`）；缓存目录是 `%LOCALAPPDATA%\cirrus\`。
-- `frontend/scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试。
+- `frontend/scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试。**对接真实账号的脚本绝不能发「预期会被拒绝」的破坏性请求**（如 `DELETE /`）：服务端一旦没拒绝就是真删。这类断言只写成脱网单测；脚本的写操作只能落在自己新建的临时目录里。`frontend/scripts/diag-webdav.mjs` 是这一原则的范例。
 
 ## 后端约定（crates/cirrus）
 
@@ -49,10 +49,24 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - **传输任务**（上传 / 下载 / 同步）固定套路：`register_transfer` → `tokio::spawn` → `attach_handle` → `complete(...)` → `emit_transfer(force = true)`。临时目录用 `register_cleanup` 登记——`Transfer::abort` 不会执行任务体内的清理。进度经 `progress_client` 桥接，SSE 每 250ms 节流。
 - `POST /api/upload` 把 multipart 落到临时盘就返回 `{task_id}`，真正的云端上传在后台任务里进行，进度走 SSE。
 - 错误统一用 `ApiError`（`{code, message}` + HTTP 状态码），handler 返回 `ApiResult<T>`。
-- 安全边界不能破：只监听 `127.0.0.1`；token 绝不写进日志 / 响应；`/api/upload/local` 直读任意本地路径是刻意的（单用户可信模型），前端必须显式确认。
+- 安全边界不能破：**主服务**只监听 `127.0.0.1`；token 绝不写进日志 / 响应；`/api/upload/local` 直读任意本地路径是刻意的（单用户可信模型），前端必须显式确认。唯一能对外的是 WebDAV 监听（见下节），它和主服务是两个端口，上面没有网页、没有 `/api`。
 - **请求来源校验**（`guard.rs`）挂在全部路由上（`api/mod.rs::router`），新加路由自动受保护。判定是纯函数 `verify_origin`：`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求 403。改规则要同步补单测。vite dev 代理靠 `configure` 钩子改写 `origin` 才能通过校验，别删。
 - 缓存目录上限在 `state.rs` 顶部常量：缩略图 512 MiB、预览原图 2 GiB，启动时清一次，新缓存落盘后经 `schedule_cache_trim()` 节流（10 分钟）清理。`trim_dir` 只扫一层（两个目录都是平铺的）；新增落盘缓存目录时要决定是否纳入。
 - token 自动续期是**惰性**的：剩余 ≤ 7 天时，下一次 `state.client()` 才用 refresh token 换新并落盘，没有后台定时器；refresh token 在旧 token 过期后仍可用。
+
+## WebDAV 服务（`crates/cirrus/src/webdav/`）
+
+独立监听（默认 13980）+ Basic 认证，把云盘以 WebDAV 暴露出去，设置页可开、可选监听 `0.0.0.0` 供公网访问。协议交给 `dav-server` crate，我们只写适配。模块：`mod.rs`（监听启停、中间件）、`auth.rs`（认证、校验缓存、限速）、`fs/`（云盘 → WebDAV 文件系统）；设置接口在 `api/webdav.rs`。
+
+- **这个监听上只有 WebDAV 处理器**：没有静态资源、没有 `/api`、不挂 `guard.rs`（对端不是浏览器，Host 校验会把它拦掉）。别往 `build_router` 里加别的路由。
+- **中间件 `harden` 是防事故的，别删**：dav-server 删目录的方式是自己递归遍历、逐个子项调文件系统删、出错只跳过，而且对根目录没有保护——`DELETE /` 曾真的把用户云盘当空目录开始清。所以：目标是根目录（或 COPY / MOVE 的 Destination 是根目录）的非只读请求直接 403；所有 DELETE 改写成 `Depth: 0`，dav-server 就只调一次 `fs.remove_dir`，整个文件夹由一次云端调用进回收站（还原时也是一个整体）。路径是否指向根目录用 dav-server 自己的 `DavPath::new` 判断，规则与它一致。
+- 认证：argon2id 校验，成功后凭据的带键摘要进 5 分钟缓存（不存明文），每个请求不必重算；同一 IP 10 分钟内失败 10 次封 10 分钟；全局最多同时 8 个 argon2，拿到名额后复查封禁——否则并发的错误密码能把 CPU 吃光。认证必须发生在读请求体之前。日志里不出现凭据。
+- 云端接口的语义决定了适配层的写法，改 `fs/` 前先知道：
+  - 下载公开接口只有「落盘」一种，流式读取走 vendored 补丁 `Cloud139::open_file(remote, range)`；读文件是「按位置开一条流、顺序读复用、`seek` 变位才重开」。`read_bytes` 出错必须返回 `Err`，**绝不能返回空块**——dav-server 把空块当「文件被截断」会补零发给客户端。
+  - 上传只接受本地路径、以本地文件名作云端名：PUT 先落到 `uploads_dir/<uuid>/<目标名>`，`flush()` 才上传；覆盖已有文件 = 先把旧的移入回收站再上传；`flush()` 是唯一提交点，中途断开靠 `Drop` 清暂存。
+  - 复制 / 移动是「按 ID 搬进目标目录」的云端任务：**名字不变**，复制还是异步完成的。所以带改名的 COPY 得经本机中转（下载再上传），带改名的跨目录 MOVE 得先改名再移动。
+  - 所有删除都进回收站，库没有「彻底删除」；不要为临时用途建目录（删掉也会进回收站）。
+- 公网模式是明文 HTTP + Basic 认证（用户已知情），界面上有一句提醒。真要从外网访问还需要路由器端口映射，程序管不了。
 
 ## 前端约定（frontend/src）
 

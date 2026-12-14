@@ -9,6 +9,7 @@ pub mod sync;
 pub mod system;
 pub mod transfers;
 pub mod upload;
+pub mod webdav;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -58,6 +59,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/thumb", get(media::thumb))
         .route("/api/system/info", get(system::info))
         .route("/api/system/clear-cache", post(system::clear_cache))
+        .route("/api/system/webdav", get(webdav::get).put(webdav::put))
         .fallback(fallback)
         // 请求来源校验（防 DNS 重绑定 / CSRF）：挂在 TraceLayer 之内。
         .layer(axum::middleware::from_fn_with_state(
