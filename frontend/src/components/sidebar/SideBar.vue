@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeftRight, Cloud, FolderSync, House, Settings, User } from 'lucide-vue-next'
+import { ArrowLeftRight, Cloud, FolderSync, House, PanelLeft, Settings, User } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore } from '../../stores/settings'
 import { useTabsStore } from '../../stores/tabs'
 import { useUiStore, type MainView } from '../../stores/ui'
+import { useTitlebarArea } from '../../composables/useTitlebarArea'
 import { formatTime } from '../../utils/format'
+import PinnedList from './PinnedList.vue'
 
 const ui = useUiStore()
 const tabs = useTabsStore()
 const auth = useAuthStore()
 const settings = useSettingsStore()
+const { rect } = useTitlebarArea()
+
+/** 顶部窗口拖拽区高度：跟随 PWA 标题栏，至少 44px */
+const dragHeight = computed(() => Math.max(rect.value?.height ?? 0, 44))
 
 const items: Array<{ key: MainView; label: string; icon: unknown }> = [
   { key: 'files', label: '个人云', icon: Cloud },
@@ -30,10 +36,25 @@ function go(key: MainView) {
 
 <template>
   <aside
-    class="glass m-2 ml-1.5 flex shrink-0 flex-col gap-1 overflow-hidden rounded-2xl p-2 transition-all duration-320"
+    class="cirrus-glass relative z-[1] mx-1.5 mb-2 flex shrink-0 flex-col gap-1 overflow-hidden rounded-t-none rounded-b-2xl p-2 transition-all duration-320"
     :style="{ width: collapsed ? '56px' : '220px' }"
   >
-    <nav class="flex flex-col gap-1">
+    <!-- 顶部：窗口拖拽区（占 PWA 标题栏高度），含侧栏开关与应用名 -->
+    <div class="titlebar-drag flex shrink-0 items-center gap-0.5" :style="{ height: `${dragHeight}px` }">
+      <button
+        class="icon-btn titlebar-nodrag"
+        :title="collapsed ? '展开侧栏' : '折叠侧栏'"
+        @click="settings.toggleSidebar()"
+      >
+        <PanelLeft :size="17" />
+      </button>
+      <div v-if="!collapsed" class="ml-1 flex items-center gap-1.5 pr-1.5">
+        <Cloud :size="16" class="text-primary" />
+        <span class="text-sm font-semibold tracking-wide">Cirrus</span>
+      </div>
+    </div>
+
+    <nav class="flex shrink-0 flex-col gap-1">
       <button
         v-for="item in items"
         :key="item.key"
@@ -46,6 +67,9 @@ function go(key: MainView) {
         <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
       </button>
     </nav>
+
+    <!-- 已固定的文件夹列表（折叠时只显示图标；无固定项不渲染） -->
+    <PinnedList :collapsed="collapsed" />
 
     <!-- 底部登录状态卡 -->
     <button

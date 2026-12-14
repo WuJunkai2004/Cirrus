@@ -1,4 +1,5 @@
 import type { UploadEntry } from '../api/uploads'
+import { joinPath } from './path'
 
 /** 递归收集拖拽条目（webkitGetAsEntry，支持文件夹） */
 function entryFile(entry: FileSystemFileEntry): Promise<File> {
@@ -69,4 +70,47 @@ export function looksLikeLocalPath(text: string): boolean {
   const t = text.trim()
   if (!t || t.includes('\n')) return false
   return /^[a-zA-Z]:[\\/]/.test(t) || t.startsWith('\\\\') || t.startsWith('/')
+}
+
+// ============ 内部文件拖拽（移动/复制） ============
+// dataTransfer.getData() 在 dragover 阶段不可读（浏览器安全限制），
+// 跨窗格判断统一走此模块级单例，drop 后由消费方清空。
+
+export const DND_MIME = 'application/x-cirrus-files'
+
+export interface DragPayload {
+  /** 拖动来源目录 */
+  dir: string
+  /** 拖动的条目名（均为 dir 下的名字） */
+  names: string[]
+}
+
+let dragCurrent: DragPayload | null = null
+
+export function setDragPayload(p: DragPayload | null): void {
+  dragCurrent = p
+}
+
+export function dragPayload(): DragPayload | null {
+  return dragCurrent
+}
+
+function normDir(p: string): string {
+  const t = p.replace(/\/+$/, '')
+  return t === '' ? '/' : t
+}
+
+/** 目标与来源目录是否相同（无操作） */
+export function sameDir(a: string, b: string): boolean {
+  return normDir(a) === normDir(b)
+}
+
+/** 把条目放入 targetDir 是否非法（拖到其自身或其子目录内） */
+export function invalidInto(targetDir: string, src: DragPayload): boolean {
+  const t = normDir(targetDir)
+  for (const n of src.names) {
+    const s = normDir(joinPath(src.dir, n))
+    if (t === s || t.startsWith(`${s}/`)) return true
+  }
+  return false
 }

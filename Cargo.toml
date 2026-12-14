@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/cirrus"]
+# vendored cloud139（含本地补丁）不参与本 workspace，作为独立 path 依赖编译
+exclude = ["vendor/cloud139"]
 
 [profile.release]
 strip = true

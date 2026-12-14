@@ -1,48 +1,58 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   ArrowUpDown,
-  Check,
   ClipboardPaste,
+  Copy,
   Download,
   Eye,
-  FolderInput,
   FolderOpen,
   FolderPlus,
-  FolderOutput,
   HardDriveUpload,
+  Info,
   LayoutGrid,
-  List,
+  Link2,
   LoaderCircle,
   Pencil,
   RefreshCw,
+  Scissors,
   Search,
-  Share2,
-  SquareSplitHorizontal,
-  SquareSplitVertical,
   Trash2,
   TriangleAlert,
-  X,
+  Type,
 } from 'lucide-vue-next'
 import { ApiError } from '../../api/client'
 import { filesApi } from '../../api/files'
 import { uploadMultipart, type UploadEntry } from '../../api/uploads'
 import type { FileItem } from '../../api/types'
+import { useClipStore } from '../../stores/clip'
 import { useContextMenuStore } from '../../stores/context'
 import { useDialogsStore } from '../../stores/dialogs'
+import { useDirsStore } from '../../stores/dirs'
+import { useLabelsStore } from '../../stores/labels'
+import { usePinsStore } from '../../stores/pins'
 import { useTabsStore, type FileViewState } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
 import { useUiStore } from '../../stores/ui'
-import { collectDroppedFiles, dragHasFiles, looksLikeLocalPath } from '../../utils/dnd'
+import {
+  collectDroppedFiles,
+  dragHasFiles,
+  dragPayload,
+  invalidInto,
+  looksLikeLocalPath,
+  sameDir,
+  setDragPayload,
+} from '../../utils/dnd'
 import { formatBytes } from '../../utils/format'
-import { menuDivider, menuItem, type MenuItem } from '../../utils/menu'
-import { joinPath } from '../../utils/path'
-import Dropdown from '../common/Dropdown.vue'
+import { colorMenuItem, pinMenuItem } from '../../utils/itemMenu'
+import { menuDivider, menuSubmenu, menuItem, type MenuItem } from '../../utils/menu'
+import { basename, joinPath } from '../../utils/path'
 import Breadcrumb from './Breadcrumb.vue'
+import CommandBar from './CommandBar.vue'
 import FileGrid from './FileGrid.vue'
 import FileList from './FileList.vue'
 
@@ -55,41 +65,87 @@ const props = defineProps<{
 }>()
 
 const tabs = useTabsStore()
+const dirs = useDirsStore()
 const dialogs = useDialogsStore()
 const toast = useToastStore()
 const transfer = useTransferStore()
 const ui = useUiStore()
 const ctx = useContextMenuStore()
+const clip = useClipStore()
+const labels = useLabelsStore()
+const pins = usePinsStore()
 
-// ---------- 数据加载 ----------
+// ---------- 数据加载（stale-while-revalidate：有缓存瞬间上屏，后台刷新） ----------
 const entries = ref<FileItem[]>([])
+/**
+ * entries 所属的目录。进入没缓存的目录时旧列表会留在屏上直到新列表返回（只有 entries 为空才转圈），
+ * 这期间 state.path 已经是新路径——条目的完整路径（颜色标签 / 缩略图 / 各类操作）必须按它算，不能按 state.path
+ */
+const entriesDir = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const anchor = ref(-1)
+/** 只认最后一次发起的加载：连续导航时先发后到的响应不能覆盖当前目录的列表 */
+let loadSeq = 0
 
-async function load() {
-  loading.value = true
+function setEntries(path: string, items: FileItem[]) {
+  entries.value = items
+  entriesDir.value = path
+}
+
+async function load(opts: { fresh?: boolean } = {}) {
+  const path = props.state.path
+  const seq = ++loadSeq
+  const cached = opts.fresh ? null : dirs.get(path)
+  if (cached) setEntries(path, cached)
+  loading.value = !cached
   loadError.value = ''
   try {
-    entries.value = await filesApi.listAll(props.state.path)
+    const items = await filesApi.listAll(path)
+    if (seq !== loadSeq) return
+    setEntries(path, items)
+    dirs.put(path, items)
   } catch (e) {
-    loadError.value = e instanceof Error ? e.message : '加载失败'
-    entries.value = []
+    if (seq !== loadSeq) return
+    // 已有缓存内容时保留旧数据，不打断浏览
+    if (!cached) {
+      loadError.value = e instanceof Error ? e.message : '加载失败'
+      setEntries(path, [])
+    }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
+const rootEl = ref<HTMLElement | null>(null)
+
+/** 导航后把键盘焦点落回窗格根节点，快捷键即时可用（正在输入框输入时不打扰） */
+async function focusRoot() {
+  await nextTick()
+  const ae = document.activeElement
+  if (
+    ae instanceof HTMLElement &&
+    ae !== rootEl.value &&
+    (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)
+  )
+    return
+  rootEl.value?.focus({ preventScroll: true })
+}
+
+let firstPath = true
 watch(
   () => props.state.path,
   () => {
     anchor.value = -1
     void load()
+    // 首次挂载不抢焦点；之后的导航（侧栏固定项 / 面包屑 / 前进后退）都把焦点带回窗格
+    if (!firstPath) void focusRoot()
+    firstPath = false
   },
   { immediate: true },
 )
-// 任何 mutation（重命名/移动/删除/上传）后全局刷新
-watch(() => tabs.refreshTick, () => void load())
+// 任何 mutation（重命名/移动/删除/上传）后全局强制走网络（后端已精准失效）
+watch(() => tabs.refreshTick, () => void load({ fresh: true }))
 
 // ---------- 排序 + 搜索过滤 ----------
 const filtered = computed(() => {
@@ -116,6 +172,8 @@ const selSize = computed(() => {
 
 const canBack = computed(() => props.state.hIndex > 0)
 const canForward = computed(() => props.state.hIndex < props.state.history.length - 1)
+/** 地址栏（Ctrl+L 进入编辑） */
+const breadcrumbRef = ref<InstanceType<typeof Breadcrumb> | null>(null)
 
 function navigate(path: string) {
   tabs.navigate(props.state.id, path)
@@ -152,9 +210,156 @@ function selectAll() {
 }
 
 function openItem(item: FileItem) {
-  const full = joinPath(props.state.path, item.name)
+  const full = joinPath(entriesDir.value, item.name)
   if (item.kind === 'dir') navigate(full)
   else dialogs.open({ kind: 'preview', item, path: full })
+}
+
+// ---------- 框选（空白处按下拖出选框，网格/列表通用） ----------
+const contentEl = ref<HTMLElement | null>(null)
+const marquee = ref<{ x: number; y: number; w: number; h: number } | null>(null)
+const suppressClick = ref(false)
+let marqueeSt: {
+  sx: number
+  sy: number
+  additive: boolean
+  base: string[]
+  moved: boolean
+} | null = null
+let marqueeRaf = 0
+let marqueeLast = { x: 0, y: 0 }
+
+function onContentMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || marqueeSt) return
+  const el = contentEl.value
+  if (!el) return
+  const t = e.target as HTMLElement
+  // 条目/控件上的按下交给条目自身逻辑
+  if (t.closest('.file-item, button, input, a')) return
+  const rect = el.getBoundingClientRect()
+  marqueeSt = {
+    sx: e.clientX - rect.left + el.scrollLeft,
+    sy: e.clientY - rect.top + el.scrollTop,
+    additive: e.ctrlKey || e.shiftKey,
+    base: [...props.state.selection],
+    moved: false,
+  }
+  marqueeLast = { x: e.clientX, y: e.clientY }
+  if (!marqueeSt.additive) {
+    props.state.selection = []
+    anchor.value = -1
+  }
+  window.addEventListener('mousemove', onMarqueeMove)
+  window.addEventListener('mouseup', onMarqueeUp)
+  e.preventDefault()
+  marqueeRaf = requestAnimationFrame(marqueeFrame)
+}
+
+function applyMarqueeSelection() {
+  const el = contentEl.value
+  const m = marquee.value
+  if (!el || !m || !marqueeSt) return
+  const er = el.getBoundingClientRect()
+  const names: string[] = []
+  for (const node of el.querySelectorAll<HTMLElement>('[data-file-item]')) {
+    const r = node.getBoundingClientRect()
+    const x1 = r.left - er.left + el.scrollLeft
+    const y1 = r.top - er.top + el.scrollTop
+    if (x1 < m.x + m.w && x1 + r.width > m.x && y1 < m.y + m.h && y1 + r.height > m.y) {
+      const name = node.dataset.fileItem
+      if (name) names.push(name)
+    }
+  }
+  props.state.selection = marqueeSt.additive
+    ? Array.from(new Set([...marqueeSt.base, ...names]))
+    : names
+}
+
+function marqueeFrame() {
+  if (!marqueeSt) return
+  const el = contentEl.value
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    // 近上下边缘自动滚动
+    const EDGE = 48
+    let dy = 0
+    if (marqueeLast.y < rect.top + EDGE) {
+      dy = -Math.min(28, (rect.top + EDGE - marqueeLast.y) / 2.5)
+    } else if (marqueeLast.y > rect.bottom - EDGE) {
+      dy = Math.min(28, (marqueeLast.y - (rect.bottom - EDGE)) / 2.5)
+    }
+    if (dy) el.scrollTop += dy
+    const cx = marqueeLast.x - rect.left + el.scrollLeft
+    const cy = marqueeLast.y - rect.top + el.scrollTop
+    if (!marqueeSt.moved && (Math.abs(cx - marqueeSt.sx) > 3 || Math.abs(cy - marqueeSt.sy) > 3)) {
+      marqueeSt.moved = true
+    }
+    if (marqueeSt.moved) {
+      marquee.value = {
+        x: Math.min(marqueeSt.sx, cx),
+        y: Math.min(marqueeSt.sy, cy),
+        w: Math.abs(cx - marqueeSt.sx),
+        h: Math.abs(cy - marqueeSt.sy),
+      }
+    }
+  }
+  if (marqueeSt.moved) applyMarqueeSelection()
+  marqueeRaf = requestAnimationFrame(marqueeFrame)
+}
+
+function onMarqueeMove(e: MouseEvent) {
+  marqueeLast = { x: e.clientX, y: e.clientY }
+}
+
+function onMarqueeUp() {
+  window.removeEventListener('mousemove', onMarqueeMove)
+  window.removeEventListener('mouseup', onMarqueeUp)
+  if (marqueeRaf) cancelAnimationFrame(marqueeRaf)
+  marqueeRaf = 0
+  const st = marqueeSt
+  marqueeSt = null
+  marquee.value = null
+  if (st?.moved) {
+    // 吞掉紧随的 click，避免 blankClick 清空刚选中的结果；并设置 shift 锚点
+    suppressClick.value = true
+    const first = props.state.selection[0]
+    if (first) anchor.value = filtered.value.findIndex((i) => i.name === first)
+  }
+}
+
+/** 框选结束后吞掉紧随的 click */
+function onContentClickCapture(e: MouseEvent) {
+  if (suppressClick.value) {
+    suppressClick.value = false
+    e.stopPropagation()
+    e.preventDefault()
+  }
+}
+
+// ---------- 内部拖拽（移动/复制；默认移动，Ctrl = 复制） ----------
+async function performDragInto(targetDir: string, e: DragEvent) {
+  const p = dragPayload()
+  setDragPayload(null)
+  if (!p) return
+  const op = e.ctrlKey ? 'copy' : 'move'
+  if (op === 'move' && sameDir(targetDir, p.dir)) return
+  if (invalidInto(targetDir, p)) {
+    toast.warning('不能移动到其自身或其子目录内')
+    return
+  }
+  dirs.invalidate(targetDir)
+  dirs.invalidate(p.dir)
+  const sources = p.names.map((n) => joinPath(p.dir, n))
+  if (op === 'copy') await performCopy(sources, targetDir)
+  else await performMove(sources, targetDir)
+}
+
+function onItemDrop(e: DragEvent, item: FileItem) {
+  void performDragInto(joinPath(entriesDir.value, item.name), e)
+}
+
+function onBreadcrumbDrop(e: DragEvent, path: string) {
+  void performDragInto(path, e)
 }
 
 // ---------- 右键菜单 ----------
@@ -178,7 +383,7 @@ function onBlankMenu(e: MouseEvent) {
 
 function downloadTargets(targets: FileItem[]) {
   for (const t of targets) {
-    void transfer.createDownload(joinPath(props.state.path, t.name), t.name)
+    void transfer.createDownload(joinPath(entriesDir.value, t.name), t.name)
   }
 }
 
@@ -201,7 +406,8 @@ function newFolder() {
 }
 
 function renameItem(item: FileItem) {
-  const full = joinPath(props.state.path, item.name)
+  const dir = entriesDir.value
+  const full = joinPath(dir, item.name)
   dialogs.open({
     kind: 'prompt',
     title: '重命名',
@@ -214,6 +420,10 @@ function renameItem(item: FileItem) {
       const trimmed = name.trim()
       if (!trimmed) throw new Error('名称不能为空')
       await filesApi.rename(full, trimmed, force)
+      // 颜色标签与固定项跟随文件夹迁移到新路径
+      const newPath = joinPath(dir, trimmed)
+      labels.repath(full, newPath)
+      pins.repath(full, newPath)
       toast.success('已重命名')
       tabs.bumpRefresh()
       void load()
@@ -222,7 +432,7 @@ function renameItem(item: FileItem) {
 }
 
 function deleteItems(targets: FileItem[]) {
-  const paths = targets.map((t) => joinPath(props.state.path, t.name))
+  const paths = targets.map((t) => joinPath(entriesDir.value, t.name))
   dialogs.open({
     kind: 'confirm',
     title: targets.length === 1 ? `删除「${targets[0].name}」？` : `删除 ${targets.length} 项？`,
@@ -231,6 +441,13 @@ function deleteItems(targets: FileItem[]) {
     danger: true,
     submit: async () => {
       const results = await Promise.allSettled(paths.map((p) => filesApi.delete(p, true)))
+      // 删除成功的路径同步清除其下（含子目录）的颜色标签与固定项
+      results.forEach((r, i) => {
+        if (r.status === 'fulfilled') {
+          labels.removeTree(paths[i])
+          pins.removeTree(paths[i])
+        }
+      })
       const failed = results.filter((r) => r.status === 'rejected').length
       if (failed) toast.error(`${failed} 项删除失败`)
       else toast.success(targets.length === 1 ? '已删除' : `已删除 ${targets.length} 项`)
@@ -240,74 +457,167 @@ function deleteItems(targets: FileItem[]) {
   })
 }
 
-function moveItems(targets: FileItem[]) {
-  const sources = targets.map((t) => joinPath(props.state.path, t.name))
-  dialogs.open({
-    kind: 'picker',
-    title: `移动 ${sources.length} 项到…`,
-    mode: 'move',
-    sources,
-    initial: props.state.path,
-    submit: async (dir) => {
-      try {
-        await filesApi.move(sources, dir)
-        toast.success('已移动')
-        tabs.bumpRefresh()
-      } catch (e) {
-        if (e instanceof ApiError && e.isConflict) toast.warning('目标存在同名冲突，移动未执行')
-        else throw e
-      }
-    },
-  })
+/** 单次复制（force = 覆盖同名冲突），返回是否成功 */
+async function copyOnce(sources: string[], dir: string, force: boolean): Promise<boolean> {
+  try {
+    await filesApi.copy(sources, dir, force)
+    toast.success(sources.length === 1 ? '已复制' : `已复制 ${sources.length} 项`)
+    tabs.bumpRefresh()
+    dirs.invalidate(dir)
+    return true
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : '复制失败')
+    return false
+  }
 }
 
-function copyItems(targets: FileItem[]) {
-  const sources = targets.map((t) => joinPath(props.state.path, t.name))
-  dialogs.open({
-    kind: 'picker',
-    title: `复制 ${sources.length} 项到…`,
-    mode: 'copy',
-    sources,
-    initial: props.state.path,
-    submit: async (dir) => {
-      try {
-        await filesApi.copy(sources, dir, false)
-        toast.success('已复制')
-        tabs.bumpRefresh()
-      } catch (e) {
-        if (e instanceof ApiError && e.isConflict) {
-          dialogs.open({
-            kind: 'confirm',
-            title: '目标存在同名文件',
-            message: '是否覆盖目标目录中的同名文件？',
-            confirmText: '覆盖复制',
-            submit: async () => {
-              await filesApi.copy(sources, dir, true)
-              toast.success('已复制（覆盖）')
-              tabs.bumpRefresh()
-            },
-          })
-        } else throw e
-      }
-    },
-  })
+/** 执行移动（菜单/拖拽/粘贴共用），含冲突提示与缓存失效，返回是否成功 */
+async function performMove(sources: string[], dir: string): Promise<boolean> {
+  try {
+    await filesApi.move(sources, dir)
+    // 颜色标签与固定项跟随移动，迁移到目标目录下的同名路径
+    for (const src of sources) {
+      const dest = joinPath(dir, basename(src))
+      labels.repath(src, dest)
+      pins.repath(src, dest)
+    }
+    toast.success(sources.length === 1 ? '已移动' : `已移动 ${sources.length} 项`)
+    tabs.bumpRefresh()
+    dirs.invalidate(dir)
+    return true
+  } catch (e) {
+    if (e instanceof ApiError && e.isConflict) toast.warning('目标存在同名冲突，移动未执行')
+    else toast.error(e instanceof Error ? e.message : '移动失败')
+    return false
+  }
+}
+
+/** 执行复制（菜单/拖拽/粘贴共用），冲突时询问覆盖，返回是否成功 */
+async function performCopy(sources: string[], dir: string): Promise<boolean> {
+  try {
+    await filesApi.copy(sources, dir, false)
+    toast.success(sources.length === 1 ? '已复制' : `已复制 ${sources.length} 项`)
+    tabs.bumpRefresh()
+    dirs.invalidate(dir)
+    return true
+  } catch (e) {
+    if (!(e instanceof ApiError && e.isConflict)) {
+      toast.error(e instanceof Error ? e.message : '复制失败')
+      return false
+    }
+    // 冲突 → 询问是否覆盖；对话框被取消按失败处理
+    return await new Promise<boolean>((resolve) => {
+      let settled = false
+      const stop = watch(
+        () => dialogs.current,
+        (cur) => {
+          if (cur || settled) return
+          settled = true
+          stop()
+          resolve(false)
+        },
+      )
+      dialogs.open({
+        kind: 'confirm',
+        title: '目标存在同名文件',
+        message: '是否覆盖目标目录中的同名文件？',
+        confirmText: '覆盖复制',
+        submit: async () => {
+          settled = true
+          stop()
+          resolve(await copyOnce(sources, dir, true))
+        },
+      })
+    })
+  }
+}
+
+// ---------- 内部剪贴板（剪切 / 复制 / 粘贴） ----------
+const canPaste = computed(() => clip.has && clip.canPasteInto(props.state.path))
+
+function cutSelection() {
+  if (!props.state.selection.length) return
+  clip.cut(entriesDir.value, props.state.selection)
+  toast.info(`已剪切 ${props.state.selection.length} 项`)
+}
+
+function copySelection() {
+  if (!props.state.selection.length) return
+  clip.copy(entriesDir.value, props.state.selection)
+  toast.info(`已复制 ${props.state.selection.length} 项到剪贴板`)
+}
+
+function renameSelection() {
+  if (props.state.selection.length !== 1) return
+  const it = entries.value.find((i) => i.name === props.state.selection[0])
+  if (it) renameItem(it)
+}
+
+function deleteSelection() {
+  if (!props.state.selection.length) return
+  deleteItems(entries.value.filter((i) => props.state.selection.includes(i.name)))
+}
+
+/** 内部剪贴板粘贴到当前目录（命令栏 / 右键菜单 / Ctrl+V 兜底） */
+async function pasteFromClip() {
+  const p = clip.payload
+  if (!p) return
+  if (invalidInto(props.state.path, p)) {
+    toast.warning('不能粘贴到其自身或其子目录内')
+    return
+  }
+  if (p.op === 'cut' && sameDir(props.state.path, p.dir)) {
+    toast.info('要移动的项目已在当前目录')
+    return
+  }
+  const sources = p.names.map((n) => joinPath(p.dir, n))
+  const ok =
+    p.op === 'copy'
+      ? await performCopy(sources, props.state.path)
+      : await performMove(sources, props.state.path)
+  // 剪切粘贴成功后清空剪贴板
+  if (ok && p.op === 'cut') clip.clear()
+}
+
+/** 复制文本到系统剪贴板（复制路径 / 复制名称共用） */
+async function copyText(text: string, okMsg: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success(okMsg)
+  } catch {
+    toast.error('复制失败')
+  }
 }
 
 function buildItemMenu(targets: FileItem[]): MenuItem[] {
   const single = targets.length === 1 ? targets[0] : null
-  const full = single ? joinPath(props.state.path, single.name) : ''
+  // 菜单针对的是打开它时屏上的列表：目录在构建时就定下来
+  const dir = entriesDir.value
+  const full = single ? joinPath(dir, single.name) : ''
   const isDir = single?.kind === 'dir'
+  // 固定 / 颜色仅对文件夹有意义（对非文件夹与多选返回 null，不放进菜单）
+  const pinItem = single ? pinMenuItem(single, dir) : null
+  const colorItem = single ? colorMenuItem(single, dir) : null
   return [
     single && !isDir
       ? menuItem('预览', Eye, () => dialogs.open({ kind: 'preview', item: single, path: full }))
       : menuItem('打开', FolderOpen, single ? () => openItem(single) : undefined, { disabled: !single }),
     menuItem('下载', Download, () => downloadTargets(targets)),
-    menuItem('分享', Share2, undefined, { disabled: true }),
+    ...(pinItem ? [pinItem] : []),
+    ...(colorItem ? [colorItem] : []),
     menuDivider(),
+    menuItem('剪切', Scissors, () => clip.cut(dir, targets.map((t) => t.name))),
+    menuItem('复制', Copy, () => clip.copy(dir, targets.map((t) => t.name))),
     menuItem('重命名', Pencil, single ? () => renameItem(single) : undefined, { disabled: targets.length !== 1 }),
-    menuItem('移动到…', FolderInput, () => moveItems(targets)),
-    menuItem('复制到…', FolderOutput, () => copyItems(targets)),
     menuItem('删除', Trash2, () => deleteItems(targets), { danger: true }),
+    menuDivider(),
+    menuItem('属性', Info, single ? () => dialogs.open({ kind: 'props', item: single, path: full }) : undefined, {
+      disabled: !single,
+    }),
+    menuItem('复制路径', Link2, single ? () => void copyText(full, '路径已复制') : undefined, { disabled: !single }),
+    menuItem('复制名称', Type, single ? () => void copyText(single.name, '名称已复制') : undefined, {
+      disabled: !single,
+    }),
     menuDivider(),
     menuItem('刷新', RefreshCw, () => void load()),
   ]
@@ -316,17 +626,27 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
 function buildBlankMenu(): MenuItem[] {
   const s = props.state
   return [
+    menuItem('粘贴', ClipboardPaste, () => void pasteFromClip(), { disabled: !canPaste.value }),
     menuItem('粘贴上传', ClipboardPaste, () => void pasteFromSystemClipboard()),
-    menuItem('新建文件夹', FolderPlus, newFolder),
-    menuItem('上传文件', HardDriveUpload, () => fileInput.value?.click()),
     menuDivider(),
-    menuItem('按名称排序', s.sortKey === 'name' ? Check : null, () => tabs.setSort(s.id, 'name')),
-    menuItem('按大小排序', s.sortKey === 'size' ? Check : null, () => tabs.setSort(s.id, 'size')),
-    menuItem('按修改时间排序', s.sortKey === 'modified' ? Check : null, () => tabs.setSort(s.id, 'modified')),
-    menuItem(s.sortAsc ? '当前：升序（切换为降序）' : '当前：降序（切换为升序）', ArrowUpDown, () => tabs.setSort(s.id, s.sortKey)),
+    menuSubmenu('新建', FolderPlus, [
+      menuItem('文件夹', FolderPlus, newFolder),
+      menuItem('上传文件', HardDriveUpload, () => fileInput.value?.click()),
+      menuItem('上传文件夹', FolderOpen, () => dirInput.value?.click()),
+    ]),
     menuDivider(),
-    menuItem('网格视图', s.viewMode === 'grid' ? Check : null, () => tabs.setViewMode(s.id, 'grid')),
-    menuItem('列表视图', s.viewMode === 'list' ? Check : null, () => tabs.setViewMode(s.id, 'list')),
+    menuSubmenu('排序方式', ArrowUpDown, [
+      menuItem('名称', null, () => tabs.setSort(s.id, 'name'), { checked: s.sortKey === 'name' }),
+      menuItem('大小', null, () => tabs.setSort(s.id, 'size'), { checked: s.sortKey === 'size' }),
+      menuItem('修改时间', null, () => tabs.setSort(s.id, 'modified'), { checked: s.sortKey === 'modified' }),
+      menuDivider(),
+      menuItem('递增', null, () => tabs.setSort(s.id, s.sortKey, true), { checked: s.sortAsc }),
+      menuItem('递减', null, () => tabs.setSort(s.id, s.sortKey, false), { checked: !s.sortAsc }),
+    ]),
+    menuSubmenu('查看', LayoutGrid, [
+      menuItem('网格', null, () => tabs.setViewMode(s.id, 'grid'), { checked: s.viewMode === 'grid' }),
+      menuItem('列表', null, () => tabs.setViewMode(s.id, 'list'), { checked: s.viewMode === 'list' }),
+    ]),
     menuDivider(),
     menuItem('全部选中', null, selectAll),
     menuItem('刷新', RefreshCw, () => void load()),
@@ -387,6 +707,12 @@ async function startUpload(list: UploadEntry[], force: boolean) {
 }
 
 function onDragOver(e: DragEvent) {
+  if (dragPayload()) {
+    // 内部拖拽：整块内容区可作落点（空白 = 移动/复制到当前目录）
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'
+    return
+  }
   if (dragHasFiles(e)) {
     e.preventDefault()
     dragging.value = true
@@ -400,6 +726,10 @@ function onDrop(e: DragEvent) {
   const dt = e.dataTransfer
   if (!dt) return
   e.preventDefault()
+  if (dragPayload()) {
+    void performDragInto(props.state.path, e)
+    return
+  }
   void collectDroppedFiles(dt).then((list) => {
     if (list.length) void startUpload(list, false)
   })
@@ -439,9 +769,16 @@ async function pasteFromSystemClipboard() {
   }
 }
 
-/** Ctrl+V：文件对象直接上传；纯文本且像本地路径 → 确认后走 /api/upload/local */
+/** Ctrl+V：系统剪贴板有文件/本地路径 → 上传（优先）；否则交由内部剪贴板兜底 */
 function onWindowPaste(e: ClipboardEvent) {
   if (!tabs.isFocused(props.tabId, props.state.id) || ui.view !== 'files') return
+  const dt = e.clipboardData
+  if (!dt) return
+  const files = Array.from(dt.files ?? [])
+  const text = (dt.getData('text/plain') ?? '').trim()
+  // 系统剪贴板没有可上传内容时不拦，留给内部剪贴板兜底（armInternalPaste）
+  if (!files.length && !(text && looksLikeLocalPath(text))) return
+  pastePending = false
   const active = document.activeElement
   if (
     active &&
@@ -449,19 +786,12 @@ function onWindowPaste(e: ClipboardEvent) {
   ) {
     return
   }
-  const dt = e.clipboardData
-  if (!dt) return
-  const files = Array.from(dt.files ?? [])
+  e.preventDefault()
   if (files.length) {
-    e.preventDefault()
     void startUpload(files.map((f) => ({ file: f })), false)
     return
   }
-  const text = (dt.getData('text/plain') ?? '').trim()
-  if (text && looksLikeLocalPath(text)) {
-    e.preventDefault()
-    dialogs.open({ kind: 'uploadLocal', localPath: text, remoteDir: props.state.path })
-  }
+  dialogs.open({ kind: 'uploadLocal', localPath: text, remoteDir: props.state.path })
 }
 
 function onOffline() {
@@ -473,12 +803,67 @@ function onOnline() {
 }
 
 // ---------- 键盘 ----------
+/** 焦点在输入框（搜索 / 地址编辑 / 弹窗输入）时不处理窗格快捷键 */
+function inEditable(): boolean {
+  const a = document.activeElement
+  return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || (a as HTMLElement).isContentEditable)
+}
+
+/** Ctrl+V 兜底标记：浏览器仅在系统剪贴板可读时才派发 paste 事件 */
+let pastePending = false
+
+/** Ctrl+V：先等 paste 事件（系统剪贴板优先），短时间未到则按内部剪贴板粘贴 */
+function armInternalPaste() {
+  pastePending = true
+  window.setTimeout(() => {
+    if (!pastePending) return
+    pastePending = false
+    void pasteFromClip()
+  }, 150)
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (!tabs.isFocused(props.tabId, props.state.id)) return
-  if (e.ctrlKey || e.metaKey) {
-    if (e.key.toLowerCase() === 'a') {
+  if (inEditable()) return
+  // Alt+←/→/↑：后退 / 前进 / 上级
+  if (e.altKey) {
+    if (e.key === 'ArrowLeft') {
       e.preventDefault()
-      selectAll()
+      tabs.goBack(props.state.id)
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault()
+      tabs.goForward(props.state.id)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      tabs.goUp(props.state.id)
+    }
+    return
+  }
+  if (e.ctrlKey || e.metaKey) {
+    switch (e.key.toLowerCase()) {
+      case 'a':
+        e.preventDefault()
+        selectAll()
+        break
+      case 'c':
+        copySelection()
+        break
+      case 'x':
+        cutSelection()
+        break
+      case 'v':
+        // 不 preventDefault，让原生 paste 事件照常派发（系统剪贴板优先）
+        armInternalPaste()
+        break
+      case 'l':
+        e.preventDefault()
+        void breadcrumbRef.value?.startEdit()
+        break
+      case 'f':
+      case 'e':
+        e.preventDefault()
+        focusSearch()
+        break
     }
     return
   }
@@ -486,11 +871,16 @@ function onKeydown(e: KeyboardEvent) {
     case 'Escape':
       props.state.selection = []
       break
+    case 'F2':
+      renameSelection()
+      break
+    case 'F5':
+      e.preventDefault()
+      void load()
+      break
     case 'Delete':
-      if (props.state.selection.length) {
-        e.preventDefault()
-        deleteItems(entries.value.filter((i) => props.state.selection.includes(i.name)))
-      }
+      e.preventDefault()
+      deleteSelection()
       break
     case 'Backspace':
       e.preventDefault()
@@ -506,8 +896,16 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+const searchEl = ref<HTMLInputElement | null>(null)
+
 function onSearchInput(e: Event) {
   tabs.setSearch(props.state.id, (e.target as HTMLInputElement).value)
+}
+
+/** Ctrl+F / Ctrl+E：聚焦搜索框 */
+function focusSearch() {
+  searchEl.value?.focus()
+  searchEl.value?.select()
 }
 
 onMounted(() => {
@@ -526,145 +924,71 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    ref="rootEl"
     class="flex h-full min-h-0 min-w-0 flex-1 flex-col outline-none"
     tabindex="0"
+    :data-pane-root="state.id"
     @mousedown.capture="focusPane"
     @keydown="onKeydown"
   >
-    <!-- 工具条 -->
-    <div class="flex flex-wrap items-center gap-0.5 border-b border-base-border px-1.5 py-1">
+    <!-- 第 2 行：地址行（导航 + 地址栏 + 搜索；禁止换行保证多窗格头部等高） -->
+    <div class="flex h-11 flex-nowrap items-center gap-0.5 overflow-hidden border-b border-base-border px-1.5 py-1">
       <button class="icon-btn" title="后退" :disabled="!canBack" @click="tabs.goBack(state.id)">
         <ArrowLeft :size="16" />
       </button>
       <button class="icon-btn" title="前进" :disabled="!canForward" @click="tabs.goForward(state.id)">
         <ArrowRight :size="16" />
       </button>
-      <button class="icon-btn" title="上级目录 (Backspace)" @click="tabs.goUp(state.id)">
+      <button class="icon-btn shrink-0" title="上级目录" @click="tabs.goUp(state.id)">
         <ArrowUp :size="16" />
       </button>
+      <button class="icon-btn shrink-0" title="刷新" @click="load()">
+        <RefreshCw :size="15" />
+      </button>
 
-      <Breadcrumb :path="state.path" class="ml-1 min-w-24" @navigate="navigate" />
+      <Breadcrumb
+        ref="breadcrumbRef"
+        :path="state.path"
+        class="ml-1 min-w-0 flex-1"
+        @navigate="navigate"
+        @drop-to="onBreadcrumbDrop"
+      />
 
-      <div class="relative ml-1 w-28 transition-all focus-within:w-36">
+      <div class="relative ml-1 w-32 min-w-16 shrink transition-all focus-within:w-44">
         <Search :size="13" class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
         <input
+          ref="searchEl"
           :value="state.search"
           placeholder="搜索"
           class="input h-7 min-h-0 w-full rounded-[0.625rem] border-0 bg-base-content/3 pl-7 text-xs focus:bg-base-content/5 focus:outline-none"
           @input="onSearchInput"
         />
       </div>
-
-      <!-- 排序 -->
-      <Dropdown align="right" panel-class="min-w-40">
-        <template #trigger>
-          <button class="icon-btn" title="排序方式">
-            <ArrowUpDown :size="16" />
-          </button>
-        </template>
-        <button class="menu-item" @click="tabs.setSort(state.id, 'name', true)">
-          <Check v-if="state.sortKey === 'name' && state.sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          名称升序
-        </button>
-        <button class="menu-item" @click="tabs.setSort(state.id, 'name', false)">
-          <Check v-if="state.sortKey === 'name' && !state.sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          名称降序
-        </button>
-        <button class="menu-item" @click="tabs.setSort(state.id, 'size', true)">
-          <Check v-if="state.sortKey === 'size' && state.sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          大小升序
-        </button>
-        <button class="menu-item" @click="tabs.setSort(state.id, 'size', false)">
-          <Check v-if="state.sortKey === 'size' && !state.sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          大小降序
-        </button>
-        <button class="menu-item" @click="tabs.setSort(state.id, 'modified', true)">
-          <Check v-if="state.sortKey === 'modified' && state.sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          时间升序
-        </button>
-        <button class="menu-item" @click="tabs.setSort(state.id, 'modified', false)">
-          <Check v-if="state.sortKey === 'modified' && !state.sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          时间降序
-        </button>
-      </Dropdown>
-
-      <!-- 视图切换 -->
-      <button
-        class="icon-btn"
-        :class="{ 'bg-base-content/5': state.viewMode === 'grid' }"
-        title="网格视图"
-        @click="tabs.setViewMode(state.id, 'grid')"
-      >
-        <LayoutGrid :size="16" />
-      </button>
-      <button
-        class="icon-btn"
-        :class="{ 'bg-base-content/5': state.viewMode === 'list' }"
-        title="列表视图"
-        @click="tabs.setViewMode(state.id, 'list')"
-      >
-        <List :size="16" />
-      </button>
-
-      <!-- 拆分 -->
-      <Dropdown align="right" panel-class="min-w-36">
-        <template #trigger>
-          <button class="icon-btn" title="拆分窗格">
-            <SquareSplitHorizontal :size="16" />
-          </button>
-        </template>
-        <button class="menu-item" @click="tabs.splitPane(tabId, state.id, 'h')">
-          <SquareSplitHorizontal :size="15" class="opacity-70" />
-          向右拆分
-        </button>
-        <button class="menu-item" @click="tabs.splitPane(tabId, state.id, 'v')">
-          <SquareSplitVertical :size="15" class="opacity-70" />
-          向下拆分
-        </button>
-      </Dropdown>
-
-      <button class="icon-btn" title="刷新" @click="load()">
-        <RefreshCw :size="15" />
-      </button>
-
-      <!-- 上传 -->
-      <Dropdown align="right" panel-class="min-w-36">
-        <template #trigger>
-          <button class="icon-btn" title="上传">
-            <HardDriveUpload :size="16" />
-          </button>
-        </template>
-        <button class="menu-item" @click="fileInput?.click()">
-          <HardDriveUpload :size="15" class="opacity-70" />
-          上传文件
-        </button>
-        <button class="menu-item" @click="dirInput?.click()">
-          <FolderOpen :size="15" class="opacity-70" />
-          上传文件夹
-        </button>
-      </Dropdown>
-
-      <button class="icon-btn" title="新建文件夹" @click="newFolder">
-        <FolderPlus :size="16" />
-      </button>
-
-      <div class="flex-1" />
-
-      <button
-        v-if="!solo"
-        class="icon-btn"
-        title="关闭此窗格"
-        @click="tabs.closePane(tabId, state.id)"
-      >
-        <X :size="15" />
-      </button>
     </div>
+
+    <!-- 第 3 行：命令栏（新建 / 剪贴板 / 排序 / 查看 / 更多） -->
+    <CommandBar
+      :sel-count="state.selection.length"
+      :solo="solo"
+      :can-paste="canPaste"
+      :sort-key="state.sortKey"
+      :sort-asc="state.sortAsc"
+      :view-mode="state.viewMode"
+      @new-folder="newFolder"
+      @upload-file="fileInput?.click()"
+      @upload-folder="dirInput?.click()"
+      @cut="cutSelection"
+      @copy="copySelection"
+      @paste="pasteFromClip"
+      @rename="renameSelection"
+      @delete="deleteSelection"
+      @sort="(key, asc) => tabs.setSort(state.id, key, asc)"
+      @view="(mode) => tabs.setViewMode(state.id, mode)"
+      @split="(dir) => tabs.splitPane(tabId, state.id, dir)"
+      @select-all="selectAll"
+      @refresh="load()"
+      @close="tabs.closePane(tabId, state.id)"
+    />
 
     <!-- 隐藏的文件选择 inputs -->
     <input ref="fileInput" type="file" multiple hidden @change="onFilePick" />
@@ -672,10 +996,13 @@ onBeforeUnmount(() => {
 
     <!-- 内容区 -->
     <div
+      ref="contentEl"
       class="relative min-h-0 flex-1 overflow-auto"
       @dragover="onDragOver"
       @dragleave="onDragLeave"
       @drop="onDrop"
+      @mousedown="onContentMouseDown"
+      @click.capture="onContentClickCapture"
     >
       <div v-if="loading && !entries.length" class="flex h-full items-center justify-center">
         <LoaderCircle :size="22" class="animate-spin text-faint" />
@@ -701,7 +1028,7 @@ onBeforeUnmount(() => {
       <FileGrid
         v-else-if="state.viewMode === 'grid'"
         :items="filtered"
-        :dir="state.path"
+        :dir="entriesDir"
         :selection="state.selection"
         @item-click="onItemClick"
         @item-open="openItem"
@@ -709,10 +1036,12 @@ onBeforeUnmount(() => {
         @blank-click="onBlankClick"
         @blank-open="tabs.goUp(state.id)"
         @blank-menu="onBlankMenu"
+        @item-drop="onItemDrop"
       />
       <FileList
         v-else
         :items="filtered"
+        :dir="entriesDir"
         :selection="state.selection"
         :sort-key="state.sortKey"
         :sort-asc="state.sortAsc"
@@ -721,6 +1050,7 @@ onBeforeUnmount(() => {
         @item-menu="onItemMenu"
         @blank-click="onBlankClick"
         @blank-menu="onBlankMenu"
+        @item-drop="onItemDrop"
         @sort="(key) => tabs.setSort(state.id, key)"
       />
 
@@ -731,6 +1061,18 @@ onBeforeUnmount(() => {
       >
         松开以上传到此目录
       </div>
+
+      <!-- 框选矩形 -->
+      <div
+        v-if="marquee"
+        class="pointer-events-none absolute z-30 rounded-[0.5rem] border border-primary/60 bg-primary/10"
+        :style="{
+          left: `${marquee.x}px`,
+          top: `${marquee.y}px`,
+          width: `${marquee.w}px`,
+          height: `${marquee.h}px`,
+        }"
+      />
     </div>
 
     <!-- 状态条 -->

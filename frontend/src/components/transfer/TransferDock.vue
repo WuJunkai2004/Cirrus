@@ -38,7 +38,7 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
   <div class="fixed bottom-3 right-3 z-[60] flex flex-col items-end gap-2">
     <!-- 展开的任务列表 -->
     <Transition name="dock">
-      <div v-if="transfer.expanded" class="glass-strong flex max-h-96 w-[24rem] flex-col rounded-3xl">
+      <div v-if="transfer.expanded" class="cirrus-glass-strong flex max-h-96 w-[24rem] flex-col rounded-3xl">
         <div class="flex items-center justify-between px-4 pt-3 pb-2">
           <div class="flex items-center gap-2 text-sm font-semibold">
             传输任务
@@ -107,7 +107,7 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
     <!-- 胶囊条 -->
     <button
       v-if="transfer.tasks.length || transfer.expanded"
-      class="glass-strong flex h-11 items-center gap-2 rounded-full py-2 pl-4 pr-3 shadow-lg"
+      class="cirrus-glass-strong flex h-11 items-center gap-2 rounded-full py-2 pl-4 pr-3 shadow-lg"
       @click="transfer.expanded = !transfer.expanded"
     >
       <ArrowLeftRight :size="16" class="text-primary" />

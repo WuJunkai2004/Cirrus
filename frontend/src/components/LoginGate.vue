@@ -18,7 +18,7 @@ async function retry() {
 
 <template>
   <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/30 p-6 backdrop-blur-sm">
-    <div class="glass-strong w-full max-w-md rounded-2xl p-6">
+    <div class="cirrus-glass-strong w-full max-w-md rounded-2xl p-6">
       <div class="flex items-center gap-3">
         <div class="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/15 text-primary">
           <Cloud :size="24" :stroke-width="1.6" />

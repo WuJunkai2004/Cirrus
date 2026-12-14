@@ -7,11 +7,12 @@ description = "Cirrus — 中国移动云盘（139）本地 Web 客户端后端"
 license = "MIT"
 
 [dependencies]
-# 中国移动云盘客户端库（git 依赖，rev 锁定 main HEAD，含 v4.2.1 后的上传重试修复）
-cloud139 = { git = "https://github.com/Cnotech/cloud139.git", rev = "f7ac917de06911bd21d750441ed2867ce00898ee" }
+# 中国移动云盘客户端库（vendor 本地补丁版：透出列表缩略图直链，详见 vendor/cloud139/README.md）
+cloud139 = { path = "../../vendor/cloud139" }
 
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1.51", features = ["full"] }
+reqwest = "0.13"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower = "0.5"

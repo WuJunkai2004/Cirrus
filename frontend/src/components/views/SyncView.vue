@@ -53,7 +53,6 @@ function pickPath(side: 'source' | 'dest') {
   dialogs.open({
     kind: 'picker',
     title: side === 'source' ? '选择同步源（云端）' : '选择同步目标（云端）',
-    mode: 'pick',
     initial: side === 'source' ? sourcePath.value : destPath.value,
     submit: (dir) => {
       if (side === 'source') sourcePath.value = dir
@@ -112,7 +111,7 @@ async function execute() {
   <div class="h-full overflow-auto p-4">
     <div class="mx-auto grid max-w-4xl grid-cols-1 gap-4 lg:grid-cols-2">
       <!-- 配置 -->
-      <section class="glass h-fit rounded-2xl p-5">
+      <section class="cirrus-glass h-fit rounded-2xl p-5">
         <h2 class="flex items-center gap-2 text-sm font-semibold">
           <FolderSync :size="16" class="text-primary" />
           同步配置
@@ -214,7 +213,7 @@ async function execute() {
       </section>
 
       <!-- 计划 + 执行 -->
-      <section class="glass h-fit rounded-2xl p-5">
+      <section class="cirrus-glass h-fit rounded-2xl p-5">
         <h2 class="flex items-center gap-2 text-sm font-semibold">
           <ListTree :size="16" class="text-primary" />
           执行计划

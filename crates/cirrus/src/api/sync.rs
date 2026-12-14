@@ -160,11 +160,16 @@ async fn execute_plan(
     // 计划内绑定的凭据快照无法替换，但提前 7 天的续期阈值通常保证了
     // 旧 token 在执行时依然有效。
     let _ = state.fresh_config().await?;
-    let make = move |rel_path: &str, size: u64| state.make_progress(&transfer, rel_path, size);
+    let make = {
+        let st = Arc::clone(&state);
+        move |rel_path: &str, size: u64| st.make_progress(&transfer, rel_path, size)
+    };
     let outcome = plan
         .execute_with_progress(Some(&make))
         .await
         .map_err(ApiError::from)?;
+    // 同步可能增删改任意目录，整体清空列表缓存（含部分失败的情形）。
+    state.list_cache.clear();
     let failed = outcome.failed();
     if failed > 0 {
         return Err(ApiError::partial(format!("同步完成，但有 {failed} 项失败")));

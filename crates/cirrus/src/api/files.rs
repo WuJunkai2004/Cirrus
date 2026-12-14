@@ -19,34 +19,27 @@ pub struct ListQuery {
 }
 
 /// `GET /api/files/list?path=/&page=1&page_size=100`。
+/// 后端按目录全量缓存（TTL 5 分钟 + 写操作失效），分页只是缓存切片：
+/// 重复进入目录零网络等待。
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
-    let client = state.client().await?;
-    let mut options = cloud139::ListOptions::default();
-    if let Some(page) = q.page {
-        if page < 1 {
-            return Err(ApiError::bad_request("page 必须从 1 开始"));
-        }
-        options.page = page;
+    let page = q.page.unwrap_or(1);
+    if page < 1 {
+        return Err(ApiError::bad_request("page 必须从 1 开始"));
     }
-    if let Some(size) = q.page_size {
-        if !(1..=500).contains(&size) {
-            return Err(ApiError::bad_request("page_size 必须在 1~500 之间"));
-        }
-        options.page_size = size;
+    let size = q.page_size.unwrap_or(500);
+    if !(1..=500).contains(&size) {
+        return Err(ApiError::bad_request("page_size 必须在 1~500 之间"));
     }
     let path = q.path.unwrap_or_else(|| "/".to_string());
-    let result = state
-        .blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(client.list_with_options(&path, options))
-        })
-        .await??;
-    let items: Vec<Value> = result
-        .items
+    let (normalized, items) = state.dir_items(&path).await?;
+    let start = ((page - 1) as usize) * (size as usize);
+    let items_json: Vec<Value> = items
         .iter()
+        .skip(start)
+        .take(size as usize)
         .map(|item| {
             json!({
                 "name": item.name,
@@ -59,13 +52,15 @@ pub async fn list(
                 "modified": item.modified,
                 "content_hash": item.content_hash,
                 "content_hash_algorithm": item.content_hash_algorithm,
+                // 官方 CDN 缩略图直链（预签名有时效，每次列目录刷新）
+                "thumb_url": item.thumbnail_url,
             })
         })
         .collect();
     Ok(Json(json!({
-        "path": result.path,
-        "total": result.total,
-        "items": items,
+        "path": normalized,
+        "total": items.len(),
+        "items": items_json,
     })))
 }
 
@@ -83,12 +78,14 @@ pub async fn mkdir(
     if path.is_empty() {
         return Err(ApiError::bad_request("path 不能为空"));
     }
+    let parent = crate::util::parent_of(&path).unwrap_or_else(|| "/".to_string());
     let client = state.client().await?;
     state
         .blocking(move || {
             tokio::runtime::Handle::current().block_on(client.mkdir_all(&path))
         })
         .await??;
+    state.invalidate_dirs(&[&parent]);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -119,12 +116,14 @@ pub async fn rename(
     } else {
         ConflictOptions::default()
     };
+    let parent = crate::util::parent_of(&source).unwrap_or_else(|| "/".to_string());
     state
         .blocking(move || {
             tokio::runtime::Handle::current()
                 .block_on(client.rename_with_options(&source, &target_name, conflict))
         })
         .await??;
+    state.invalidate_dirs(&[&parent]);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -147,6 +146,14 @@ pub async fn move_entries(
         return Err(ApiError::bad_request("target_dir 不能为空"));
     }
     let client = state.client().await?;
+    // 失效清单先算好（sources 会被移进闭包）：目标目录 + 各来源的父目录 + 来源目录本身。
+    let mut inv: Vec<String> = vec![target_dir.clone()];
+    for s in &dto.sources {
+        if let Some(p) = crate::util::parent_of(s) {
+            inv.push(p);
+        }
+        inv.push(s.trim_end_matches('/').to_string());
+    }
     let sources = dto.sources;
     state
         .blocking(move || {
@@ -154,6 +161,8 @@ pub async fn move_entries(
                 .block_on(client.move_entries_with_options(&sources, &target_dir, ConflictOptions::default()))
         })
         .await??;
+    let refs: Vec<&str> = inv.iter().map(String::as_str).collect();
+    state.invalidate_dirs(&refs);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -184,12 +193,14 @@ pub async fn copy(
     } else {
         ConflictOptions::default()
     };
+    let affected = target_dir.clone();
     state
         .blocking(move || {
             tokio::runtime::Handle::current()
                 .block_on(client.copy_with_options(&sources, &target_dir, conflict))
         })
         .await??;
+    state.invalidate_dirs(&[&affected]);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -215,10 +226,13 @@ pub async fn delete(
     } else {
         RemoveOptions::default()
     };
+    let parent = crate::util::parent_of(&path).unwrap_or_else(|| "/".to_string());
+    let own = path.clone();
     state
         .blocking(move || {
             tokio::runtime::Handle::current().block_on(client.remove_with_options(&path, options))
         })
         .await??;
+    state.invalidate_dirs(&[&parent, &own]);
     Ok(Json(json!({"ok": true})))
 }

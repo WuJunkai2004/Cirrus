@@ -90,10 +90,6 @@ onMounted(load)
 <template>
   <GlassModal :open="true" :title="req.title" wide @close="dialogs.close()">
     <div class="flex min-h-0 flex-col gap-3">
-      <p v-if="req.sources?.length" class="text-xs text-dim">
-        {{ req.mode === 'move' ? '移动' : '复制' }} {{ req.sources.length }} 项 → 选择目标目录
-      </p>
-
       <!-- 面包屑 + 上级 -->
       <div class="flex items-center gap-1 rounded-[0.625rem] bg-base-content/3 px-1 py-0.5">
         <button class="icon-btn h-7 w-7" title="上级目录" :disabled="dir === '/'" @click="up">

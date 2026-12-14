@@ -6,6 +6,8 @@
 mod api;
 mod config;
 mod error;
+mod guard;
+mod list_cache;
 mod progress;
 mod state;
 mod transfer;
@@ -53,6 +55,8 @@ async fn main() {
     };
 
     let state = state::AppState::build(port, settings, config_dir, cache_dir);
+    // 启动时清理一次超限的缩略图 / 预览缓存（后台线程，不阻塞启动）。
+    state.schedule_cache_trim();
 
     let url = format!("http://127.0.0.1:{port}");
     println!("Cirrus 已启动：{url}");

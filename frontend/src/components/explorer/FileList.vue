@@ -1,15 +1,24 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { ArrowDown, ArrowUp } from 'lucide-vue-next'
 import type { FileItem } from '../../api/types'
+import { DND_MIME, dragPayload, invalidInto, setDragPayload } from '../../utils/dnd'
 import { formatBytes, formatShortTime } from '../../utils/format'
+import { joinPath } from '../../utils/path'
+import { useClipStore } from '../../stores/clip'
+import { useLabelsStore } from '../../stores/labels'
 import KindIcon from './KindIcon.vue'
 
 const props = defineProps<{
   items: FileItem[]
+  dir: string
   selection: string[]
   sortKey: 'name' | 'size' | 'modified'
   sortAsc: boolean
 }>()
+
+const labels = useLabelsStore()
+const clip = useClipStore()
 
 const emit = defineEmits<{
   itemClick: [e: MouseEvent, item: FileItem, index: number]
@@ -18,6 +27,7 @@ const emit = defineEmits<{
   blankClick: [e: MouseEvent]
   blankMenu: [e: MouseEvent]
   sort: [key: 'name' | 'size' | 'modified']
+  itemDrop: [e: DragEvent, item: FileItem]
 }>()
 
 function isSelected(item: FileItem): boolean {
@@ -26,6 +36,53 @@ function isSelected(item: FileItem): boolean {
 
 function headClass(key: 'name' | 'size' | 'modified'): string {
   return props.sortKey === key ? 'text-base-content font-medium' : 'text-faint hover:text-dim'
+}
+
+// ---------- 内部拖拽（移动/复制），与 FileGrid 同一套语义 ----------
+const dropTarget = ref<string | null>(null)
+
+function onItemDragStart(e: DragEvent, item: FileItem) {
+  const names = props.selection.includes(item.name)
+    ? [...props.selection]
+    : [item.name]
+  if (!props.selection.includes(item.name)) {
+    emit('itemClick', { ctrlKey: false, shiftKey: false } as MouseEvent, item, props.items.indexOf(item))
+  }
+  setDragPayload({ dir: props.dir, names })
+  const dt = e.dataTransfer
+  if (dt) {
+    dt.setData(DND_MIME, JSON.stringify({ dir: props.dir, names }))
+    dt.setData('text/plain', names.join('\n'))
+    dt.effectAllowed = 'copyMove'
+  }
+}
+
+function onItemDragEnd() {
+  setDragPayload(null)
+  dropTarget.value = null
+}
+
+function onItemDragOver(e: DragEvent, item: FileItem) {
+  const p = dragPayload()
+  if (!p || item.kind !== 'dir') return
+  if (invalidInto(joinPath(props.dir, item.name), p)) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'
+  dropTarget.value = item.name
+}
+
+function onItemDragLeave(item: FileItem) {
+  if (dropTarget.value === item.name) dropTarget.value = null
+}
+
+function onItemDrop(e: DragEvent, item: FileItem) {
+  const p = dragPayload()
+  if (!p || item.kind !== 'dir') return
+  if (invalidInto(joinPath(props.dir, item.name), p)) return
+  e.preventDefault()
+  e.stopPropagation()
+  dropTarget.value = null
+  emit('itemDrop', e, item)
 }
 </script>
 
@@ -64,15 +121,25 @@ function headClass(key: 'name' | 'size' | 'modified'): string {
         v-for="(item, idx) in items"
         :key="item.name"
         :data-file-item="item.name"
-        class="file-item grid cursor-default select-none grid-cols-[minmax(0,1fr)_96px_150px] items-center gap-2 px-2 py-1 text-sm"
-        :class="{ selected: isSelected(item) }"
+        class="file-item grid cursor-default select-none grid-cols-[minmax(0,1fr)_96px_150px] items-center gap-2 rounded-md px-2 py-1 text-sm"
+        :class="{
+          selected: isSelected(item),
+          'drop-target': dropTarget === item.name,
+          cut: clip.isCut(dir, item.name),
+        }"
         :title="item.name"
+        draggable="true"
         @click="emit('itemClick', $event, item, idx)"
         @dblclick="emit('itemOpen', item)"
         @contextmenu="emit('itemMenu', $event, item)"
+        @dragstart="onItemDragStart($event, item)"
+        @dragend="onItemDragEnd"
+        @dragover="onItemDragOver($event, item)"
+        @dragleave="onItemDragLeave(item)"
+        @drop="onItemDrop($event, item)"
       >
         <div class="flex min-w-0 items-center gap-2">
-          <KindIcon :name="item.name" :kind="item.kind" :size="17" />
+          <KindIcon :name="item.name" :kind="item.kind" :size="17" :color="labels.colorOf(joinPath(dir, item.name))" />
           <span class="truncate">{{ item.name }}</span>
         </div>
         <div class="text-right text-xs text-dim">

@@ -5,6 +5,7 @@ export type ThemeMode = 'auto' | 'light' | 'dark'
 const LS = {
   theme: 'cirrus.theme',
   blur: 'cirrus.blur',
+  transparency: 'cirrus.transparency',
   bg: 'cirrus.bg',
   sidebar: 'cirrus.sidebar',
 }
@@ -17,12 +18,14 @@ function readLS(key: string): string | null {
   }
 }
 
-function writeLS(key: string, value: string | null): void {
+function writeLS(key: string, value: string | null): boolean {
   try {
     if (value === null) window.localStorage.removeItem(key)
     else window.localStorage.setItem(key, value)
+    return true
   } catch {
-    /* 隐私模式等场景下静默失败 */
+    /* 配额超限（QuotaExceededError）或隐私模式 */
+    return false
   }
 }
 
@@ -31,10 +34,16 @@ function clampBlur(v: number): number {
   return Math.min(39, Math.max(0, Math.round(v)))
 }
 
+function clampTransparency(v: number): number {
+  if (!Number.isFinite(v)) return 20
+  return Math.min(70, Math.max(0, Math.round(v)))
+}
+
 export const useSettingsStore = defineStore('settings', {
   state: () => ({
     mode: ((readLS(LS.theme) as ThemeMode | null) ?? 'auto') as ThemeMode,
     blur: clampBlur(Number(readLS(LS.blur) ?? '10')),
+    transparency: clampTransparency(Number(readLS(LS.transparency) ?? '20')),
     /** localStorage 存 dataURL，null = 关闭 */
     background: readLS(LS.bg),
     systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
@@ -58,7 +67,13 @@ export const useSettingsStore = defineStore('settings', {
     apply() {
       const theme = this.resolvedTheme
       document.documentElement.dataset.theme = theme
-      document.documentElement.style.setProperty('--app-blur', `${this.blur}px`)
+      const style = document.documentElement.style
+      style.setProperty('--app-blur', `${this.blur}px`)
+      // 玻璃不透明度 = 100 − 透明度；strong 面取更高下限；split 为「两层叠加等效于 alpha」的单层值
+      const alpha = (100 - this.transparency) / 100
+      style.setProperty('--app-glass-alpha', `${100 - this.transparency}%`)
+      style.setProperty('--app-glass-strong-alpha', `${Math.max(100 - this.transparency, 88)}%`)
+      style.setProperty('--app-glass-split', `${Math.round((1 - Math.sqrt(1 - alpha)) * 100)}%`)
       document
         .querySelector('meta[name="theme-color"]')
         ?.setAttribute('content', theme === 'dark' ? '#1d1d1f' : '#f6f6f9')
@@ -73,9 +88,15 @@ export const useSettingsStore = defineStore('settings', {
       writeLS(LS.blur, String(this.blur))
       this.apply()
     },
-    setBackground(dataUrl: string | null) {
+    setTransparency(v: number) {
+      this.transparency = clampTransparency(v)
+      writeLS(LS.transparency, String(this.transparency))
+      this.apply()
+    },
+    /** 写入背景图 dataURL；返回 false 表示持久化失败（配额超限） */
+    setBackground(dataUrl: string | null): boolean {
       this.background = dataUrl
-      writeLS(LS.bg, dataUrl)
+      return writeLS(LS.bg, dataUrl)
     },
     toggleSidebar() {
       this.sidebarCollapsed = !this.sidebarCollapsed

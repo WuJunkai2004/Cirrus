@@ -7,6 +7,7 @@ import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore, type ThemeMode } from '../../stores/settings'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useToastStore } from '../../stores/toast'
+import { downscaleImage } from '../../utils/image'
 import { formatTime } from '../../utils/format'
 
 const settings = useSettingsStore()
@@ -28,7 +29,11 @@ async function loadInfo() {
     infoLoading.value = false
   }
 }
-onMounted(loadInfo)
+onMounted(() => {
+  loadInfo()
+  // 进入设置页时静默刷新账号状态：token 可能刚被后台自动续期
+  void auth.refresh(true)
+})
 
 const themeOptions: Array<{ key: ThemeMode; label: string; icon: unknown }> = [
   { key: 'auto', label: '跟随系统', icon: Monitor },
@@ -36,20 +41,23 @@ const themeOptions: Array<{ key: ThemeMode; label: string; icon: unknown }> = [
   { key: 'dark', label: '深色', icon: Moon },
 ]
 
-function onBackgroundPick(e: Event) {
+async function onBackgroundPick(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  if (file.size > 6 * 1024 * 1024) {
-    toast.warning('背景图过大（>6MB），可能占用较多存储空间')
+  try {
+    // 降采样到 ≤1920px JPEG：避免 dataURL 超出 localStorage 配额导致设置失效
+    const dataUrl = await downscaleImage(file)
+    const persisted = settings.setBackground(dataUrl)
+    if (persisted) {
+      toast.success('背景图已更新')
+    } else {
+      toast.warning('背景图已生效，但本机存储空间不足，刷新后会丢失')
+    }
+  } catch (err) {
+    toast.error(`背景图处理失败：${err instanceof Error ? err.message : '未知错误'}`)
   }
-  const reader = new FileReader()
-  reader.onload = () => {
-    settings.setBackground(typeof reader.result === 'string' ? reader.result : null)
-    toast.success('背景图已更新')
-  }
-  reader.readAsDataURL(file)
 }
 
 function clearBackground() {
@@ -92,7 +100,7 @@ function logout() {
   <div class="h-full overflow-auto p-4">
     <div class="mx-auto flex max-w-2xl flex-col gap-4">
       <!-- 外观 -->
-      <section class="glass rounded-2xl p-5">
+      <section class="cirrus-glass rounded-2xl p-5">
         <h2 class="flex items-center gap-2 text-sm font-semibold">
           <Palette :size="16" class="text-primary" />
           外观
@@ -131,8 +139,34 @@ function logout() {
             class="range range-primary range-xs mt-1.5 w-full"
             @input="(e) => settings.setBlur(Number((e.target as HTMLInputElement).value))"
           />
-          <div class="glass mt-2 flex h-14 items-center justify-center rounded-xl text-xs text-faint">
-            模糊效果预览（当前 {{ settings.blur }}px）
+
+          <div class="mt-3 flex items-center justify-between text-xs text-dim">
+            <span>玻璃透明度</span>
+            <span class="tabular-nums">{{ settings.transparency }} %</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="70"
+            :value="settings.transparency"
+            class="range range-primary range-xs mt-1.5 w-full"
+            @input="(e) => settings.setTransparency(Number((e.target as HTMLInputElement).value))"
+          />
+          <div class="relative mt-2 h-14 overflow-hidden rounded-xl">
+            <!-- 高对比条纹垫底：模糊/透明度差异肉眼可辨 -->
+            <div class="absolute inset-0 flex">
+              <div
+                v-for="c in ['#f87171', '#fbbf24', '#4ade80', '#60a5fa', '#c084fc']"
+                :key="c"
+                class="h-full flex-1"
+                :style="{ background: c }"
+              />
+            </div>
+            <div
+              class="cirrus-glass absolute inset-0 flex items-center justify-center text-xs text-faint"
+            >
+              模糊 {{ settings.blur }}px · 透明度 {{ settings.transparency }}%
+            </div>
           </div>
         </div>
 
@@ -161,7 +195,7 @@ function logout() {
       </section>
 
       <!-- 账号 -->
-      <section class="glass rounded-2xl p-5">
+      <section class="cirrus-glass rounded-2xl p-5">
         <h2 class="flex items-center gap-2 text-sm font-semibold">
           <User :size="16" class="text-primary" />
           账号
@@ -169,6 +203,7 @@ function logout() {
         <div class="mt-3 space-y-1 text-xs text-dim">
           <div>账号：{{ auth.account }}</div>
           <div>token 到期：{{ formatTime(auth.tokenExpire) }}</div>
+          <div v-if="auth.refreshFrom">自动续期：{{ formatTime(auth.refreshFrom) }} 起</div>
         </div>
         <div class="mt-3">
           <button class="btn btn-error btn-outline btn-sm rounded-[0.625rem]" @click="logout">
@@ -179,7 +214,7 @@ function logout() {
       </section>
 
       <!-- 系统 -->
-      <section class="glass rounded-2xl p-5">
+      <section class="cirrus-glass rounded-2xl p-5">
         <h2 class="flex items-center gap-2 text-sm font-semibold">
           <Database :size="16" class="text-primary" />
           系统

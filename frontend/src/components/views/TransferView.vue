@@ -15,7 +15,7 @@ function kindIcon(kind: string) {
 <template>
   <div class="h-full overflow-auto p-4">
     <div class="mx-auto max-w-3xl">
-      <section class="glass rounded-2xl p-5">
+      <section class="cirrus-glass rounded-2xl p-5">
         <div class="flex items-center justify-between">
           <h2 class="flex items-center gap-2 text-sm font-semibold">
             <ArrowLeftRight :size="16" class="text-primary" />

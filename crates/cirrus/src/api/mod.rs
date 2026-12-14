@@ -22,6 +22,7 @@ use rust_embed::RustEmbed;
 use tower_http::trace::TraceLayer;
 
 use crate::error::ApiError;
+use crate::guard;
 use crate::state::AppState;
 
 /// 前端构建产物：release 下嵌入二进制，debug 下从磁盘动态读取。
@@ -58,6 +59,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/system/info", get(system::info))
         .route("/api/system/clear-cache", post(system::clear_cache))
         .fallback(fallback)
+        // 请求来源校验（防 DNS 重绑定 / CSRF）：挂在 TraceLayer 之内。
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            guard::origin_guard,
+        ))
         // 上传走 multipart 大文件，放开 axum 默认 2MB 限制。
         .layer(DefaultBodyLimit::disable())
         .layer(TraceLayer::new_for_http())

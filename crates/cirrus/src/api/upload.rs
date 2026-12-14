@@ -269,6 +269,7 @@ async fn run_upload(
             .upload_with_options(&item.temp, &remote_dir, options)
             .await?;
     }
+    state.invalidate_dirs(&[&remote_dir]);
     Ok(())
 }
 
@@ -288,5 +289,6 @@ async fn run_local_upload(
     client
         .upload_with_options(&local, &remote_dir, options)
         .await?;
+    state.invalidate_dirs(&[&remote_dir]);
     Ok(())
 }

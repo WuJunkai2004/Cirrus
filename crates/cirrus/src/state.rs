@@ -2,15 +2,16 @@
 //! 同步计划表与 SSE 广播通道。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::{broadcast, Mutex as AsyncMutex};
 use uuid::Uuid;
 
 use cloud139::auth::{refresh_token_if_due, RefreshOptions};
 use cloud139::progress::Progress;
-use cloud139::{Cloud139, Config as CloudConfig};
+use cloud139::{Cloud139, Config as CloudConfig, FileItem, ListOptions};
 
 use crate::config::{self, AppSettings};
 use crate::error::{ApiError, ApiResult};
@@ -19,6 +20,13 @@ use crate::transfer::{Transfer, TransferKind};
 
 /// SSE 事件通道容量（慢消费者由 broadcast 丢弃并提示 lagged）。
 const EVENT_CHANNEL: usize = 256;
+
+/// 缩略图缓存目录体积上限。
+const THUMBS_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// 预览原图缓存目录体积上限（原图一张可达数 MB，放任不管会无限累积）。
+const PREVIEW_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// 两次缓存清理之间的最小间隔（节流：10 分钟内最多触发一次）。
+const CACHE_TRIM_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 pub struct AppState {
     /// 实际绑定的端口。
@@ -41,8 +49,12 @@ pub struct AppState {
     pub transfers: Mutex<HashMap<Uuid, Arc<Transfer>>>,
     /// 已生成的同步计划（`SyncPlan` 不可 Clone，执行时 `remove` 取走）。
     pub sync_plans: Mutex<HashMap<Uuid, crate::api::sync::StoredSyncPlan>>,
+    /// 云端目录列表 TTL 缓存（进目录零等待的关键）。
+    pub list_cache: crate::list_cache::ListCache,
     /// SSE 广播。
     pub events_tx: broadcast::Sender<String>,
+    /// 上次触发缓存清理的时刻（节流用）。
+    last_cache_trim: Mutex<Option<Instant>>,
 }
 
 impl AppState {
@@ -79,7 +91,9 @@ impl AppState {
             refresh_lock: AsyncMutex::new(()),
             transfers: Mutex::new(HashMap::new()),
             sync_plans: Mutex::new(HashMap::new()),
+            list_cache: crate::list_cache::ListCache::new(),
             events_tx,
+            last_cache_trim: Mutex::new(None),
         });
         // 恢复已保存的凭据。
         if let Some(config) = config::load_credentials(&credentials_path) {
@@ -164,6 +178,53 @@ impl AppState {
         self.shared_client().ok_or_else(ApiError::not_logged_in)
     }
 
+    /// 目录全量条目：优先 TTL 缓存；未命中时自动翻页拉全后写入缓存。
+    /// 返回 (库归一化路径, 全量条目)。
+    pub async fn dir_items(
+        self: &Arc<Self>,
+        dir: &str,
+    ) -> ApiResult<(String, Arc<Vec<FileItem>>)> {
+        if let Some(items) = self.list_cache.get(dir) {
+            return Ok((crate::list_cache::cache_key(dir), items));
+        }
+        let client = Arc::clone(&self.client().await?);
+        let dir_owned = dir.to_string();
+        let dir = dir.to_string();
+        let (normalized, items) = self
+            .blocking(move || {
+                tokio::runtime::Handle::current().block_on(async move {
+                    let mut page = 1i32;
+                    let mut items: Vec<FileItem> = Vec::new();
+                    loop {
+                        let mut options = ListOptions::default();
+                        options.page = page;
+                        options.page_size = 500;
+                        let result = client.list_with_options(&dir_owned, options).await?;
+                        let path = result.path;
+                        let total = result.total;
+                        let fetched = result.items.len();
+                        items.extend(result.items);
+                        // total 异常偏大或空页时以实际取到的为准，防死循环。
+                        if items.len() >= total.unsigned_abs() as usize
+                            || fetched == 0
+                            || page >= 200
+                        {
+                            break Ok::<_, cloud139::error::ClientError>((path, items));
+                        }
+                        page += 1;
+                    }
+                })
+            })
+            .await??;
+        self.list_cache.insert(&dir, items.clone());
+        Ok((normalized, Arc::new(items)))
+    }
+
+    /// 失效受影响目录的列表缓存（自动覆盖其后代目录）。
+    pub fn invalidate_dirs(&self, dirs: &[&str]) {
+        self.list_cache.invalidate(dirs);
+    }
+
     /// 把 cloud139 相关调用移交阻塞线程执行。
     ///
     /// 库的 async 接口 future 含内部闭包，无法通过 rustc 对 `Send` 的
@@ -232,5 +293,82 @@ impl AppState {
             .insert(transfer.id, Arc::clone(&transfer));
         self.emit_transfer(&transfer, true);
         transfer
+    }
+
+    /// 后台触发一次缓存目录清理（节流：10 分钟内最多一次）。
+    ///
+    /// 进程启动时调用一次；media 侧每有新的缩略图 / 预览原图落盘后调用。
+    pub fn schedule_cache_trim(&self) {
+        {
+            let mut last = self.last_cache_trim.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < CACHE_TRIM_INTERVAL) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let dirs = [
+            (self.thumbs_dir.clone(), THUMBS_MAX_BYTES),
+            (self.preview_dir.clone(), PREVIEW_MAX_BYTES),
+        ];
+        // 磁盘 IO 交给独立阻塞线程，不占用异步运行时，结束时自然回收。
+        std::thread::spawn(move || {
+            for (dir, max_bytes) in dirs {
+                trim_dir(&dir, max_bytes);
+            }
+        });
+    }
+}
+
+/// 把单个缓存目录裁剪到上限的约 80%：按文件修改时间从旧到新删除。
+///
+/// 纯同步磁盘 IO，只应在阻塞线程里调用；单个文件删除失败
+/// （比如正被读取）就跳过，不影响主流程。
+fn trim_dir(dir: &Path, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        total = total.saturating_add(meta.len());
+        files.push((
+            meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            meta.len(),
+            entry.path(),
+        ));
+    }
+    if total <= max_bytes {
+        return;
+    }
+    let target = max_bytes * 4 / 5; // 降到约 80%
+    files.sort_unstable_by_key(|(mtime, _, _)| *mtime);
+    let (mut freed, mut count) = (0u64, 0usize);
+    for (_, size, path) in &files {
+        if total <= target {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(*size);
+            freed = freed.saturating_add(*size);
+            count += 1;
+        }
+    }
+    tracing::info!(
+        "缓存目录 {} 超限（>{} MiB），已删除 {count} 个文件，释放 {} MiB",
+        dir.display(),
+        max_bytes / (1024 * 1024),
+        freed / (1024 * 1024)
+    );
+    if total > target {
+        tracing::warn!(
+            "缓存目录 {} 删除后仍超限（可能有文件正被占用无法删除）",
+            dir.display()
+        );
     }
 }

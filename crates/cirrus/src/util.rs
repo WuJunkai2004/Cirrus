@@ -63,6 +63,14 @@ pub fn ext_of(path: &str) -> String {
     }
 }
 
+/// 是否图片扩展名（缩略图兜底用）。
+pub fn is_image_ext(path: &str) -> bool {
+    matches!(
+        ext_of(path).as_str(),
+        ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".bmp" | ".avif" | ".heic" | ".heif" | ".tif" | ".tiff" | ".ico"
+    )
+}
+
 /// 由扩展名推断 MIME 类型。
 pub fn mime_of(path: &str) -> String {
     mime_guess::from_path(path)

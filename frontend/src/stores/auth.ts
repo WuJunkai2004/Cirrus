@@ -22,20 +22,25 @@ export const useAuthStore = defineStore('auth', {
     tokenExpire(state): number | null {
       return state.status?.token_expire_time ?? null
     },
+    /** 自动续期窗口的起点 = 到期前 7 天（与 cloud139 的 TOKEN_REFRESH_THRESHOLD_MS 一致） */
+    refreshFrom(state): number | null {
+      const expire = state.status?.token_expire_time
+      return expire ? expire - 7 * 24 * 60 * 60 * 1000 : null
+    },
     /** 全局登录遮罩：状态已拉取（或有错误）且未登录时显示 */
     gateVisible(state): boolean {
       return state.state !== 'loading' && state.status?.logged_in !== true
     },
   },
   actions: {
-    async refresh() {
-      this.state = 'loading'
+    /** silent：后台静默刷新（定时 / 回到窗口），不改动加载状态、不触发登录遮罩 */
+    async refresh(silent = false) {
+      if (!silent) this.state = 'loading'
       try {
         this.status = await authApi.status()
-        this.state = 'ready'
+        if (!silent) this.state = 'ready'
       } catch {
-        // 网络失败：client 已 toast；保留 status=null 以便显示连接失败引导
-        this.state = 'error'
+        if (!silent) this.state = 'error'
       }
     },
     async login(token: string): Promise<boolean> {

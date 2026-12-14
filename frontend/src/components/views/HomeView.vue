@@ -60,7 +60,7 @@ function dirParent(path: string): string {
   <div class="h-full overflow-auto p-4">
     <div class="mx-auto flex max-w-3xl flex-col gap-4">
       <!-- Hero -->
-      <section class="glass rounded-2xl p-6">
+      <section class="cirrus-glass rounded-2xl p-6">
         <div class="flex items-center gap-4">
           <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/15 text-primary">
             <Cloud :size="30" :stroke-width="1.6" />
@@ -94,7 +94,7 @@ function dirParent(path: string): string {
           <button
             v-for="p in recent.slice(0, 6)"
             :key="p"
-            class="glass flex items-center gap-2.5 rounded-xl p-3 text-left transition-shadow duration-200 hover:shadow-sm"
+            class="cirrus-glass flex items-center gap-2.5 rounded-xl p-3 text-left transition-shadow duration-200 hover:shadow-sm"
             @click="openFiles(p)"
           >
             <FolderOpen :size="20" class="shrink-0 text-amber-400" :stroke-width="1.6" />
@@ -104,7 +104,7 @@ function dirParent(path: string): string {
             </div>
           </button>
         </div>
-        <div v-else class="glass flex items-center gap-3 rounded-xl p-4 text-sm text-faint">
+        <div v-else class="cirrus-glass flex items-center gap-3 rounded-xl p-4 text-sm text-faint">
           <Plus :size="16" />
           还没有浏览记录，打开个人云后这里会显示最近访问的目录
         </div>
@@ -112,7 +112,7 @@ function dirParent(path: string): string {
 
       <!-- 状态卡 -->
       <section class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div class="glass rounded-xl p-4">
+        <div class="cirrus-glass rounded-xl p-4">
           <div class="flex items-center gap-2 text-sm font-medium">
             <HardDrive :size="16" class="text-primary" />
             系统状态
@@ -131,7 +131,7 @@ function dirParent(path: string): string {
           <div v-else class="mt-2 text-xs text-faint">后端不可达（可能未启动）</div>
         </div>
 
-        <div class="glass rounded-xl p-4">
+        <div class="cirrus-glass rounded-xl p-4">
           <div class="flex items-center gap-2 text-sm font-medium">
             <ArrowLeftRight :size="16" class="text-primary" />
             传输概览

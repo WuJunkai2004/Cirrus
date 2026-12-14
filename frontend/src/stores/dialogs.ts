@@ -26,9 +26,6 @@ export interface ConfirmRequest {
 export interface PickerRequest {
   kind: 'picker'
   title: string
-  /** move/copy 显示来源提示；pick 纯选择 */
-  mode: 'move' | 'copy' | 'pick'
-  sources?: string[]
   initial?: string
   submit: (dir: string) => Promise<void> | void
 }
@@ -39,13 +36,26 @@ export interface PreviewRequest {
   path: string
 }
 
+/** 「属性」对话框请求 */
+export interface PropsRequest {
+  kind: 'props'
+  item: FileItem
+  path: string
+}
+
 export interface UploadLocalRequest {
   kind: 'uploadLocal'
   localPath: string
   remoteDir: string
 }
 
-export type DialogRequest = PromptRequest | ConfirmRequest | PickerRequest | PreviewRequest | UploadLocalRequest
+export type DialogRequest =
+  | PromptRequest
+  | ConfirmRequest
+  | PickerRequest
+  | PreviewRequest
+  | UploadLocalRequest
+  | PropsRequest
 
 export const useDialogsStore = defineStore('dialogs', {
   state: () => ({ current: null as DialogRequest | null }),

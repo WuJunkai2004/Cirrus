@@ -29,7 +29,7 @@ Cirrus/
     │   │   ├── sidebar/    # 快捷跳转侧栏
     │   │   ├── explorer/   # 文件浏览（pane、网格/列表、右键菜单、面包屑）
     │   │   ├── transfer/   # 传输管理浮窗
-    │   │   └── dialogs/    # 重命名/移动/分享/预览等
+    │   │   └── dialogs/    # 重命名/属性/目录选择/预览等
     │   └── views/          # 设置、回收站等整页视图
     └── public/             # 图标、manifest 图标
 ```
@@ -39,9 +39,11 @@ Cirrus/
 ## 后端（crates/cirrus）
 
 - axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延端口或随机，启动时打印 URL）。
-- 依赖 `cloud139`（git = "https://github.com/Cnotech/cloud139"）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
+- 依赖 `cloud139`（**vendored 本地补丁版** `vendor/cloud139`）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
 - 上传流：浏览器 → POST multipart → 后端流式转发 139；进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
-- 下载：`GET /api/files/download?id=` → 302 到 139 直链（或代理流式）。缩略图代理 `/api/thumb`。
+- 下载：`GET /api/downloads` 任务式落盘；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
+- **请求来源校验**（`guard.rs`，挂在所有路由上）：`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。vite dev 代理转发时改写 `Origin`。
+- **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
 - 本地路径上传：`POST /api/upload/local {path}` —— 因为只跑在本机，允许后端直接读本地文件上传（单用户可信模型），UI 需显式确认。
 - 凭据持久化到 `%APPDATA%/cirrus/`（dirs crate），不在 URL/日志中泄漏 token。
 - 错误统一 `{ code, message }` JSON，HTTP 状态码正确。
@@ -50,19 +52,27 @@ Cirrus/
 
 ### 玻璃 token（源自 zashboard 调研，必须遵守）
 - 透明度体系（基于 `--color-base-content`）：边框 `8%`；列表 hover `3%`、active `5%`；分隔线 `8%`；次要文字 `40~60%`。
-- 卡面 `bg-base-100/70~90` + `backdrop-filter: blur(10px)`（全局可调，关键面板 `blur(20px) saturate(180%)`）。
+- 卡面 `bg-base-100/70~90` + `backdrop-filter: blur(10px)`（全局可调，关键面板 `blur(20px) saturate(180%)`）。**用户可调两个旋钮**（设置页 → `stores/settings.ts::apply()`）：模糊度 `--app-blur`；透明度 → `--app-glass-alpha`（= 100 − 透明度，默认 80%）、`--app-glass-strong-alpha`（浮层，下限 88%）、`--app-glass-split`（两层同值叠加 ≈ 主玻璃，供标签/框架分层用，`.cirrus-glass-frame`）。
 - 高光阴影：`box-shadow: 0 4px 16px rgb(0 0 0 / .06), inset 0 1px 0 rgb(255 255 255 / .35), inset 0 0 0 1px rgb(255 255 255 / .06)`。
 - 圆角阶梯：控件 `0.625rem`、卡片 `1rem`、dock `1.5rem`、胶囊 `full`。
 - 缓动：`cubic-bezier(0.32, 0.72, 0, 1)`，0.2~0.35s；支持 `prefers-reduced-motion`。
 - 明暗主题：daisyUI 多主题 + `data-theme` 切换，跟随系统。
 
 ### 布局（自上而下）
-1. **自绘标题栏**（`display_override: ["window-controls-overlay"]`）：用 `env(titlebar-area-*)` / `navigator.windowControlsOverlay` 让出右上原生窗口按钮区；标签页条嵌在标题栏内（同 Win11 Explorer：标题栏即标签条）。
-2. **标签页**：顶部多标签（新建/关闭/切换/拖拽重排），每标签是一个"页面"。**标签页可分屏**：pane 布局为二叉树（水平/垂直分割、可递归任意分割、分隔条可拖、可关闭子 pane、标签可拖入分屏）。根布局为 `tab → paneTree(leaf = FileView)`。
-3. **左侧固定快捷栏**：个人云/家庭云切换、主页、图片、视频、文档、音乐、最近、分享、回收站、设置；可折叠为图标模式。
-4. **FileView（每个 pane）**：面包屑导航、工具条（新建文件夹/上传/下载/视图切换 网格|列表/排序/搜索框）、多选（点击/Ctrl/Shift/框选）、右键上下文菜单（打开、下载、分享、重命名、移动、复制、删除、属性）、双击进入/预览、拖放上传、**Ctrl+V 粘贴上传**（文件对象或本地路径文本）。
-5. **传输浮窗**：右下角 dock 玻璃浮窗，SSE 驱动进度条，可暂停任务列表视图。
-6. **预览**：图片/视频/音频/文本模态预览。
+1. **外壳（Edge / Win11 式）**：左侧栏**通到窗口最顶部**（顶部直角、底部圆角；顶部标题栏高度内是窗口拖拽区，放侧栏开关与应用名）。右侧一列 = 标签条 + 内容；files 视图下整列是一张连续玻璃卡，激活标签盖住标签条底部分隔线、与内容连成一体；其他视图标题条是独立玻璃卡。标签条不得伸进原生窗口按钮区：预留宽度 = 窗口内宽 − 标题栏可用区右边界（仅当 `windowControlsOverlay.visible` 才采信——普通标签页里 `getTitlebarAreaRect()` 返回全零矩形；并设 40% 窗宽上限兜底）。
+2. **标签页**：顶部多标签（新建/关闭/切换/拖拽重排/中键关闭），每标签是一个"页面"。**标签页可分屏**：pane 布局为二叉树（水平/垂直分割、可递归任意分割、分隔条可拖、可关闭子 pane、标签可拖入分屏）。根布局为 `tab → paneTree(leaf = FileView)`。标签右键菜单：新建 / 关闭 / 关闭其他 / 关开右侧标签页。
+3. **左侧固定快捷栏**：个人云/主页/传输/同步/设置 + **已固定**文件夹（`stores/pins.ts`，文件右键「固定到侧边栏」；点击在当前标签的聚焦窗格打开，右键可上移/下移/取消固定）；可折叠为图标模式。
+4. **FileView（每个 pane）三行头部**：
+   - 地址行：后退 / 前进 / 上级 / 刷新 + 地址栏（`Breadcrumb.vue`：点击空白或 Ctrl+L 直接输入路径；也是拖放落点）+ 搜索框。
+   - 命令栏（`CommandBar.vue`）：新建▾（文件夹 / 上传文件 / 上传文件夹）、剪切、复制、粘贴、重命名、删除、排序▾、查看▾（网格|列表）、全部选中、刷新、向右拆分、向下拆分、关闭窗格，全部平铺；按选区禁用；窗格不够宽时只留图标，仍放不下的从右往左收进 ⋯（全放得下时 ⋯ 不出现）。
+   - 内容：多选（点击/Ctrl/Shift/空白处拖拽框选 marquee，近边缘自动滚动）、**内部拖拽**（拖已选集到文件夹/面包屑段/空白区/另一窗格 = 移动，Ctrl = 复制；拖入自身或子目录被拒绝；合法落点虚线高亮）、右键上下文菜单（打开、下载、固定到侧边栏、颜色、剪切、复制、重命名、删除、属性、复制路径/名称）、双击进入/预览、拖放上传。
+   - 状态条：条目数 / 已选数与大小。
+5. **Explorer 式内部剪贴板**（`stores/clip.ts`，会话内）：Ctrl+C / Ctrl+X 放入选区，Ctrl+V 粘贴（copy → 复制，cut → 移动，成功后清空），跨窗格跨标签可用。与「粘贴上传」共存：系统剪贴板有文件时上传优先；浏览器只在系统剪贴板有可读内容时派发 `paste`，故 keydown 里有短超时兜底走内部剪贴板。
+6. **文件夹颜色标签**（`stores/labels.ts`，localStorage，路径 → 颜色键）：右键「颜色」色板行（`utils/itemMenu.ts` + `ContextMenu` 的 swatches）；网格/列表图标着色，面包屑段文字直接用标签色，标签页标题 / 侧栏固定项显示色点；重命名 / 移动时 `repath` 迁移（含后代），删除时 `removeTree`。
+7. **快捷键**：Ctrl+A 全选，Ctrl+C/X/V，Delete 删除，F2 重命名，F5 刷新，Enter 打开，Backspace 上级，Alt+←/→/↑ 导航，Ctrl+L 地址栏，Ctrl+F/E 搜索；标签：Ctrl+Tab / Ctrl+PgUp/PgDn、Ctrl+1~9、Ctrl+T / Ctrl+W（后两者浏览器可能保留）。
+8. **传输浮窗**：右下角 dock 玻璃浮窗，SSE 驱动进度条，可暂停任务列表视图。
+9. **预览**：图片/视频/音频/文本模态预览；「属性」对话框（`PropsDialog.vue`）。
+10. **目录缓存（`stores/dirs.ts`）**：会话内 stale-while-revalidate（60s TTL）——进有缓存的目录瞬间上屏旧数据后台刷新；分屏关窗格后幸存窗格组件重建直接吃缓存，消除闪动。网格缩略图（`ThumbImg`）经 `/api/thumb` 稳定 URL 加载，浏览器强缓存 + 懒加载 + 失败回退图标。
 
 ### PWA 要求
 - manifest：`display: standalone`、`display_override: ["window-controls-overlay"]`、图标 192/512 + maskable、`theme_color`、`file_handlers`（可选）。
@@ -78,7 +88,7 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | GET | /api/auth/status | `{logged_in, account, token_expire_time, refresh_due}` |
 | POST | /api/auth/login | `{token}`，接受原始 authorization 值或完整 Cookie 串（后端解析出 authorization） |
 | POST | /api/auth/logout | 清除凭据 |
-| GET | /api/files/list | `?path=/{page}/{page_size}` → `{path,total,items:[{name,kind,size,modified,content_hash}]}` |
+| GET | /api/files/list | `?path=/{page}/{page_size}` → `{path,total,items:[{name,kind,size,modified,content_hash,thumb_url}]}`；`thumb_url` 为官方 CDN 缩略图直链（预签名有时效） |
 | POST | /api/files/mkdir | `{path}`（mkdir_all 语义） |
 | POST | /api/files/rename | `{source, target_name, force?}` |
 | POST | /api/files/move | `{sources:[], target_dir}` |
@@ -95,12 +105,13 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | POST | /api/sync/plan | `{source:{type:local|cloud,path}, dest:{...}, options}` → plan（存 state，返回 plan_id + actions） |
 | POST | /api/sync/execute | `{plan_id}` → 后台任务执行，SSE 进度 |
 | GET | /api/preview | `?path=`：图片/媒体文件下载到缓存后带 Range 服务（视频拖动） |
-| GET | /api/thumb | `?path=`：图片缩略图（下载缓存 + 缩放，可开关） |
+| GET | /api/thumb | `?path=`：图片缩略图（下载原图 + 本地缩放，可开关）。网格已改用列表直链直连 CDN，此端点仅作兜底 |
 | GET | /api/system/info | 版本/端口/缓存目录/凭据状态 |
 | POST | /api/system/clear-cache | 清空临时缓存目录 |
 
 后端细节要求：
-- `cloud139` 以 **git 依赖 + 锁定 rev（main HEAD，含 v4.2.1 后的上传修复）** 引入。
+- `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，源自 upstream `f7ac917`，见其 README.md）引入：补丁把列表响应中的缩略图 CDN 直链透出为 `FileItem.thumbnail_url`（上游已请求并解析但丢弃）。
+- **目录列表 TTL 缓存**（`list_cache.rs`）：每目录全量条目缓存 5 分钟，写操作（mkdir/rename/move/copy/delete/upload）精准失效目标目录及后代，同步执行后整体清空；`/api/files/list` 的分页只是缓存切片，`stat_remote`（预览定位）同样吃缓存。实测冷 922ms → 热 7ms。
 - 每次操作前检查 `is_token_refresh_due()` → `refresh_token_if_due()` → 原子持久化（tokio Mutex 单飞防并发续期）。
 - 进度桥接：`Cloud139::with_progress` 工厂 → 每任务独立 `TransferProgress` 实现 → 更新任务注册表 + tokio broadcast → SSE。
 - `ClientError` → JSON `{code, message}` + 正确 HTTP 状态码；凭据 token 绝不进日志/响应。

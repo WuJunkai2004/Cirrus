@@ -6,6 +6,8 @@ export interface FileItem {
   size: number
   modified: string
   content_hash?: string
+  /** 官方 CDN 缩略图直链（预签名有时效；仅文件可能有，目录恒无） */
+  thumb_url?: string | null
 }
 
 export interface FileListResult {
@@ -18,7 +20,8 @@ export interface AuthStatus {
   logged_in: boolean
   account: string | null
   token_expire_time: number | null
-  refresh_due: string | null
+  /** 是否已到自动续期窗口（剩余 ≤ 7 天） */
+  refresh_due: boolean
 }
 
 export interface SystemInfo {

@@ -29,7 +29,7 @@ pub async fn preview(
 ) -> ApiResult<Response> {
     let path = q.path.trim().to_string();
     let client = state.client().await?;
-    let item = stat_remote(&state, &client, &path).await?;
+    let item = stat_remote(&state, &path).await?;
     let key = cache_key(&path, &item);
     let target = state
         .preview_dir
@@ -47,7 +47,12 @@ pub async fn preview(
     .await
 }
 
-/// `GET /api/thumb?path=`：缩略图（≤512px JPEG）；生成失败回退原图。
+/// `GET /api/thumb?path=`：缩略图代理。
+///
+/// 架构（稳定 URL + 两级缓存，前端 URL 由 path+版本构成，文件未变则恒定）：
+/// 1. 磁盘缓存命中 → 直接服务（浏览器侧另有 7 天强缓存，二次进目录零请求）；
+/// 2. 未命中 → 用列表缓存里的官方缩略图直链（Small/Large，几十 KB）下载落盘；
+/// 3. 直链缺失/失败且为图片 → 下载原图本地缩放兜底；再失败回原图。
 pub async fn thumb(
     State(state): State<Arc<AppState>>,
     Query(q): Query<MediaQuery>,
@@ -55,7 +60,7 @@ pub async fn thumb(
 ) -> ApiResult<Response> {
     let path = q.path.trim().to_string();
     let client = state.client().await?;
-    let item = stat_remote(&state, &client, &path).await?;
+    let item = stat_remote(&state, &path).await?;
     let key = cache_key(&path, &item);
 
     // 缩略图关闭时直接回原图。
@@ -63,33 +68,64 @@ pub async fn thumb(
         return serve_original(&state, &client, &path, &key, &headers).await;
     }
 
-    let original = state
-        .preview_dir
-        .join(format!("{}{}", key, util::ext_of(&path)));
-    ensure_cached(&state, &client, &path, &original).await?;
     let thumb_path = state.thumbs_dir.join(format!("{key}.jpg"));
     if !exists(&thumb_path).await {
-        let src = original.clone();
-        let dst = thumb_path.clone();
-        let built = tokio::task::spawn_blocking(move || util::make_thumbnail(&src, &dst))
-            .await
-            .map_err(|e| ApiError::internal(format!("缩略图任务失败：{e}")));
-        // 生成失败：回退原图。
-        let generated = built.and_then(|inner| inner.map_err(ApiError::from));
-        if generated.is_err() {
-            let _ = tokio::fs::remove_file(&thumb_path).await;
-            return serve_original(&state, &client, &path, &key, &headers).await;
+        // 优先官方缩略图直链（体积小）；失败且是图片才走下载原图缩放。
+        let mut ok = match item.thumbnail_url.as_deref() {
+            Some(url) if !url.is_empty() => fetch_to_file(url, &thumb_path).await.is_ok(),
+            _ => false,
+        };
+        if !ok && util::is_image_ext(&path) {
+            let original = state
+                .preview_dir
+                .join(format!("{}{}", key, util::ext_of(&path)));
+            ensure_cached(&state, &client, &path, &original).await?;
+            let src = original.clone();
+            let dst = thumb_path.clone();
+            ok = tokio::task::spawn_blocking(move || util::make_thumbnail(&src, &dst))
+                .await
+                .map_err(|e| ApiError::internal(format!("缩略图任务失败：{e}")))
+                .and_then(|inner| inner.map_err(ApiError::from))
+                .is_ok();
         }
+        if !ok {
+            // 无直链且非图片（或全部失败）：无缩略图可服务。
+            let _ = tokio::fs::remove_file(&thumb_path).await;
+            return Err(ApiError::not_found("该文件没有可用缩略图"));
+        }
+        // 新缩略图落盘：顺带触发缓存目录清理（内部节流，10 分钟最多一次）。
+        state.schedule_cache_trim();
     }
-    let name = util::basename_of(&path);
     util::file_response(
         &thumb_path,
-        util::inline_disposition(&name),
+        util::inline_disposition(&util::basename_of(&path)),
         "image/jpeg".to_string(),
-        "private, max-age=86400",
+        // 稳定 URL + 版本参数：文件未变期间浏览器/磁盘都无需再动
+        "private, max-age=604800, immutable",
         None,
     )
     .await
+}
+
+/// 下载缩略图直链到磁盘（临时名写入 + 改名，避免并发/中断产生半截文件）。
+async fn fetch_to_file(url: &str, dst: &Path) -> Result<(), String> {
+    let resp = reqwest::get(url).await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() < 64 {
+        return Err("缩略图响应过小".into());
+    }
+    let tmp = dst.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    tokio::fs::write(&tmp, &bytes)
+        .await
+        .map_err(|e| format!("写入临时文件失败：{e}"))?;
+    if tokio::fs::rename(&tmp, dst).await.is_err() {
+        // 目标已被并发写入者就位：用它的即可
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    Ok(())
 }
 
 /// 直接服务原图（缓存命中或生成失败时的回退路径）。
@@ -136,27 +172,20 @@ async fn ensure_cached(
             })
         })
         .await??;
+    // 新文件落盘：顺带触发缓存目录清理（内部节流，10 分钟最多一次）。
+    state.schedule_cache_trim();
     Ok(())
 }
 
-/// 查询云端文件元数据（通过父目录列表定位），目录返回 400。
-async fn stat_remote(
-    state: &Arc<AppState>,
-    client: &Arc<Cloud139>,
-    path: &str,
-) -> ApiResult<FileItem> {
+/// 查询云端文件元数据（经目录列表缓存定位），目录返回 400。
+async fn stat_remote(state: &Arc<AppState>, path: &str) -> ApiResult<FileItem> {
     let parent = util::parent_of(path).ok_or_else(|| ApiError::bad_request("无效的云端路径"))?;
     let name = util::basename_of(path);
-    let client = Arc::clone(client);
-    let result = state
-        .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.list(&parent))
-        })
-        .await??;
-    let item = result
-        .items
-        .into_iter()
+    let (_, items) = state.dir_items(&parent).await?;
+    let item = items
+        .iter()
         .find(|item| item.name == name)
+        .cloned()
         .ok_or_else(|| ApiError::not_found(format!("云端文件不存在：{path}")))?;
     if item.kind == EntryKind::Folder {
         return Err(ApiError::bad_request("仅支持对文件进行预览/缩略图"));

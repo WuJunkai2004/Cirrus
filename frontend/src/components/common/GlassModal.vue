@@ -27,12 +27,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         @click.self="emit('close')"
       >
         <div
-          class="glass-strong flex max-h-full w-full flex-col rounded-2xl"
+          class="cirrus-glass-strong flex max-h-full w-full flex-col rounded-2xl"
           :class="wide ? 'max-w-3xl' : 'max-w-lg'"
         >
           <div class="flex items-center justify-between gap-2 px-5 pt-4">
             <h2 class="min-w-0 truncate text-[15px] font-semibold">{{ title }}</h2>
-            <button class="icon-btn" title="关闭 (Esc)" @click="emit('close')">
+            <button class="icon-btn" title="关闭" @click="emit('close')">
               <X :size="16" />
             </button>
           </div>

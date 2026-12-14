@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onBeforeUnmount, onMounted } from 'vue'
 import { useAuthStore } from './stores/auth'
 import { useSettingsStore } from './stores/settings'
 import { useTabsStore } from './stores/tabs'
@@ -32,14 +32,24 @@ onMounted(() => {
   void auth.refresh()
   transfer.connect()
 
+  // 账号状态静默刷新：token 到期时间只在后台自动续期后才变化
+  const refreshAuth = () => void auth.refresh(true)
+  const authTimer = window.setInterval(refreshAuth, 10 * 60 * 1000)
+  window.addEventListener('focus', refreshAuth)
+
   // 离线回退提示（PWA 离线场景）
   window.addEventListener('offline', () => toast.warning('已离线：界面可离线运行，云端操作将失败'))
   window.addEventListener('online', () => toast.success('网络已恢复'))
+
+  onBeforeUnmount(() => {
+    window.clearInterval(authTimer)
+    window.removeEventListener('focus', refreshAuth)
+  })
 })
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden">
+  <div class="flex h-screen overflow-hidden">
     <!-- 可选背景图（设置页） -->
     <div
       v-if="settings.background"
@@ -47,17 +57,27 @@ onMounted(() => {
       :style="{ backgroundImage: `url(${settings.background})` }"
     />
 
-    <TitleBar />
+    <SideBar />
 
-    <div class="flex min-h-0 flex-1">
-      <SideBar />
-      <main class="flex min-h-0 min-w-0 flex-1 flex-col pt-2">
-        <HomeView v-if="ui.view === 'home'" />
-        <FilesWorkspace v-else-if="ui.view === 'files'" />
-        <TransferView v-else-if="ui.view === 'transfer'" />
-        <SyncView v-else-if="ui.view === 'sync'" />
-        <SettingsView v-else />
-      </main>
+    <div class="relative z-[1] flex min-h-0 min-w-0 flex-1 flex-col">
+      <!-- files：右侧整列一张连续玻璃卡，激活标签与下方内容相连 -->
+      <div
+        v-if="ui.view === 'files'"
+        class="cirrus-glass mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-none rounded-b-2xl"
+      >
+        <TitleBar />
+        <FilesWorkspace />
+      </div>
+      <!-- 其他视图：标题条独立玻璃卡，内容与它之间保留原间距 -->
+      <template v-else>
+        <TitleBar />
+        <main class="flex min-h-0 min-w-0 flex-1 flex-col pt-2">
+          <HomeView v-if="ui.view === 'home'" />
+          <TransferView v-else-if="ui.view === 'transfer'" />
+          <SyncView v-else-if="ui.view === 'sync'" />
+          <SettingsView v-else />
+        </main>
+      </template>
     </div>
 
     <!-- 全局浮层 -->

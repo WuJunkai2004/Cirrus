@@ -44,7 +44,18 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
-      '/api': { target: apiTarget, changeOrigin: true },
+      '/api': {
+        target: apiTarget,
+        changeOrigin: true,
+        // 后端会校验请求来源（防 DNS 重绑定 / CSRF）：浏览器发来的 Origin
+        // 是本开发服务器（http://127.0.0.1:5173），转发前改写成代理目标，
+        // 否则非 GET 请求会被后端判为跨站写而拒绝。
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq) => {
+            proxyReq.setHeader('origin', apiTarget)
+          })
+        },
+      },
     },
   },
 })
