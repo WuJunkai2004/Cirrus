@@ -11,6 +11,7 @@ import {
   Eye,
   FolderOpen,
   FolderPlus,
+  HardDriveDownload,
   HardDriveUpload,
   Info,
   LayoutGrid,
@@ -25,6 +26,8 @@ import {
   Type,
 } from 'lucide-vue-next'
 import { ApiError } from '../../api/client'
+import { pickLocalFiles, pickLocalFolder } from '../../api/dialog'
+import { downloadsApi } from '../../api/downloads'
 import { filesApi } from '../../api/files'
 import { uploadMultipart, type UploadEntry } from '../../api/uploads'
 import type { FileItem } from '../../api/types'
@@ -387,6 +390,32 @@ function downloadTargets(targets: FileItem[]) {
   }
 }
 
+/** 「下载到…」：选本机文件夹，云端文件 / 目录由后端直接落盘（后台任务，进度走 SSE） */
+async function downloadToTargets(targets: FileItem[]) {
+  const localDir = await pickLocalFolder()
+  if (!localDir) return
+  await startLocalDownload(targets.map((t) => joinPath(entriesDir.value, t.name)), localDir, false)
+}
+
+/** 下载到本机文件夹；目标已有同名项时（后端 409 冲突）询问是否覆盖 */
+async function startLocalDownload(paths: string[], localDir: string, overwrite: boolean) {
+  try {
+    await downloadsApi.local({ paths, local_dir: localDir, overwrite })
+    toast.success('已开始下载')
+  } catch (e) {
+    if (e instanceof ApiError && e.isConflict && !overwrite) {
+      dialogs.open({
+        kind: 'confirm',
+        title: '目标文件夹已有同名项',
+        message: '是否覆盖目标文件夹中的同名文件？',
+        confirmText: '覆盖',
+        submit: () => startLocalDownload(paths, localDir, true),
+      })
+    }
+    // 其余错误已由 client 统一弹 toast
+  }
+}
+
 function newFolder() {
   dialogs.open({
     kind: 'prompt',
@@ -603,6 +632,7 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
       ? menuItem('预览', Eye, () => dialogs.open({ kind: 'preview', item: single, path: full }))
       : menuItem('打开', FolderOpen, single ? () => openItem(single) : undefined, { disabled: !single }),
     menuItem('下载', Download, () => downloadTargets(targets)),
+    menuItem('下载到…', HardDriveDownload, () => void downloadToTargets(targets)),
     ...(pinItem ? [pinItem] : []),
     ...(colorItem ? [colorItem] : []),
     menuDivider(),
@@ -631,8 +661,8 @@ function buildBlankMenu(): MenuItem[] {
     menuDivider(),
     menuSubmenu('新建', FolderPlus, [
       menuItem('文件夹', FolderPlus, newFolder),
-      menuItem('上传文件', HardDriveUpload, () => fileInput.value?.click()),
-      menuItem('上传文件夹', FolderOpen, () => dirInput.value?.click()),
+      menuItem('上传文件', HardDriveUpload, () => void pickAndUploadFiles()),
+      menuItem('上传文件夹', FolderOpen, () => void pickAndUploadFolder()),
     ]),
     menuDivider(),
     menuSubmenu('排序方式', ArrowUpDown, [
@@ -654,25 +684,20 @@ function buildBlankMenu(): MenuItem[] {
 }
 
 // ---------- 上传 ----------
-const fileInput = ref<HTMLInputElement | null>(null)
-const dirInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 
-function onFilePick(e: Event) {
-  const input = e.target as HTMLInputElement
-  const list = Array.from(input.files ?? []).map((f) => ({ file: f }))
-  input.value = ''
-  if (list.length) void startUpload(list, false)
+/** 系统选择器选本机文件（可多选），确认后由后端直读上传；取消不动 */
+async function pickAndUploadFiles() {
+  const paths = await pickLocalFiles()
+  if (!paths.length) return
+  dialogs.open({ kind: 'uploadLocal', localPaths: paths, remoteDir: props.state.path })
 }
 
-function onDirPick(e: Event) {
-  const input = e.target as HTMLInputElement
-  const list = Array.from(input.files ?? []).map((f) => ({
-    file: f,
-    relPath: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
-  }))
-  input.value = ''
-  if (list.length) void startUpload(list, false)
+/** 系统选择器选本机文件夹，确认后由后端直读上传；取消不动 */
+async function pickAndUploadFolder() {
+  const dir = await pickLocalFolder()
+  if (!dir) return
+  dialogs.open({ kind: 'uploadLocal', localPaths: [dir], remoteDir: props.state.path })
 }
 
 async function startUpload(list: UploadEntry[], force: boolean) {
@@ -760,7 +785,7 @@ async function pasteFromSystemClipboard() {
       return
     }
     if (text && looksLikeLocalPath(text)) {
-      dialogs.open({ kind: 'uploadLocal', localPath: text.trim(), remoteDir: props.state.path })
+      dialogs.open({ kind: 'uploadLocal', localPaths: [text.trim()], remoteDir: props.state.path })
       return
     }
     toast.info('剪贴板中没有可上传的文件或本地路径')
@@ -791,7 +816,7 @@ function onWindowPaste(e: ClipboardEvent) {
     void startUpload(files.map((f) => ({ file: f })), false)
     return
   }
-  dialogs.open({ kind: 'uploadLocal', localPath: text, remoteDir: props.state.path })
+  dialogs.open({ kind: 'uploadLocal', localPaths: [text], remoteDir: props.state.path })
 }
 
 function onOffline() {
@@ -909,8 +934,6 @@ function focusSearch() {
 }
 
 onMounted(() => {
-  // webkitdirectory 无标准属性写法，挂载后设置
-  dirInput.value?.setAttribute('webkitdirectory', '')
   window.addEventListener('paste', onWindowPaste)
   window.addEventListener('online', onOnline)
   window.addEventListener('offline', onOffline)
@@ -975,8 +998,8 @@ onBeforeUnmount(() => {
       :sort-asc="state.sortAsc"
       :view-mode="state.viewMode"
       @new-folder="newFolder"
-      @upload-file="fileInput?.click()"
-      @upload-folder="dirInput?.click()"
+      @upload-file="pickAndUploadFiles"
+      @upload-folder="pickAndUploadFolder"
       @cut="cutSelection"
       @copy="copySelection"
       @paste="pasteFromClip"
@@ -989,10 +1012,6 @@ onBeforeUnmount(() => {
       @refresh="load()"
       @close="tabs.closePane(tabId, state.id)"
     />
-
-    <!-- 隐藏的文件选择 inputs -->
-    <input ref="fileInput" type="file" multiple hidden @change="onFilePick" />
-    <input ref="dirInput" type="file" multiple hidden @change="onDirPick" />
 
     <!-- 内容区 -->
     <div

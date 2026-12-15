@@ -19,15 +19,6 @@ export interface TransferTaskView extends TransferEvent {
   updatedAt: number
 }
 
-export interface SyncProgress {
-  planId: string
-  name: string
-  total: number
-  processed: number
-  status: string
-  error: string | null
-}
-
 interface PendingDownload {
   name: string
   createdAt: number
@@ -49,7 +40,6 @@ export const useTransferStore = defineStore('transfer', {
     expanded: false,
     /** 下载任务：创建后等待 SSE 完成再触发浏览器保存 */
     pendingDownloads: {} as Record<string, PendingDownload>,
-    syncState: null as SyncProgress | null,
   }),
   getters: {
     activeCount(state): number {
@@ -95,18 +85,7 @@ export const useTransferStore = defineStore('transfer', {
     },
 
     applyEvent(e: TransferEvent) {
-      // sync 执行进度单独路由到 syncState
-      if (e.kind === 'sync' || (this.syncState && e.id === this.syncState.planId)) {
-        this.syncState = {
-          planId: e.id,
-          name: e.name,
-          total: e.total,
-          processed: e.processed,
-          status: e.status,
-          error: e.error,
-        }
-        if (e.kind === 'sync') return
-      }
+      // 同步（kind = sync）与其他任务一样进 tasks，传输页 / dock 都能看到
       this.upsertTask(e)
     },
 
@@ -238,11 +217,6 @@ export const useTransferStore = defineStore('transfer', {
         t.status = 'failed'
         t.error = error ?? '上传失败'
       }
-    },
-
-    // ---------- 同步执行 ----------
-    startSync(planId: string) {
-      this.syncState = { planId, name: '', total: 0, processed: 0, status: 'running', error: null }
     },
   },
 })

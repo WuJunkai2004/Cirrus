@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue'
+import { startTransferNotify } from './composables/useTransferNotify'
 import { useAuthStore } from './stores/auth'
 import { useSettingsStore } from './stores/settings'
 import { useTabsStore } from './stores/tabs'
@@ -14,7 +15,7 @@ import FilesWorkspace from './components/explorer/FilesWorkspace.vue'
 import SideBar from './components/sidebar/SideBar.vue'
 import TitleBar from './components/titlebar/TitleBar.vue'
 import TransferDock from './components/transfer/TransferDock.vue'
-import HomeView from './components/views/HomeView.vue'
+import GalleryView from './components/views/GalleryView.vue'
 import SettingsView from './components/views/SettingsView.vue'
 import SyncView from './components/views/SyncView.vue'
 import TransferView from './components/views/TransferView.vue'
@@ -28,12 +29,15 @@ const toast = useToastStore()
 
 onMounted(() => {
   settings.init()
-  if (!tabs.tabs.length) tabs.addTab('/')
+  tabs.restoreSession()
   void auth.refresh()
   transfer.connect()
+  startTransferNotify()
 
   // 账号状态静默刷新：token 到期时间只在后台自动续期后才变化
-  const refreshAuth = () => void auth.refresh(true)
+  const refreshAuth = () => {
+    if (!ui.exited) void auth.refresh(true)
+  }
   const authTimer = window.setInterval(refreshAuth, 10 * 60 * 1000)
   window.addEventListener('focus', refreshAuth)
 
@@ -49,7 +53,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-screen overflow-hidden">
+  <!-- 退出后的全屏状态：后端已停止，不再展示界面 -->
+  <div
+    v-if="ui.exited"
+    class="fixed inset-0 z-[110] flex items-center justify-center bg-base-200 text-2xl font-medium text-dim"
+  >
+    已退出
+  </div>
+  <div v-else class="flex h-screen overflow-hidden">
     <!-- 可选背景图（设置页） -->
     <div
       v-if="settings.background"
@@ -72,8 +83,8 @@ onMounted(() => {
       <template v-else>
         <TitleBar />
         <main class="flex min-h-0 min-w-0 flex-1 flex-col pt-2">
-          <HomeView v-if="ui.view === 'home'" />
-          <TransferView v-else-if="ui.view === 'transfer'" />
+          <TransferView v-if="ui.view === 'transfer'" />
+          <GalleryView v-else-if="ui.view === 'gallery'" />
           <SyncView v-else-if="ui.view === 'sync'" />
           <SettingsView v-else />
         </main>

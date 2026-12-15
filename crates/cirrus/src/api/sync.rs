@@ -188,8 +188,8 @@ fn to_endpoint(dto: &EndpointDto) -> Result<SyncEndpoint, ApiError> {
     }
 }
 
-/// 把库的 `SyncAction` 转成稳定的 JSON 描述。
-fn action_to_json(action: &cloud139::sync::SyncAction) -> Value {
+/// 把库的 `SyncAction` 转成稳定的 JSON 描述（同步任务的预览复用同一形状）。
+pub(crate) fn action_to_json(action: &cloud139::sync::SyncAction) -> Value {
     use cloud139::sync::SyncAction as A;
     match action {
         A::Upload {

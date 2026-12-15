@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeftRight, Cloud, FolderSync, House, PanelLeft, Settings, User } from 'lucide-vue-next'
+import { ArrowLeftRight, Cloud, FolderSync, Images, PanelLeft, Settings, User } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore } from '../../stores/settings'
 import { useTabsStore } from '../../stores/tabs'
@@ -20,7 +20,7 @@ const dragHeight = computed(() => Math.max(rect.value?.height ?? 0, 44))
 
 const items: Array<{ key: MainView; label: string; icon: unknown }> = [
   { key: 'files', label: '个人云', icon: Cloud },
-  { key: 'home', label: '主页', icon: House },
+  { key: 'gallery', label: '图片', icon: Images },
   { key: 'transfer', label: '传输', icon: ArrowLeftRight },
   { key: 'sync', label: '同步', icon: FolderSync },
   { key: 'settings', label: '设置', icon: Settings },

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Check, Copy, Database, LoaderCircle, LogOut, Moon, Monitor, Network, Palette, Sun, Trash2, User } from 'lucide-vue-next'
+import { AppWindow, Check, Copy, Database, Download, LoaderCircle, LogOut, Moon, Monitor, Network, Palette, Power, Sun, Trash2, User } from 'lucide-vue-next'
 import { systemApi } from '../../api/system'
-import type { SystemInfo, WebdavStatus, WebdavSetRequest } from '../../api/types'
+import type { AppSettings, SystemInfo, WebdavStatus, WebdavSetRequest } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore, type ThemeMode } from '../../stores/settings'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useToastStore } from '../../stores/toast'
+import { useUiStore } from '../../stores/ui'
+import { useInstallPrompt } from '../../composables/useInstallPrompt'
 import { downscaleImage } from '../../utils/image'
 import { formatTime } from '../../utils/format'
 
@@ -14,6 +16,7 @@ const settings = useSettingsStore()
 const auth = useAuthStore()
 const dialogs = useDialogsStore()
 const toast = useToastStore()
+const ui = useUiStore()
 
 const info = ref<SystemInfo | null>(null)
 const infoLoading = ref(true)
@@ -58,6 +61,77 @@ async function onBackgroundPick(e: Event) {
 function clearBackground() {
   settings.setBackground(null)
   toast.info('已关闭背景图')
+}
+
+// ---------- 应用 ----------
+const appSettings = ref<AppSettings | null>(null)
+const appLoading = ref(true)
+
+async function loadAppSettings() {
+  appLoading.value = true
+  try {
+    appSettings.value = await systemApi.settings()
+  } catch {
+    appSettings.value = null
+  } finally {
+    appLoading.value = false
+  }
+}
+
+/** 切换启动设置；失败时回弹（错误 toast 由 client 统一处理） */
+async function setAppSetting(key: 'autostart' | 'auto_open', value: boolean) {
+  const prev = appSettings.value
+  if (!prev) return
+  appSettings.value = { ...prev, [key]: value }
+  try {
+    appSettings.value = await systemApi.setSettings(appSettings.value)
+  } catch {
+    appSettings.value = prev
+  }
+}
+
+const notifySupported = 'Notification' in window
+
+/** 开启时请求通知权限；被拒绝则回弹并提示一次 */
+async function onNotifyToggle(e: Event) {
+  const box = e.target as HTMLInputElement
+  if (!box.checked) {
+    settings.setTransferNotify(false)
+    return
+  }
+  let perm: NotificationPermission = 'denied'
+  try {
+    perm = await Notification.requestPermission()
+  } catch {
+    /* 权限接口异常按拒绝处理 */
+  }
+  if (perm === 'granted') {
+    settings.setTransferNotify(true)
+  } else {
+    box.checked = false
+    toast.warning('通知权限被拒绝')
+  }
+}
+
+// 安装引导：appinstalled 后重拉系统信息，按钮随 app_installed 消失
+const { available: installAvailable, install: promptInstall } = useInstallPrompt(() => void loadInfo())
+
+function quitApp() {
+  dialogs.open({
+    kind: 'confirm',
+    title: '退出 Cirrus',
+    message: '将退出 Cirrus 后台程序。',
+    confirmText: '退出',
+    danger: true,
+    submit: async () => {
+      try {
+        await systemApi.quit()
+      } catch {
+        /* 后端已停止或不可达，同样进入退出状态 */
+      }
+      ui.exited = true
+    },
+  })
 }
 
 function clearCache() {
@@ -143,6 +217,7 @@ async function copyWebdavUrl(url: string) {
 
 onMounted(() => {
   loadInfo()
+  loadAppSettings()
   loadWebdav()
   // 进入设置页时静默刷新账号状态：token 可能刚被后台自动续期
   void auth.refresh(true)
@@ -163,6 +238,69 @@ function logout() {
 <template>
   <div class="h-full overflow-auto p-4">
     <div class="mx-auto flex max-w-2xl flex-col gap-4">
+      <!-- 应用 -->
+      <section class="cirrus-glass rounded-2xl p-5">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <AppWindow :size="16" class="text-primary" />
+          应用
+        </h2>
+
+        <div class="mt-3 flex flex-col gap-2.5 text-xs">
+          <label v-if="notifySupported" class="flex items-center justify-between gap-3">
+            <span>任务完成通知</span>
+            <input
+              type="checkbox"
+              class="toggle toggle-primary toggle-sm"
+              :checked="settings.transferNotify"
+              @change="onNotifyToggle"
+            />
+          </label>
+          <template v-if="appLoading">
+            <div class="flex items-center gap-2 text-faint">
+              <LoaderCircle :size="13" class="animate-spin" />
+              读取设置…
+            </div>
+          </template>
+          <template v-else-if="appSettings">
+            <!-- 托盘不可用的平台没有开机自启，整项隐藏 -->
+            <label v-if="info?.tray" class="flex items-center justify-between gap-3">
+              <span>开机自启</span>
+              <input
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                :checked="appSettings.autostart"
+                @change="(e) => setAppSetting('autostart', (e.target as HTMLInputElement).checked)"
+              />
+            </label>
+            <label class="flex items-center justify-between gap-3">
+              <span>启动时打开窗口</span>
+              <input
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                :checked="appSettings.auto_open"
+                @change="(e) => setAppSetting('auto_open', (e.target as HTMLInputElement).checked)"
+              />
+            </label>
+          </template>
+          <div v-else class="text-faint">后端不可达</div>
+        </div>
+
+        <div class="mt-4 flex items-center gap-2">
+          <button
+            v-if="installAvailable && info && !info.app_installed"
+            class="btn btn-ghost btn-sm rounded-[0.625rem]"
+            @click="promptInstall"
+          >
+            <Download :size="14" />
+            安装应用
+          </button>
+          <button class="btn btn-error btn-outline btn-sm rounded-[0.625rem]" @click="quitApp">
+            <Power :size="14" />
+            退出 Cirrus
+          </button>
+        </div>
+      </section>
+
       <!-- 外观 -->
       <section class="cirrus-glass rounded-2xl p-5">
         <h2 class="flex items-center gap-2 text-sm font-semibold">
@@ -402,6 +540,7 @@ function logout() {
           <div>版本：{{ info.version || '-' }}</div>
           <div v-if="info.port != null">端口：{{ info.port }}</div>
           <div class="break-all">缓存目录：{{ info.cache_dir || '-' }}</div>
+          <div v-if="info.log_path" class="break-all">日志：{{ info.log_path }}</div>
         </div>
         <div v-else class="mt-3 text-xs text-faint">后端不可达</div>
         <div class="mt-3">

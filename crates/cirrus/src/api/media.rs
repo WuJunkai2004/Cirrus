@@ -64,7 +64,7 @@ pub async fn thumb(
     let key = cache_key(&path, &item);
 
     // 缩略图关闭时直接回原图。
-    if !state.settings.enable_thumbs {
+    if !state.settings.read().unwrap().enable_thumbs {
         return serve_original(&state, &client, &path, &key, &headers).await;
     }
 

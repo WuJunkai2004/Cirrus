@@ -20,6 +20,8 @@ pub struct AppSettings {
     pub cache_dir: Option<String>,
     /// 启动后自动打开浏览器。
     pub auto_open: bool,
+    /// 登录系统时自动启动（托盘形态，快捷方式带 `--hidden`）。
+    pub autostart: bool,
     /// 是否生成图片缩略图（关闭后 `/api/thumb` 直接返回原图）。
     pub enable_thumbs: bool,
     /// WebDAV 服务设置。
@@ -32,6 +34,7 @@ impl Default for AppSettings {
             port: DEFAULT_PORT,
             cache_dir: None,
             auto_open: true,
+            autostart: false,
             enable_thumbs: true,
             webdav: WebdavSettings::default(),
         }

@@ -61,6 +61,8 @@ impl TransferStatus {
 struct StatusInfo {
     status: TransferStatus,
     error: Option<String>,
+    /// 收尾备注：任务整体成功，但有需要告知用户的细节（如同名跳过了几项）。
+    note: Option<String>,
 }
 
 /// 一次传输任务；REST 与 SSE 共用同一 JSON 形状（[`TransferDto`]）。
@@ -97,6 +99,8 @@ pub struct TransferDto {
     pub confirmed: i64,
     pub status: &'static str,
     pub error: Option<String>,
+    /// 成功收尾时的备注（见 `Transfer::set_note`）；失败原因走 `error`。
+    pub note: Option<String>,
     pub created_at: i64,
 }
 
@@ -114,6 +118,7 @@ impl Transfer {
             info: Mutex::new(StatusInfo {
                 status: TransferStatus::Pending,
                 error: None,
+                note: None,
             }),
             cancel: CancellationToken::new(),
             handle: Mutex::new(None),
@@ -158,6 +163,11 @@ impl Transfer {
         }
     }
 
+    /// 给这次收尾附一句备注，随快照（SSE / 列表）下发；在 `complete` 之前调用。
+    pub fn set_note(&self, note: impl Into<String>) {
+        self.info.lock().unwrap().note = Some(note.into());
+    }
+
     /// 任务体正常收尾：成功记产物并置 finished；失败记错误并置 failed。
     /// 任务已被取消时保持 cancelled 不变。
     pub fn complete(&self, result: Result<Option<PathBuf>, String>) {
@@ -169,7 +179,10 @@ impl Transfer {
                 *self.artifact.lock().unwrap() = artifact;
                 self.set_status(TransferStatus::Finished, None);
             }
-            Err(error) => self.set_status(TransferStatus::Failed, Some(error)),
+            Err(error) => {
+                self.info.lock().unwrap().note = None;
+                self.set_status(TransferStatus::Failed, Some(error));
+            }
         }
     }
 
@@ -233,6 +246,7 @@ impl Transfer {
             confirmed: self.confirmed.load(Ordering::Relaxed).max(0),
             status: info.status.as_str(),
             error: info.error.clone(),
+            note: info.note.clone(),
             created_at: self.created_at,
         }
     }

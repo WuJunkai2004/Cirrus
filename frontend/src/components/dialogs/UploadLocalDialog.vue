@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { TriangleAlert } from 'lucide-vue-next'
 import { uploadLocal } from '../../api/uploads'
 import { useDialogsStore, type UploadLocalRequest } from '../../stores/dialogs'
+import { useDirsStore } from '../../stores/dirs'
 import { useTabsStore } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import GlassModal from '../common/GlassModal.vue'
@@ -10,28 +11,67 @@ import GlassModal from '../common/GlassModal.vue'
 const props = defineProps<{ req: UploadLocalRequest }>()
 
 const dialogs = useDialogsStore()
+const dirs = useDirsStore()
 const toast = useToastStore()
 const tabs = useTabsStore()
 
 const busy = ref(false)
 
-async function submit(force = false) {
+/** 本机路径末段（Windows 反斜杠 / POSIX 斜杠都认） */
+function localName(p: string): string {
+  return p.split(/[\\/]/).filter(Boolean).pop() ?? p
+}
+
+/** 展示名：单个显示名称，多个显示数量 */
+const summary = computed(() =>
+  props.req.localPaths.length === 1
+    ? localName(props.req.localPaths[0])
+    : `${props.req.localPaths.length} 个文件 / 文件夹`,
+)
+
+/** 与目标目录已有条目的同名冲突（对照前端目录缓存；无缓存视为无冲突） */
+const conflicts = computed(() => {
+  const items = dirs.get(props.req.remoteDir)
+  if (!items) return []
+  const names = new Set(items.map((i) => i.name))
+  const hit = props.req.localPaths.map(localName).filter((n) => names.has(n))
+  return Array.from(new Set(hit))
+})
+
+/** 冲突提示：最多列 5 个，其余用数量带过 */
+const conflictText = computed(() =>
+  conflicts.value.length > 5
+    ? `${conflicts.value.slice(0, 5).join('、')} 等 ${conflicts.value.length} 项`
+    : conflicts.value.join('、'),
+)
+
+/** 没有冲突的部分（「跳过已有的」只上传这些） */
+const cleanPaths = computed(() => {
+  if (!conflicts.value.length) return props.req.localPaths
+  const hit = new Set(conflicts.value)
+  return props.req.localPaths.filter((p) => !hit.has(localName(p)))
+})
+
+/** 逐个提交后端直读上传；具体失败原因由 client 统一弹 toast */
+async function run(paths: string[], force: boolean) {
   busy.value = true
-  try {
-    await uploadLocal(props.req.localPath, props.req.remoteDir, force)
-    toast.success(`已提交本机上传：${props.req.localPath}`)
-    tabs.bumpRefresh()
-    dialogs.close()
-  } catch (e) {
-    const conflict = (e as { isConflict?: boolean }).isConflict === true
-    if (!conflict) {
-      dialogs.close()
-    } else if (!force) {
-      busy.value = false
-    } else {
-      dialogs.close()
+  let failed = 0
+  for (const p of paths) {
+    try {
+      await uploadLocal(p, props.req.remoteDir, force)
+    } catch {
+      failed += 1
     }
   }
+  busy.value = false
+  if (failed) toast.error(`${failed} 项提交失败`)
+  else {
+    toast.success(
+      paths.length === 1 ? `已提交本机上传：${localName(paths[0])}` : `已提交本机上传：${paths.length} 项`,
+    )
+  }
+  tabs.bumpRefresh()
+  dialogs.close()
 }
 </script>
 
@@ -45,14 +85,41 @@ async function submit(force = false) {
         </div>
       </div>
       <div class="rounded-[0.625rem] bg-base-content/3 p-3 font-mono text-xs break-all">
-        <div>本地路径：<span class="text-base-content">{{ req.localPath }}</span></div>
+        <div>上传内容：<span class="text-base-content">{{ summary }}</span></div>
         <div class="mt-1">上传到：<span class="text-base-content">{{ req.remoteDir }}</span></div>
+      </div>
+      <div v-if="conflicts.length" class="text-sm text-warning">
+        目标目录已有同名项：{{ conflictText }}
       </div>
     </div>
     <template #footer>
-      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="dialogs.close()">取消</button>
-      <button class="btn btn-primary btn-sm rounded-[0.625rem]" :disabled="busy" @click="submit(false)">
-        确认上传
+      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="busy" @click="dialogs.close()">
+        取消
+      </button>
+      <template v-if="conflicts.length">
+        <button
+          v-if="cleanPaths.length"
+          class="btn btn-sm rounded-[0.625rem]"
+          :disabled="busy"
+          @click="run(cleanPaths, false)"
+        >
+          跳过已有的
+        </button>
+        <button
+          class="btn btn-primary btn-sm rounded-[0.625rem]"
+          :disabled="busy"
+          @click="run(req.localPaths, true)"
+        >
+          覆盖
+        </button>
+      </template>
+      <button
+        v-else
+        class="btn btn-primary btn-sm rounded-[0.625rem]"
+        :disabled="busy"
+        @click="run(req.localPaths, false)"
+      >
+        上传
       </button>
     </template>
   </GlassModal>

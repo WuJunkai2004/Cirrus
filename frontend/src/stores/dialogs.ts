@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { FileItem } from '../api/types'
+import type { FileItem, GalleryItem } from '../api/types'
 
 export interface PromptRequest {
   kind: 'prompt'
@@ -34,6 +34,10 @@ export interface PreviewRequest {
   kind: 'preview'
   item: FileItem
   path: string
+  /** 提供时为列表模式（图片时间线）：在这组条目内翻页 */
+  list?: GalleryItem[]
+  /** 列表模式下的当前下标 */
+  index?: number
 }
 
 /** 「属性」对话框请求 */
@@ -45,7 +49,8 @@ export interface PropsRequest {
 
 export interface UploadLocalRequest {
   kind: 'uploadLocal'
-  localPath: string
+  /** 本机路径（文件或目录，递归；可多选） */
+  localPaths: string[]
   remoteDir: string
 }
 

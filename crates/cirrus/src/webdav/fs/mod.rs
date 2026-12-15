@@ -78,6 +78,9 @@ impl CloudFs {
         .await?;
         // 照 api/files.rs::delete：父目录与条目自身都要失效。
         self.state.invalidate_dirs(&[&parent, &own]);
+        // 删除走「移入回收站」：登记墓碑压制父目录云端滞后的旧列表。
+        let name = util::basename_of(&own);
+        self.state.list_cache.hide(&parent, &[&name]);
         Ok(())
     }
 
@@ -131,6 +134,7 @@ impl CloudFs {
             if plan.first_name != original_name {
                 let back = util::join_remote(from_parent, &plan.first_name);
                 tracing::warn!("WebDAV 移动失败，回滚改名：{back} → {original_name}");
+                let rollback_name = original_name.clone();
                 if let Err(re) = cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current().block_on(
                         client.rename_with_options(
@@ -145,6 +149,11 @@ impl CloudFs {
                     tracing::warn!(
                         "WebDAV 移动失败的改名回滚也未成功，来源可能停留在临时名：{re:?}"
                     );
+                    // 回滚失败：来源停在临时名，原名确已消失，压制滞后的旧列表。
+                    self.state.list_cache.hide(from_parent, &[&rollback_name]);
+                } else {
+                    // 回滚成功：来源回到原名，临时名已消失。
+                    self.state.list_cache.hide(from_parent, &[&plan.first_name]);
                 }
             }
             return Err(e);
@@ -181,7 +190,21 @@ impl CloudFs {
                     "WebDAV 移动后的改名失败，条目在 {to_parent} 下保留临时名 {}：{e:?}",
                     plan.first_name
                 );
+            } else {
+                // 改名成功：临时名已从目标目录消失，压制滞后的旧列表。
+                self.state.list_cache.hide(to_parent, &[&plan.first_name]);
             }
+        }
+        // 终点墓碑：原名与中间名都已离开来源目录；目标目录按落地名解除墓碑
+        // （dav-server 覆盖前删过的目标，同名墓碑要撤销）。
+        let original = util::basename_of(source);
+        self.state
+            .list_cache
+            .hide(from_parent, &[&original, &plan.first_name]);
+        if plan.needs_final_rename {
+            self.state.list_cache.unhide(to_parent, &[final_name]);
+        } else {
+            self.state.list_cache.unhide(to_parent, &[&plan.first_name]);
         }
         Ok(())
     }
@@ -311,12 +334,15 @@ impl DavFileSystem for CloudFs {
                 Ok(_) => return Err(FsError::Exists),
             }
             let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
+            // mkdir_all 只确定最后一段：解除该名的墓碑（删除后重建同名可见）。
+            let name = util::basename_of(&remote);
             let path = remote;
             cloud_call(&self.state, move |client| {
                 tokio::runtime::Handle::current().block_on(client.mkdir_all(&path))
             })
             .await?;
             self.state.invalidate_dirs(&[&parent]);
+            self.state.list_cache.unhide(&parent, &[&name]);
             Ok(())
         })
     }
@@ -351,6 +377,12 @@ impl DavFileSystem for CloudFs {
                 })
                 .await?;
                 self.state.invalidate_dirs(&[&from_parent]);
+                // 同目录改名：旧名登记墓碑，新名解除墓碑。先 hide 后 unhide，
+                // 新旧同名时以 unhide 为准。
+                let old = util::basename_of(&source);
+                let new = util::basename_of(&target);
+                self.state.list_cache.hide(&from_parent, &[&old]);
+                self.state.list_cache.unhide(&from_parent, &[&new]);
             } else {
                 let final_name = util::basename_of(&target);
                 if final_name == util::basename_of(&source) {
@@ -376,6 +408,11 @@ impl DavFileSystem for CloudFs {
                 }
                 self.state
                     .invalidate_dirs(&[&to_parent, &from_parent, &source]);
+                // 同名移动：原名已离开来源目录，登记墓碑；目标目录解除同名墓碑
+                // （dav-server 覆盖前删过的目标）。
+                let name = util::basename_of(&source);
+                self.state.list_cache.hide(&from_parent, &[&name]);
+                self.state.list_cache.unhide(&to_parent, &[&name]);
             }
             Ok(())
         })
@@ -410,6 +447,10 @@ impl DavFileSystem for CloudFs {
                 .await?;
             }
             self.state.invalidate_dirs(&[&to_parent]);
+            // 目标目录按落地名解除墓碑（改名复制经中转时 upload_staged 已处理，
+            // 重复解除无害）。
+            let name = util::basename_of(&target);
+            self.state.list_cache.unhide(&to_parent, &[&name]);
             Ok(())
         })
     }

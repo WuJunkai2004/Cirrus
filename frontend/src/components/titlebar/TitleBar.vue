@@ -16,8 +16,8 @@ const { rect, controlsInset } = useTitlebarArea()
 
 /** 非 files 视图时标题栏显示的页面名（标签条仅属于网盘视图） */
 const VIEW_TITLES: Record<MainView, string> = {
-  home: '主页',
   files: '个人云',
+  gallery: '图片',
   transfer: '传输',
   sync: '同步',
   settings: '设置',

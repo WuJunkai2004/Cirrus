@@ -1,11 +1,14 @@
 //! REST API 路由、静态资源（rust-embed 嵌入的前端）与 SPA 回退。
 
 pub mod auth;
+pub mod dialog;
 pub mod downloads;
 pub mod events;
 pub mod files;
+pub mod gallery;
 pub mod media;
 pub mod sync;
+pub mod sync_tasks;
 pub mod system;
 pub mod transfers;
 pub mod upload;
@@ -33,6 +36,7 @@ use crate::state::AppState;
 struct Assets;
 
 pub fn router(state: Arc<AppState>) -> Router {
+    sync_tasks::init(&state);
     Router::new()
         .route("/api/auth/status", get(auth::status))
         .route("/api/auth/login", post(auth::login))
@@ -53,13 +57,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/transfers", get(transfers::list))
         .route("/api/transfers/{id}", delete(transfers::cancel))
         .route("/api/events", get(events::sse))
+        .route("/api/downloads/local", post(downloads::local))
         .route("/api/sync/plan", post(sync::plan))
         .route("/api/sync/execute", post(sync::execute))
         .route("/api/preview", get(media::preview))
         .route("/api/thumb", get(media::thumb))
+        .route("/api/gallery", get(gallery::gallery))
         .route("/api/system/info", get(system::info))
+        .route("/api/system/settings", get(system::settings).put(system::update_settings))
+        .route("/api/system/open", post(system::open))
+        .route("/api/system/quit", post(system::quit))
         .route("/api/system/clear-cache", post(system::clear_cache))
         .route("/api/system/webdav", get(webdav::get).put(webdav::put))
+        // 各功能模块自带的状态在这里初始化（`router` 只在启动时调用一次）。
+        .merge(dialog::router())
+        .merge(sync_tasks::router())
         .fallback(fallback)
         // 请求来源校验（防 DNS 重绑定 / CSRF）：挂在 TraceLayer 之内。
         .layer(axum::middleware::from_fn_with_state(

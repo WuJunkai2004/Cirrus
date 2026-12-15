@@ -8,6 +8,7 @@ const LS = {
   transparency: 'cirrus.transparency',
   bg: 'cirrus.bg',
   sidebar: 'cirrus.sidebar',
+  notify: 'cirrus.notify',
 }
 
 function readLS(key: string): string | null {
@@ -48,6 +49,8 @@ export const useSettingsStore = defineStore('settings', {
     background: readLS(LS.bg),
     systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
     sidebarCollapsed: readLS(LS.sidebar) === '1',
+    /** 任务完成时发系统通知（权限授予后才实际发送），缺省开启 */
+    transferNotify: readLS(LS.notify) !== '0',
   }),
   getters: {
     resolvedTheme(state): 'light' | 'dark' {
@@ -101,6 +104,10 @@ export const useSettingsStore = defineStore('settings', {
     toggleSidebar() {
       this.sidebarCollapsed = !this.sidebarCollapsed
       writeLS(LS.sidebar, this.sidebarCollapsed ? '1' : '0')
+    },
+    setTransferNotify(v: boolean) {
+      this.transferNotify = v
+      writeLS(LS.notify, v ? '1' : '0')
     },
   },
 })

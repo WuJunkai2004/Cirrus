@@ -79,6 +79,8 @@ pub async fn mkdir(
         return Err(ApiError::bad_request("path 不能为空"));
     }
     let parent = crate::util::parent_of(&path).unwrap_or_else(|| "/".to_string());
+    // mkdir_all 只确定最后一段：解除该名的墓碑（删除后重建同名可见）。
+    let name = crate::util::basename_of(&path);
     let client = state.client().await?;
     state
         .blocking(move || {
@@ -86,6 +88,7 @@ pub async fn mkdir(
         })
         .await??;
     state.invalidate_dirs(&[&parent]);
+    state.list_cache.unhide(&parent, &[&name]);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -117,6 +120,9 @@ pub async fn rename(
         ConflictOptions::default()
     };
     let parent = crate::util::parent_of(&source).unwrap_or_else(|| "/".to_string());
+    // 旧名与新名先算好（闭包会移走 source / target_name）。
+    let old = crate::util::basename_of(&source);
+    let new = target_name.clone();
     state
         .blocking(move || {
             tokio::runtime::Handle::current()
@@ -124,6 +130,10 @@ pub async fn rename(
         })
         .await??;
     state.invalidate_dirs(&[&parent]);
+    // 旧名登记墓碑压制云端滞后的旧列表；新名解除墓碑。先 hide 后 unhide，
+    // 新旧同名时以 unhide 为准。
+    state.list_cache.hide(&parent, &[&old]);
+    state.list_cache.unhide(&parent, &[&new]);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -148,12 +158,17 @@ pub async fn move_entries(
     let client = state.client().await?;
     // 失效清单先算好（sources 会被移进闭包）：目标目录 + 各来源的父目录 + 来源目录本身。
     let mut inv: Vec<String> = vec![target_dir.clone()];
+    // 墓碑清单同理：（来源父目录， 来源名）。
+    let mut moved: Vec<(String, String)> = Vec::new();
     for s in &dto.sources {
         if let Some(p) = crate::util::parent_of(s) {
+            let name = crate::util::basename_of(s);
+            moved.push((p.clone(), name));
             inv.push(p);
         }
         inv.push(s.trim_end_matches('/').to_string());
     }
+    let target = target_dir.clone();
     let sources = dto.sources;
     state
         .blocking(move || {
@@ -163,6 +178,12 @@ pub async fn move_entries(
         .await??;
     let refs: Vec<&str> = inv.iter().map(String::as_str).collect();
     state.invalidate_dirs(&refs);
+    // 原名已离开来源目录：登记墓碑；目标目录按落地名解除墓碑
+    // （同目录移动时 hide 后紧跟 unhide，等于不滤）。
+    for (parent, name) in &moved {
+        state.list_cache.hide(parent, &[name]);
+        state.list_cache.unhide(&target, &[name]);
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -187,6 +208,12 @@ pub async fn copy(
         return Err(ApiError::bad_request("target_dir 不能为空"));
     }
     let client = state.client().await?;
+    // 目标目录的墓碑解除清单先算好（sources 会被移进闭包）：复制的落地名即来源名。
+    let created: Vec<String> = dto
+        .sources
+        .iter()
+        .map(|s| crate::util::basename_of(s))
+        .collect();
     let sources = dto.sources;
     let conflict = if dto.allow_file_conflict {
         ConflictOptions::allow_file_conflict()
@@ -201,6 +228,8 @@ pub async fn copy(
         })
         .await??;
     state.invalidate_dirs(&[&affected]);
+    let created_refs: Vec<&str> = created.iter().map(String::as_str).collect();
+    state.list_cache.unhide(&affected, &created_refs);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -228,11 +257,14 @@ pub async fn delete(
     };
     let parent = crate::util::parent_of(&path).unwrap_or_else(|| "/".to_string());
     let own = path.clone();
+    let name = crate::util::basename_of(&own);
     state
         .blocking(move || {
             tokio::runtime::Handle::current().block_on(client.remove_with_options(&path, options))
         })
         .await??;
     state.invalidate_dirs(&[&parent, &own]);
+    // 删除走「移入回收站」：登记墓碑压制父目录云端滞后的旧列表。
+    state.list_cache.hide(&parent, &[&name]);
     Ok(Json(json!({"ok": true})))
 }

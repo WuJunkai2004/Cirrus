@@ -7,7 +7,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::config::{self, AppSettings, WebdavSettings};
+use crate::config::{AppSettings, WebdavSettings};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::webdav;
@@ -49,11 +49,14 @@ pub async fn put(
     };
 
     // 先落盘（其他字段原样保留），失败时不做任何状态调整。
-    let settings = AppSettings {
-        webdav: next.clone(),
-        ..state.settings.clone()
-    };
-    config::save_settings(&state.config_dir, &settings)
+    // 读锁的克隆必须先绑定成局部变量：写进 replace_settings 的实参里，守卫会活到语句结束，
+    // 和它内部的写锁自锁，之后所有读设置的请求全部挂起。
+    let base = state.settings.read().unwrap().clone();
+    state
+        .replace_settings(AppSettings {
+            webdav: next.clone(),
+            ..base
+        })
         .map_err(|e| ApiError::internal(format!("保存设置失败：{e}")))?;
     *state.webdav_settings.write().unwrap() = next.clone();
 
@@ -185,6 +188,7 @@ fn snapshot_json(state: &AppState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config;
 
     fn dto(username: &str, password: Option<&str>) -> WebdavSettingsDto {
         WebdavSettingsDto {

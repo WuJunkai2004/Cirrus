@@ -275,6 +275,11 @@ pub(super) async fn upload_staged(
 ) -> Result<(), FsError> {
     let result = upload_staged_inner(fs, &staging, remote, parent).await;
     let affected = parent.to_string();
+    if result.is_ok() {
+        // 上传成功：目标名已真实存在，解除墓碑（覆盖前删过的同名旧文件）。
+        let name = util::basename_of(remote);
+        fs.state.list_cache.unhide(&affected, &[&name]);
+    }
     fs.state.invalidate_dirs(&[&affected]);
     staging.cleanup().await;
     result

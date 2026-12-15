@@ -31,7 +31,8 @@ const CACHE_TRIM_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub struct AppState {
     /// 实际绑定的端口。
     pub port: u16,
-    pub settings: AppSettings,
+    /// 应用设置（`config.toml`）：整体替换，经 [`AppState::replace_settings`] 先落盘再更新。
+    pub settings: RwLock<AppSettings>,
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub downloads_dir: PathBuf,
@@ -85,7 +86,7 @@ impl AppState {
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL);
         let state = Arc::new(Self {
             port,
-            settings,
+            settings: RwLock::new(settings),
             config_dir,
             cache_dir,
             downloads_dir,
@@ -125,6 +126,16 @@ impl AppState {
 
     pub fn logged_in(&self) -> bool {
         self.credentials.read().unwrap().is_some()
+    }
+
+    /// 替换应用设置：先落盘，成功后才更新内存；失败时内存保持不变。
+    ///
+    /// `next` 里要保留的字段请先 `let base = self.settings.read().unwrap().clone();`——
+    /// 把 `settings.read()` 直接写进本函数的实参，读锁会活到语句结束并与内部写锁自锁。
+    pub fn replace_settings(&self, next: AppSettings) -> std::io::Result<()> {
+        config::save_settings(&self.config_dir, &next)?;
+        *self.settings.write().unwrap() = next;
+        Ok(())
     }
 
     fn shared_client(&self) -> Option<Arc<Cloud139>> {
@@ -195,6 +206,8 @@ impl AppState {
         dir: &str,
     ) -> ApiResult<(String, Arc<Vec<FileItem>>)> {
         if let Some(items) = self.list_cache.get(dir) {
+            // 命中路径同样要过墓碑：刚删除 / 移走的条目可能还在缓存列表里。
+            let items = self.list_cache.filter_tombstones(dir, items);
             return Ok((crate::list_cache::cache_key(dir), items));
         }
         let client = Arc::clone(&self.client().await?);
@@ -227,7 +240,10 @@ impl AppState {
             })
             .await??;
         self.list_cache.insert(&dir, items.clone());
-        Ok((normalized, Arc::new(items)))
+        // 新拉取的列表也可能带着云端滞后的旧条目，返回前同样过墓碑
+        // （缓存里保留原始列表，墓碑过期后无需重拉即可恢复显示）。
+        let items = self.list_cache.filter_tombstones(&dir, Arc::new(items));
+        Ok((normalized, items))
     }
 
     /// 失效受影响目录的列表缓存（自动覆盖其后代目录）。

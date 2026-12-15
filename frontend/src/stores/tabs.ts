@@ -32,7 +32,18 @@ export interface Tab {
 }
 
 const RECENT_KEY = 'cirrus.recent_dirs'
+const SESSION_KEY = 'cirrus.session_tabs'
 const HISTORY_CAP = 100
+
+/** localStorage 会话记录：每个标签只保留第一个窗格的路径（分屏结构不恢复） */
+interface SavedSession {
+  tabs: string[]
+  /** 激活标签下标 */
+  active: number
+}
+
+/** 会话保存节流定时器（模块级：与 store 实例无关） */
+let sessionTimer = 0
 
 export function makeViewState(path = '/'): FileViewState {
   return {
@@ -114,6 +125,7 @@ export const useTabsStore = defineStore('tabs', {
       this.tabs.push(tab)
       this.activeTabId = tab.id
       this.focusedPane[tab.id] = firstLeafView(tab.pane).id
+      this.scheduleSaveSession()
       return tab
     },
     closeTab(id: string) {
@@ -124,25 +136,30 @@ export const useTabsStore = defineStore('tabs', {
         const next = this.tabs[Math.min(idx, this.tabs.length - 1)]
         this.activeTabId = next?.id ?? ''
       }
+      this.scheduleSaveSession()
     },
     activateTab(id: string) {
       if (this.tabs.some((t) => t.id === id)) this.activeTabId = id
+      this.scheduleSaveSession()
     },
     moveTab(from: number, to: number) {
       if (from === to) return
       if (from < 0 || to < 0 || from >= this.tabs.length || to >= this.tabs.length) return
       const [tab] = this.tabs.splice(from, 1)
       this.tabs.splice(to, 0, tab)
+      this.scheduleSaveSession()
     },
     closeOtherTabs(id: string) {
       this.tabs = this.tabs.filter((t) => t.id === id)
       this.activeTabId = id
+      this.scheduleSaveSession()
     },
     closeTabsToRight(id: string) {
       const idx = this.tabs.findIndex((t) => t.id === id)
       if (idx === -1) return
       this.tabs = this.tabs.slice(0, idx + 1)
       if (!this.tabs.some((t) => t.id === this.activeTabId)) this.activeTabId = id
+      this.scheduleSaveSession()
     },
 
     // ---------- pane 焦点 ----------
@@ -167,6 +184,7 @@ export const useTabsStore = defineStore('tabs', {
         children: [{ type: 'leaf', view: v }, { type: 'leaf', view: fresh }],
       }))
       this.focusedPane[tabId] = fresh.id
+      this.scheduleSaveSession()
     },
     closePane(tabId: string, paneId: string) {
       const tab = this.tabs.find((t) => t.id === tabId)
@@ -178,6 +196,7 @@ export const useTabsStore = defineStore('tabs', {
       if (!leaves.some((l) => l.id === this.focusedPane[tabId])) {
         this.focusedPane[tabId] = leaves[0]?.id ?? ''
       }
+      this.scheduleSaveSession()
     },
 
     // ---------- pane 内导航 ----------
@@ -209,6 +228,7 @@ export const useTabsStore = defineStore('tabs', {
       v.search = ''
       this.updateTitleOfPane(paneId)
       if (target !== '/') this.pushRecent(target)
+      this.scheduleSaveSession()
     },
     goBack(paneId: string) {
       const v = this.findView(paneId)
@@ -218,6 +238,7 @@ export const useTabsStore = defineStore('tabs', {
       v.selection = []
       v.search = ''
       this.updateTitleOfPane(paneId)
+      this.scheduleSaveSession()
     },
     goForward(paneId: string) {
       const v = this.findView(paneId)
@@ -227,6 +248,7 @@ export const useTabsStore = defineStore('tabs', {
       v.selection = []
       v.search = ''
       this.updateTitleOfPane(paneId)
+      this.scheduleSaveSession()
     },
     goUp(paneId: string) {
       const v = this.findView(paneId)
@@ -271,6 +293,50 @@ export const useTabsStore = defineStore('tabs', {
       } catch {
         return []
       }
+    },
+
+    // ---------- 会话持久化（记住上次位置） ----------
+    /** 节流写入：导航、开关 / 新建 / 关闭标签页时调用，300ms 合并为一次落盘 */
+    scheduleSaveSession() {
+      if (sessionTimer) window.clearTimeout(sessionTimer)
+      sessionTimer = window.setTimeout(() => {
+        sessionTimer = 0
+        this.saveSession()
+      }, 300)
+    },
+    saveSession() {
+      try {
+        const data: SavedSession = {
+          tabs: this.tabs.map((t) => firstLeafView(t.pane).path),
+          active: Math.max(0, this.tabs.findIndex((t) => t.id === this.activeTabId)),
+        }
+        window.localStorage.setItem(SESSION_KEY, JSON.stringify(data))
+      } catch {
+        /* ignore */
+      }
+    },
+    /** 启动时恢复上次会话：每个标签还原为单窗格，并回到激活标签；无记录时开根目录标签页 */
+    restoreSession() {
+      let paths: string[] = []
+      let active = 0
+      try {
+        const raw: unknown = JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? 'null')
+        if (raw && typeof raw === 'object') {
+          const o = raw as { tabs?: unknown; active?: unknown }
+          if (Array.isArray(o.tabs))
+            paths = o.tabs.filter((p): p is string => typeof p === 'string' && p.startsWith('/'))
+          if (typeof o.active === 'number' && Number.isInteger(o.active) && o.active >= 0) active = o.active
+        }
+      } catch {
+        /* ignore */
+      }
+      if (!paths.length) {
+        this.addTab('/')
+        return
+      }
+      for (const p of paths) this.addTab(p)
+      const tab = this.tabs[Math.min(active, this.tabs.length - 1)]
+      if (tab) this.activeTabId = tab.id
     },
   },
 })

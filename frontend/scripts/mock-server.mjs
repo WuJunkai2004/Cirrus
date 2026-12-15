@@ -95,6 +95,34 @@ function webdavStatus() {
   }
 }
 
+// ---------- 应用设置 / 同步任务（内存状态） ----------
+const appSettings = { auto_open: true, autostart: false }
+const syncTasks = []
+
+/** 和真实后端一致：interval 最小 5 分钟；download 方向不允许开启文件夹监控 */
+function normalizeTask(body) {
+  const direction = body.direction === 'download' ? 'download' : 'upload'
+  if (!String(body.local_dir ?? '').trim()) return { error: '本地目录不能为空' }
+  if (!String(body.cloud_dir ?? '').trim()) return { error: '云端目录不能为空' }
+  let schedule = body.schedule?.type === 'interval' || body.schedule?.type === 'daily' ? body.schedule : { type: 'manual' }
+  if (schedule.type === 'interval') schedule = { type: 'interval', minutes: Math.max(5, Number(schedule.minutes) || 5) }
+  return {
+    name: String(body.name ?? '').trim(),
+    direction,
+    local_dir: String(body.local_dir).trim(),
+    cloud_dir: String(body.cloud_dir).trim(),
+    recursive: body.recursive !== false,
+    delete: Boolean(body.delete),
+    exclude: Array.isArray(body.exclude) ? body.exclude.map(String) : [],
+    schedule,
+    watch: direction === 'upload' && Boolean(body.watch),
+  }
+}
+function syncTaskView(t) {
+  const next = t.schedule?.type === 'interval' ? new Date(Date.now() + t.schedule.minutes * 60e3).toISOString() : null
+  return { ...t, running: false, run_task_id: null, last_run: null, next_run: next, last_error: null }
+}
+
 // ---------- SSE ----------
 const sseClients = new Set()
 function sseSend(obj) {
@@ -437,11 +465,12 @@ const server = createServer(async (req, res) => {
     if (p === '/api/sync/plan' && req.method === 'POST') {
       const body = await readJson(req)
       const src = `${body.source?.type ?? 'cloud'}:${body.source?.path ?? ''}`
+      const upload = body.source?.type === 'local'
       const actions = [
-        { action: 'copy', source: `${src}/工作计划.txt`, dest: `/工作计划.txt`, size: 18 * 1024 },
-        { action: 'copy', source: `${src}/风景.jpg`, dest: `/风景.jpg`, size: 4 * 1024 * 1024 },
-        { action: 'skip', source: `${src}/无损.flac`, dest: '-', size: 40 * 1024 * 1024, note: '已存在且一致' },
-        ...(body.options?.delete ? [{ action: 'delete', source: '/过期数据/', dest: '-', size: 0 }] : []),
+        { action: upload ? 'upload' : 'download', path: '工作计划.txt', size: 18 * 1024, change: 'new' },
+        { action: upload ? 'upload' : 'download', path: '风景.jpg', size: 4 * 1024 * 1024, change: 'changed' },
+        { action: 'skip', path: '无损.flac' },
+        ...(body.options?.delete ? [{ action: 'delete', path: '过期数据/', target: upload ? 'cloud' : 'local' }] : []),
       ]
       return ok(res, { plan_id: `plan-${++taskSeq}`, actions })
     }
@@ -477,9 +506,93 @@ const server = createServer(async (req, res) => {
         port: PORT,
         cache_dir: 'C:\\Users\\user\\AppData\\Local\\cirrus\\cache',
         logged_in: loggedIn,
+        tray: process.platform === 'win32',
+        app_installed: false,
+        log_path: 'C:\\Users\\user\\AppData\\Local\\cirrus\\logs\\cirrus.log',
       })
     }
     if (p === '/api/system/clear-cache' && req.method === 'POST') return ok(res)
+    if (p === '/api/system/settings' && req.method === 'GET') return ok(res, appSettings)
+    if (p === '/api/system/settings' && req.method === 'PUT') {
+      const body = await readJson(req)
+      appSettings.auto_open = Boolean(body.auto_open)
+      appSettings.autostart = Boolean(body.autostart)
+      return ok(res, { ...appSettings })
+    }
+    if (p === '/api/system/open' && req.method === 'POST') return ok(res, { ok: true, mode: 'browser' })
+    if (p === '/api/system/quit' && req.method === 'POST') return ok(res, { ok: true })
+
+    // ---------- 本机选择器 / 下载到本机（mock 没有桌面，一律当作取消） ----------
+    if (p === '/api/dialog/pick' && req.method === 'POST') return ok(res, { paths: [] })
+    if (p === '/api/downloads/local' && req.method === 'POST') {
+      const body = await readJson(req)
+      const first = String(body.paths?.[0] ?? '')
+      makeTask(baseName(first) || 'download', 8 * 1024 * 1024, 'download')
+      return ok(res)
+    }
+
+    // ---------- 图片时间线 ----------
+    if (p === '/api/gallery') {
+      const root = q.get('path') || '/'
+      const mediaOf = (name) => (/\.(mp4|mov|mkv|webm)$/i.test(name) ? 'video' : /\.(jpe?g|png|gif|webp|heic|bmp|avif)$/i.test(name) ? 'image' : null)
+      const items = []
+      for (const [dir, list] of dirs) {
+        if (root !== '/' && dir !== root && !dir.startsWith(root === '/' ? '/' : `${root}/`)) continue
+        for (const it of list) {
+          if (it.kind === 'dir') continue
+          const media = mediaOf(it.name)
+          if (media) items.push({ path: `${dir === '/' ? '' : dir}/${it.name}`, parent: dir, name: it.name, size: it.size, modified: it.modified, media })
+        }
+      }
+      items.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))
+      return ok(res, { items, dirs: dirs.size, truncated: false })
+    }
+
+    // ---------- 同步任务（内存态，重启即清空） ----------
+    if (p === '/api/sync/tasks' && req.method === 'GET') return ok(res, { tasks: syncTasks.map(syncTaskView) })
+    if (p === '/api/sync/tasks' && req.method === 'POST') {
+      const body = normalizeTask(await readJson(req))
+      if (body.error) return bad(res, 400, body.error)
+      const task = { ...body, id: `st-${++taskSeq}`, created_at: new Date().toISOString() }
+      syncTasks.push(task)
+      return ok(res, { task: syncTaskView(task) })
+    }
+    const taskMatch = p.match(/^\/api\/sync\/tasks\/([^/]+)(\/(run|preview|execute))?(?:\?.*)?$/)
+    if (taskMatch) {
+      const task = syncTasks.find((t) => t.id === taskMatch[1])
+      if (!task) return bad(res, 404, '任务不存在')
+      const action = taskMatch[3]
+      if (!action && req.method === 'PUT') {
+        const body = normalizeTask(await readJson(req))
+        if (body.error) return bad(res, 400, body.error)
+        Object.assign(task, body)
+        return ok(res, { task: syncTaskView(task) })
+      }
+      if (!action && req.method === 'DELETE') {
+        syncTasks.splice(syncTasks.indexOf(task), 1)
+        return ok(res)
+      }
+      if (action === 'run' && req.method === 'POST') {
+        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync')
+        return ok(res, { task_id: t.id })
+      }
+      if (action === 'preview' && req.method === 'POST') {
+        const actionName = task.direction === 'upload' ? 'upload' : 'download'
+        return ok(res, {
+          plan_id: `plan-${++taskSeq}`,
+          actions: [
+            { action: actionName, path: '相册/风景.jpg', size: 4 * 1024 * 1024, change: 'new' },
+            { action: actionName, path: '文档/计划.txt', size: 18 * 1024, change: 'changed' },
+            { action: 'skip', path: '音乐/无损.flac' },
+            ...(task.delete ? [{ action: 'delete', path: '过期/', target: task.direction === 'upload' ? 'cloud' : 'local' }] : []),
+          ],
+        })
+      }
+      if (action === 'execute' && req.method === 'POST') {
+        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync')
+        return ok(res, { task_id: t.id })
+      }
+    }
 
     // ---------- webdav ----------
     if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())

@@ -9,13 +9,15 @@ Cirrus/
 ├── Cargo.toml              # workspace
 ├── DESIGN.md
 ├── crates/
-│   └── cirrus/             # 主程序（bin + lib）
+│   └── cirrus/             # 主程序（纯 bin crate）
 │       ├── Cargo.toml
+│       ├── assets/         # 托盘图标资源
 │       └── src/
-│           ├── main.rs     # 启动、端口、打开浏览器
+│           ├── main.rs     # 入口：CLI、单实例、日志、托盘
 │           ├── config.rs   # 凭据与设置持久化
-│           ├── state.rs    # AppState（cloud139 client、SSE 广播）
-│           ├── api/        # REST API 模块（按域拆文件）
+│           ├── state.rs    # AppState（cloud139 client、列表缓存、SSE 广播）
+│           ├── desktop.rs + desktop/  # 桌面集成：托盘 / 单实例 / 打开窗口 / 开机自启
+│           ├── api/        # REST API 模块（按域拆文件；sync_tasks/ 带子模块）
 │           ├── webdav/     # WebDAV 服务（独立监听 + Basic 认证 + 云盘适配）
 │           └── events.rs   # SSE 事件（传输进度）
 ├── vendor/cloud139/        # 139 客户端库的 vendored 补丁版（path 依赖）
@@ -32,7 +34,7 @@ Cirrus/
     │   │   ├── explorer/   # 文件浏览（pane、网格/列表、右键菜单、面包屑）
     │   │   ├── transfer/   # 传输管理浮窗
     │   │   └── dialogs/    # 重命名/属性/目录选择/预览等
-    │   └── views/          # 设置、回收站等整页视图
+    │   └── views/          # 整页视图：传输 / 同步 / 图片 / 设置
     └── public/             # 图标、manifest 图标
 ```
 
@@ -40,10 +42,10 @@ Cirrus/
 
 ## 后端（crates/cirrus）
 
-- axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延端口或随机，启动时打印 URL）。
+- axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延 +1，最多 +20，启动时打印 URL）。
 - 依赖 `cloud139`（**vendored 本地补丁版** `vendor/cloud139`）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
 - 上传流：浏览器 → POST multipart → 后端流式转发 139；进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
-- 下载：`GET /api/downloads` 任务式落盘；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
+- 下载：`POST /api/downloads` 任务式落盘（文件→临时盘，目录→递归下载后打包 zip）；「下载到…」走 `POST /api/downloads/local`；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
 - **请求来源校验**（`guard.rs`，挂在所有路由上）：`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。vite dev 代理转发时改写 `Origin`。
 - **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
 - 本地路径上传：`POST /api/upload/local {path}` —— 因为只跑在本机，允许后端直接读本地文件上传（单用户可信模型），UI 需显式确认。
@@ -64,7 +66,7 @@ Cirrus/
 ### 布局（自上而下）
 1. **外壳（Edge / Win11 式）**：左侧栏**通到窗口最顶部**（顶部直角、底部圆角；顶部标题栏高度内是窗口拖拽区，放侧栏开关与应用名）。右侧一列 = 标签条 + 内容；files 视图下整列是一张连续玻璃卡，激活标签盖住标签条底部分隔线、与内容连成一体；其他视图标题条是独立玻璃卡。标签条不得伸进原生窗口按钮区：预留宽度 = 窗口内宽 − 标题栏可用区右边界（仅当 `windowControlsOverlay.visible` 才采信——普通标签页里 `getTitlebarAreaRect()` 返回全零矩形；并设 40% 窗宽上限兜底）。
 2. **标签页**：顶部多标签（新建/关闭/切换/拖拽重排/中键关闭），每标签是一个"页面"。**标签页可分屏**：pane 布局为二叉树（水平/垂直分割、可递归任意分割、分隔条可拖、可关闭子 pane、标签可拖入分屏）。根布局为 `tab → paneTree(leaf = FileView)`。标签右键菜单：新建 / 关闭 / 关闭其他 / 关开右侧标签页。
-3. **左侧固定快捷栏**：个人云/主页/传输/同步/设置 + **已固定**文件夹（`stores/pins.ts`，文件右键「固定到侧边栏」；点击在当前标签的聚焦窗格打开，右键可上移/下移/取消固定）；可折叠为图标模式。
+3. **左侧固定快捷栏**：个人云/图片/传输/同步/设置 + **已固定**文件夹（`stores/pins.ts`，文件右键「固定到侧边栏」；点击在当前标签的聚焦窗格打开，右键可上移/下移/取消固定）；可折叠为图标模式。没有「主页」：打开即进「个人云」，按 localStorage 恢复上次的标签页位置。
 4. **FileView（每个 pane）三行头部**：
    - 地址行：后退 / 前进 / 上级 / 刷新 + 地址栏（`Breadcrumb.vue`：点击空白或 Ctrl+L 直接输入路径；也是拖放落点）+ 搜索框。
    - 命令栏（`CommandBar.vue`）：新建▾（文件夹 / 上传文件 / 上传文件夹）、剪切、复制、粘贴、重命名、删除、排序▾、查看▾（网格|列表）、全部选中、刷新、向右拆分、向下拆分、关闭窗格，全部平铺；按选区禁用；窗格不够宽时只留图标，仍放不下的从右往左收进 ⋯（全放得下时 ⋯ 不出现）。
@@ -80,7 +82,7 @@ Cirrus/
 ### PWA 要求
 - manifest：`display: standalone`、`display_override: ["window-controls-overlay"]`、图标 192/512 + maskable、`theme_color`、`file_handlers`（可选）。
 - vite-plugin-pwa：precache app shell、`navigateFallback`、离线回退页；处理 `windowControlsOverlay` 几何变化事件。
-- `start_url` 指向主页。
+- `start_url` 为站点根（`.`）。
 
 ## API 契约（REST，/api 前缀，JSON；已按 cloud139 实际能力修订）
 
@@ -100,18 +102,31 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | POST | /api/downloads | `{remote_path}` → `{task_id}`；文件→临时盘，目录→递归下载后打包 zip |
 | GET | /api/downloads/{id} | 流式下发（Content-Disposition），带 Range 支持缓存预览 |
 | DELETE | /api/downloads/{id} | 取消/清理 |
+| POST | /api/downloads/local | `{paths:[], local_dir, overwrite?}` → `{task_id}`：下载到已存在的本机文件夹（后台任务，进度走 SSE）；同名默认跳过并以备注收尾，覆盖 = 挪开旧目标（`.cirrus-old-*`）→ 下载 → 就位 → 删旧，失败回滚改回原名 |
 | POST | /api/upload | multipart：字段 `path`(远程目录)/`force` + 文件 parts；先落临时盘再后台 cloud.upload |
 | POST | /api/upload/local | `{local_path, remote_dir, force?}` 后端直读本机文件上传（需 UI 确认） |
-| GET | /api/transfers | 任务列表（active/finished） |
+| POST | /api/dialog/pick | `{kind:"files"|"folder", multiple?, dir?, title?}` → `{paths}`（取消为空数组）；弹模态系统对话框、出现在用户桌面，全进程同时只允许一个（第二个请求 409） |
+| GET | /api/transfers | 全部任务快照数组（按创建时间升序；`TransferEvent[]`） |
 | DELETE | /api/transfers/{id} | 取消任务 |
-| GET | /api/events | SSE：transfer 事件 `{id,kind,name,total,processed,confirmed,status,error}`（≥250ms 节流） |
+| GET | /api/events | SSE：transfer 事件 `{id,kind,name,total,processed,confirmed,status,error,note}`（≥250ms 节流）；同步任务的运行（kind=sync）也在其中 |
 | POST | /api/sync/plan | `{source:{type:local|cloud,path}, dest:{...}, options}` → plan（存 state，返回 plan_id + actions） |
 | POST | /api/sync/execute | `{plan_id}` → 后台任务执行，SSE 进度 |
+| GET / POST | /api/sync/tasks | 全部任务 `{tasks:[SyncTaskView]}` / 新建任务（body = SyncTaskDef，校验失败 400）；持久化在 `<config_dir>/sync-tasks.toml` |
+| PUT / DELETE | /api/sync/tasks/{id} | 替换任务定义（目录 / 方向 / 计划 / 监控立即生效）/ 删除任务 |
+| POST | /api/sync/tasks/{id}/run | 手动运行一次 → `{task_id}`（正在运行时 409） |
+| POST | /api/sync/tasks/{id}/preview | 只读扫描 → `{plan_id, actions}` |
+| POST | /api/sync/tasks/{id}/execute | `{plan_id}` → `{task_id}`：执行此前预览的计划，结果记入任务的 `last_run` |
 | GET | /api/preview | `?path=`：图片/媒体文件下载到缓存后带 Range 服务（视频拖动） |
-| GET | /api/thumb | `?path=`：图片缩略图（下载原图 + 本地缩放，可开关）。网格已改用列表直链直连 CDN，此端点仅作兜底 |
-| GET | /api/system/info | 版本/端口/缓存目录/凭据状态 |
+| GET | /api/thumb | `?path=&v=`：缩略图代理（磁盘缓存 + 浏览器 7 天强缓存；优先官方缩略图直链落盘，失败且是图片才下载原图本地缩放，可开关）。网格与图片页统一走此端点，**不直连 CDN 直链** |
+| GET | /api/gallery | `?path=/`：跨目录汇总图片与视频 → `{items:[{path,parent,name,size,modified,media}], dirs, truncated}`，按修改时间倒序（目录数上限 1000，超限 `truncated` 为真） |
+| GET | /api/system/info | 版本/端口/缓存目录/凭据状态 + `tray`（托盘是否可用）/ `app_installed`（是否已装 PWA）/ `log_path` |
+| GET / PUT | /api/system/settings | `{auto_open, autostart}`；PUT 改「开机自启」会同步创建 / 删除启动项快捷方式，落盘失败回滚副作用 |
+| POST | /api/system/open | 打开（或聚焦）窗口 → `{ok, mode:"app"|"browser"}`：已安装 PWA 时启动其快捷方式（聚焦已有窗口），否则开浏览器 |
+| POST | /api/system/quit | 优雅退出（与托盘菜单「退出」同一出口） |
 | POST | /api/system/clear-cache | 清空临时缓存目录 |
 | GET / PUT | /api/system/webdav | WebDAV 设置与运行状态；PUT 立即生效（启停 / 重启监听），启停失败体现在响应的 `error` 字段 |
+
+同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
 
 后端细节要求：
 - `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，源自 upstream `f7ac917`，见其 README.md）引入：补丁把列表响应中的缩略图 CDN 直链透出为 `FileItem.thumbnail_url`（上游已请求并解析但丢弃）；另加流式下载接口 `Cloud139::open_file(remote, range)`（支持 Range、不落盘，供 WebDAV 边下边传）。

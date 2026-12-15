@@ -269,6 +269,18 @@ async fn run_upload(
             .upload_with_options(&item.temp, &remote_dir, options)
             .await?;
     }
+    // 解除目标目录的墓碑：带子路径（目录拖拽）不知道会创建哪些名字，解除
+    // 整棵树（取舍见 ListCache::unhide_tree）；其余按文件名精准解除。
+    if items.iter().any(|item| item.sub_path.contains('/')) {
+        state.list_cache.unhide_tree(&remote_dir);
+    } else {
+        let names: Vec<String> = items
+            .iter()
+            .map(|item| util::basename_of(&item.sub_path))
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        state.list_cache.unhide(&remote_dir, &refs);
+    }
     state.invalidate_dirs(&[&remote_dir]);
     Ok(())
 }
@@ -289,6 +301,17 @@ async fn run_local_upload(
     client
         .upload_with_options(&local, &remote_dir, options)
         .await?;
+    // 解除目标目录的墓碑：目录上传不知道会创建哪些名字，解除整棵树
+    // （取舍见 ListCache::unhide_tree）；文件按本地文件名（即云端名）解除。
+    let is_dir = std::fs::metadata(&local)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false);
+    if is_dir {
+        state.list_cache.unhide_tree(&remote_dir);
+    } else if let Some(name) = local.file_name() {
+        let name = name.to_string_lossy().into_owned();
+        state.list_cache.unhide(&remote_dir, &[&name]);
+    }
     state.invalidate_dirs(&[&remote_dir]);
     Ok(())
 }
