@@ -24,6 +24,8 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+// 只有 debug 构建把 stdout 并进日志写入器（`MakeWriterExt::and`），release 下不导入以免告警。
+#[cfg(debug_assertions)]
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::config::default_config_dir;

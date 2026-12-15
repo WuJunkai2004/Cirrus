@@ -2,14 +2,14 @@
 // 图标的 SVG 路径都在本文件内维护：大尺寸母版（PWA）与小尺寸优化版（favicon / 托盘 / ICO 的小号），改 logo 后重跑本脚本即可。
 //
 // 用法（在 frontend/ 下）：
-//   node scripts/render-icons.mjs              # 产出全部图标资源
-//   node scripts/render-icons.mjs --check=1    # 渲染后拼对照图 check-1.png（迭代用）
+//   node scripts/render-icons.mjs              # 产出全部图标资源（含 16px@1x 五条程序化验收，不通过不写盘）
+//   node scripts/render-icons.mjs --check=1    # 渲染后拼对照图：logo/check-16.png（16px 小尺寸一行）+ check-1.png（全尺寸）
 //   node scripts/render-icons.mjs --analyze    # 量参考图：外接框 / 扫描线游程 / 取色
 //
 // 说明：全程只读本地文件、只写仓库内指定产物与 Temp 下的构建目录，
 // 不访问任何网络服务；无头浏览器使用全新临时 profile。
 import puppeteer from 'puppeteer-core'
-import { existsSync, mkdirSync, writeFileSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, copyFileSync, mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +21,7 @@ const TRAY_DIR = path.resolve(HERE, '../../crates/cirrus/assets') // 托盘图�
 const REF_PNG = 'C:/Users/user/AppData/Local/Temp/opencode/logo/a-2.png' // 参考图（只读）
 const REF_NATIVE = 2048 // 参考图原始边长（对照图缩放用）
 const CHECK_DIR = 'C:/Users/user/AppData/Local/Temp/opencode/logo' // 对照图输出
+const CHECK16_DIR = path.resolve(HERE, '../../logo') // 16px 小尺寸对照图（仓库 logo/ 目录）
 const BUILD_DIR = 'C:/Users/user/AppData/Local/Temp/opencode/icons-build' // 中间 PNG
 
 // ---------- 找本机 Chrome / Edge（写法同 diag-ui.mjs）----------
@@ -125,8 +126,8 @@ const D_BOTTOM_TRAY = [
   'C 54.5 42.3 56.8 42.3 58.8 41.3', // 梢前浅凹回扬到尾尖
   'C 56.2 43.8 54.0 46.2 51.2 46.7', // 尾尖下缘到浅槽
   'C 48.5 47.0 46.0 46.2 43.5 45.6', // 浅槽到下缘隆起
-  'C 40.0 46.0 31.0 52.2 25.1 54.8', // 隆起滑到最低点
-  'C 20.0 54.6 13.0 50.4 9.3 46.3', // 最低点收回根尖
+  'C 40.0 46.6 31.0 55.6 25.1 58.5', // 隆起滑到最低点（鼓腹加深：16px 外接框需 13 行高，54.8→58.5）
+  'C 20.0 58.3 13.0 51.0 9.3 46.3', // 最低点收回根尖
   'Z',
 ].join(' ')
 
@@ -135,10 +136,12 @@ const svgMaster = () =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>${gradDef()}</defs>` +
   `<path d="${D_SPINE} ${D_BOTTOM}" fill="url(#g)"/><path d="${D_ARM}" fill="url(#g)"/></svg>`
 
-/** favicon：与托盘同一套几何，渐变 id 换回 `g` */
+/** favicon：与托盘同一套几何，渐变 id 换回 `g`。
+ * 注意必须 replaceAll：url(#gt) 在两条 path 上各出现一次，
+ * String.replace 只换第一处会让第二条 path 引用不存在的渐变、整条上臂渲染不出来。 */
 const svgFavicon = () =>
   `<!-- Cirrus：紫→蓝渐变的波涛卷成 C；小尺寸优化版。重跑 frontend/scripts/render-icons.mjs 可再生成其余尺寸 -->
-` + svgTray().replace('url(#gt)', 'url(#g)').replace('id="gt"', 'id="g"')
+` + svgTray().replaceAll('url(#gt)', 'url(#g)').replaceAll('id="gt"', 'id="g"')
 
 const svgTray = () =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>${gradDef('gt')}</defs>` +
@@ -219,7 +222,10 @@ async function main() {
     if (argv.includes('--analyze')) return await analyze(browser)
     await renderAll(browser)
     const checkArg = argv.find((a) => a.startsWith('--check'))
-    if (checkArg) await composeCheck(browser, checkArg.split('=')[1] ?? '0')
+    if (checkArg) {
+      await composeCheck16(browser)
+      await composeCheck(browser, checkArg.split('=')[1] ?? '0')
+    }
   } finally {
     await browser.close()
     try {
@@ -232,6 +238,24 @@ async function main() {
 
 async function renderAll(browser) {
   const page = await browser.newPage()
+
+  // 小尺寸版各尺寸（favicon 几何）：16px@1x 是验收对象，32px 供托盘 / ICO，20/24 供对照图
+  const s16 = path.join(BUILD_DIR, 's16-16.png')
+  const s32 = path.join(BUILD_DIR, 's16-32.png')
+  await shootSvg(page, svgTray(), 16, s16)
+  await shootSvg(page, svgTray(), 20, path.join(BUILD_DIR, 's16-20.png'))
+  await shootSvg(page, svgTray(), 24, path.join(BUILD_DIR, 's16-24.png'))
+  await shootSvg(page, svgTray(), 32, s32)
+
+  // 程序化验收（16px@1x）：不通过则不写任何产物，退出码非零
+  const rep = await check16(page, s16)
+  for (const l of rep.lines) console.log(l)
+  if (!rep.ok) {
+    console.error('16px 验收未通过：' + rep.fails.join('；') + ' —— 已跳过全部产物写盘')
+    process.exitCode = 1
+    await page.close()
+    return
+  }
 
   // favicon.svg：标签页里实际显示为 16px，用小尺寸优化版几何（与托盘一致）；大尺寸母版见文件顶部的常量
   writeFileSync(path.join(PUBLIC, 'favicon.svg'), svgFavicon(), 'utf8')
@@ -246,20 +270,17 @@ async function renderAll(browser) {
   const chosen = MASKABLE_CHOICE === 'brand' ? 'maskable-brand.png' : 'maskable-light.png'
   writeFileSync(path.join(PUBLIC, 'maskable-512x512.png'), readFileSync(path.join(BUILD_DIR, chosen)))
 
-  // 托盘（32×32 透明 RGBA，小尺寸优化版）
-  await shootSvg(page, svgTray(), 32, path.join(TRAY_DIR, 'tray-icon.png'))
+  // 托盘（32×32 透明 RGBA，小尺寸优化版按 2 倍渲染；系统缩到 16 时正好整数倍对半采样）
+  copyFileSync(s32, path.join(TRAY_DIR, 'tray-icon.png'))
 
-  // ICO 各尺寸 PNG（16/32 用托盘优化版，48/256 用母版）
-  const sizes = [
-    [16, 'tray'],
-    [32, 'tray'],
-    [48, 'master'],
-    [256, 'master'],
+  // ICO 各尺寸 PNG（16/32 用小尺寸优化版，48/256 用母版）
+  const icoItems = [
+    { size: 16, buf: readFileSync(s16) },
+    { size: 32, buf: readFileSync(s32) },
   ]
-  const icoItems = []
-  for (const [size, variant] of sizes) {
+  for (const size of [48, 256]) {
     const out = path.join(BUILD_DIR, `ico-${size}.png`)
-    await shootSvg(page, variant === 'tray' ? svgTray() : svgMaster(), size, out)
+    await shootSvg(page, svgMaster(), size, out)
     icoItems.push({ size, buf: readFileSync(out) })
   }
   writeFileSync(path.join(TRAY_DIR, 'cirrus.ico'), buildIco(icoItems))
@@ -302,11 +323,127 @@ async function verify() {
   console.log(`产出 cirrus.ico  ${b.length} 字节，ICONDIR+PNG 条目：${parts.join('  ')}`)
 }
 
+// ---------- 16px@1x 程序化验收（favicon / 托盘 / ICO 小条目所用几何）----------
+// 把小尺寸优化版渲染成 16×16 位图（alpha ≥ 128 记为「有墨」），断言五条硬指标，全部打印实测数字。
+// 任一条不满足 → ok=false，renderAll 据此跳过写盘并以非零退出码结束。
+async function check16(page, pngPath) {
+  const b64 = readFileSync(pngPath).toString('base64')
+  const px = await page.evaluate(async (url) => {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const c = document.createElement('canvas')
+    c.width = 16
+    c.height = 16
+    const ctx = c.getContext('2d', { willReadFrequently: true })
+    ctx.drawImage(img, 0, 0)
+    return Array.from(ctx.getImageData(0, 0, 16, 16).data)
+  }, 'data:image/png;base64,' + b64)
+  const ink = (x, y) => px[(y * 16 + x) * 4 + 3] >= 128
+  const count = (x0, x1, y0, y1) => {
+    let n = 0
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (ink(x, y)) n++
+    return n
+  }
+  const lines = []
+  const fails = []
+  const judge = (no, ok, line) => {
+    lines.push(`[16px 验收] ${no} ${line} ${ok ? '✓' : ' ✗ 不通过'}`)
+    if (!ok) fails.push(no)
+  }
+
+  // ① 四个象限各 ≥ 8 个有墨像素（背脊 / 上臂 / 浪尾都得看得见，不「缺一块」）
+  const qLT = count(1, 7, 1, 7)
+  const qLB = count(1, 7, 8, 14)
+  const qRT = count(8, 14, 1, 7)
+  const qRB = count(8, 14, 8, 14)
+  judge('①', qLT >= 8 && qLB >= 8 && qRT >= 8 && qRB >= 8,
+    `象限墨数：左上=${qLT} 左下=${qLB} 右上=${qRT} 右下=${qRB}（各需 ≥8）`)
+
+  // ② 开口通透：右侧中间区域 ≤ 4（C 的口子必须是开的）
+  const open = count(10, 15, 6, 9)
+  judge('②', open <= 4, `开口区(x10-15,y6-9)墨数=${open}（需 ≤4）`)
+
+  // ③ 内腔通透：中心区域 ≤ 4
+  const cavity = count(5, 8, 6, 9)
+  judge('③', cavity <= 4, `内腔区(x5-8,y6-9)墨数=${cavity}（需 ≤4）`)
+
+  // ④ 左缘竖向连续：x2-4 竖条里 y4..11 每行 ≥1（背脊不能断）
+  const rowInk = []
+  for (let y = 4; y <= 11; y++) rowInk.push(count(2, 4, y, y))
+  judge('④', rowInk.every((n) => n >= 1), `左缘竖条(x2-4) y4..11 各行墨数=[${rowInk.join(',')}]（需全 ≥1）`)
+
+  // ⑤ 主体占满：总墨 70–130，外接框 ≥13×13 且四边各留 ≥1 格
+  let total = 0
+  let bx0 = 16, bx1 = -1, by0 = 16, by1 = -1
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 16; x++)
+      if (ink(x, y)) {
+        total++
+        if (x < bx0) bx0 = x
+        if (x > bx1) bx1 = x
+        if (y < by0) by0 = y
+        if (y > by1) by1 = y
+      }
+  const bw = bx1 - bx0 + 1
+  const bh = by1 - by0 + 1
+  const edgeInk = bx0 === 0 || by0 === 0 || bx1 === 15 || by1 === 15
+  judge('⑤', total >= 70 && total <= 130 && bw >= 13 && bh >= 13 && !edgeInk,
+    `总墨=${total}（需 70-130）；外接框 ${bw}×${bh} @(${bx0},${by0})-(${bx1},${by1})（需 ≥13×13）；四边留白=${bx0}/${15 - bx1}/${by0}/${15 - by1} 格（需各 ≥1）`)
+
+  return { ok: fails.length === 0, lines, fails }
+}
+
+// ---------- 16px 小尺寸对照图（--check）----------
+// 一行排开（最近邻放大 8 倍）：favicon 几何 16px@1x | 20px | 24px | 32px | 母版 128px 对照；
+// 白底 / 深底各一行，供逐格目检。输出 logo/check-16.png。
+async function composeCheck16(browser) {
+  const b64 = (p) => readFileSync(p).toString('base64')
+  const cell = (src, px, zoom, bg) =>
+    `<div class="cell" style="background:${bg}"><img src="data:image/png;base64,${src}" ` +
+    `style="width:${px * zoom}px;height:${px * zoom}px;image-rendering:pixelated"></div>`
+  const col = (label, html) => `<div class="col"><div class="lbl">${label}</div>${html}</div>`
+
+  const master128 = b64(path.join(BUILD_DIR, 'ico-256.png')) // 母版 256 已渲，等比缩显示为 128
+  const items = [
+    ['16px@1x', 's16-16.png', 16, 8],
+    ['20px', 's16-20.png', 20, 8],
+    ['24px', 's16-24.png', 24, 8],
+    ['32px', 's16-32.png', 32, 8],
+    ['母版 128（对照）', 'ico-256.png', 128, 1],
+  ]
+  const row = (bg) =>
+    `<div class="row">${items.map(([label, f, px, zoom]) => col(label, cell(b64(path.join(BUILD_DIR, f)), px, zoom, bg))).join('')}</div>`
+  const html = `<!doctype html><meta charset="utf-8"><style>
+    body{margin:0;padding:16px;background:#fff;font:13px/1.4 sans-serif;color:#222}
+    .row{display:flex;align-items:flex-end;gap:14px;margin-bottom:10px}
+    .col{display:flex;flex-direction:column;align-items:center;gap:4px}
+    .cell{display:flex;align-items:center;justify-content:center}
+    .lbl{font-weight:600}
+  </style>
+  ${row('#ffffff')}
+  ${row('#202020')}
+  `
+  const page = await browser.newPage()
+  await page.setViewport({ width: 1180, height: 720, deviceScaleFactor: 1 })
+  await page.setContent(html)
+  await new Promise((r) => setTimeout(r, 300))
+  mkdirSync(CHECK16_DIR, { recursive: true })
+  const out = path.join(CHECK16_DIR, 'check-16.png')
+  await page.screenshot({ path: out })
+  await page.close()
+  console.log(`16px 对照图 → ${out}`)
+}
+
 // ---------- 对照图（--check=N）----------
 // 一行排开：原图 128 | 矢量母版 128 | 48 | 32 | 16；
 // 32 / 16（含托盘版）各放白底、深底 #202020、中灰底 #767678 三种衬底并最近邻放大 4 倍；
 // 另附 maskable 两版的圆形遮罩预览。
 async function composeCheck(browser, round) {
+  if (!existsSync(REF_PNG)) {
+    console.log(`参考图不存在（${REF_PNG}），跳过全尺寸对照图 check-${round}.png`)
+    return
+  }
   const b64 = (p) => readFileSync(p).toString('base64')
   const cell = (src, px, zoom = 1, bg = 'transparent') =>
     `<div class="cell" style="background:${bg}"><img src="data:image/png;base64,${src}" ` +
@@ -320,8 +457,8 @@ async function composeCheck(browser, round) {
   const master128 = b64(path.join(BUILD_DIR, 'check-master-128.png'))
   // 母版各尺寸（48 / 32 / 16 已由 renderAll 渲到构建目录）
   const m48 = b64(path.join(BUILD_DIR, 'ico-48.png'))
-  const m32 = b64(path.join(BUILD_DIR, 'ico-32.png'))
-  const m16 = b64(path.join(BUILD_DIR, 'ico-16.png'))
+  const m32 = b64(path.join(BUILD_DIR, 's16-32.png'))
+  const m16 = b64(path.join(BUILD_DIR, 's16-16.png'))
   const tray32 = b64(path.join(TRAY_DIR, 'tray-icon.png'))
   const tray16 = b64(path.join(BUILD_DIR, 'ico-16.png')) // 16 的 ICO 条目即托盘版
   const orig = b64(REF_PNG)
@@ -344,8 +481,8 @@ async function composeCheck(browser, round) {
   ${group('原图 32（放大4倍，三衬底）', BGS.map(([, c]) => cell(orig, REF_NATIVE, (4 * 32) / REF_NATIVE, c)).join(''))}
   ${group('原图 16（放大4倍，三衬底）', BGS.map(([, c]) => cell(orig, REF_NATIVE, (4 * 16) / REF_NATIVE, c)).join(''))}
   ${group('母版 48（三衬底）', BGS.map(([, c]) => cell(m48, 48, 1, c)).join(''))}
-  ${group('母版 32（放大4倍，三衬底）', BGS.map(([, c]) => cell(m32, 32, 4, c)).join(''))}
-  ${group('母版 16（放大4倍，三衬底）', BGS.map(([, c]) => cell(m16, 16, 4, c)).join(''))}
+  ${group('小尺寸版 32（放大4倍，三衬底）', BGS.map(([, c]) => cell(m32, 32, 4, c)).join(''))}
+  ${group('小尺寸版 16（放大4倍，三衬底）', BGS.map(([, c]) => cell(m16, 16, 4, c)).join(''))}
   ${group('托盘版 32（放大4倍，三衬底）', BGS.map(([, c]) => cell(tray32, 32, 4, c)).join(''))}
   ${group('托盘版 16（放大4倍，三衬底）', BGS.map(([, c]) => cell(tray16, 16, 4, c)).join(''))}
   ${group('maskable 圆形遮罩预览：左=浅紫白底+渐变C，右=品牌紫底+白C',
