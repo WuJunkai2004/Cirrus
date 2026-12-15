@@ -5,12 +5,14 @@
 
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::runtime::Handle;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG,
 };
@@ -84,6 +86,9 @@ fn run(state: Arc<AppState>, handle: Handle, cmd_rx: mpsc::Receiver<TrayCommand>
     let mut events = state.events_tx.subscribe();
     let mut progress = TrayProgress::default();
     let mut last_tip = String::new();
+    // 连击手势判定：窗口取系统双击时长，时刻以线程启动为起点的单调毫秒注入。
+    let mut gesture = ClickGesture::new(Duration::from_millis(double_click_time_ms()));
+    let clock = Instant::now();
 
     // 阻塞在 GetMessageW 的循环靠定时器定期醒来，兜底处理进度与菜单事件。
     unsafe { SetTimer(None, TIMER_ID, TIMER_INTERVAL_MS, None) };
@@ -92,7 +97,7 @@ fn run(state: Arc<AppState>, handle: Handle, cmd_rx: mpsc::Receiver<TrayCommand>
     loop {
         // 每轮循环排空各类事件；窗口消息（含定时器）负责唤醒循环。
         drain_menu_events(&state, &handle, &autostart_item);
-        drain_tray_events(&state, &handle);
+        drain_tray_events(&state, &handle, &mut gesture, &clock);
         drain_commands(&cmd_rx, &autostart_item);
         update_tooltip(&tray, &mut events, &mut progress, &mut last_tip);
 
@@ -159,19 +164,80 @@ fn drain_menu_events(state: &Arc<AppState>, handle: &Handle, autostart_item: &Ch
     }
 }
 
-/// 排空托盘点击事件：左键单击 = 打开窗口。
-fn drain_tray_events(state: &Arc<AppState>, handle: &Handle) {
+/// 排空托盘点击事件：左键一次点击手势（单击 / 双击 / 三击）只打开一次窗口。
+fn drain_tray_events(
+    state: &Arc<AppState>,
+    handle: &Handle,
+    gesture: &mut ClickGesture,
+    clock: &Instant,
+) {
     while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-        // Windows 上 Down / Up 各发一次，只在 Up 触发，避免开两次。
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
+        let now = clock.elapsed().as_millis() as u64;
+        if gesture.feed(&event, now) {
             open_window(state, handle);
         }
     }
+}
+
+/// 左键点击手势判定：一次点击手势（单击 / 双击 / 三击）只触发一次「打开窗口」。
+///
+/// 托盘库的窗口类没有注册 `CS_DBLCLKS`，Windows 不会送出 `WM_LBUTTONDBLCLK`，
+/// 双击在事件层就是两组 `Click{Left, Down/Up}`，与两次独立单击无法靠事件
+/// 序列区分，只能靠时间窗口：距上一条左键「松开」不足 [`ClickGesture::window_ms`]
+/// 的按下视为同一次手势，不再武装。当前时刻由调用方注入（毫秒），便于脱网单测。
+#[derive(Debug)]
+struct ClickGesture {
+    /// 判为同一次手势的时间窗口（系统双击时长）。
+    window_ms: u64,
+    /// 左键已按下、松开时应打开一次。
+    armed: bool,
+    /// 上一条左键松开的时刻（任意单调计时起点的毫秒值）。
+    last_up: Option<u64>,
+}
+
+impl ClickGesture {
+    fn new(window: Duration) -> Self {
+        Self {
+            window_ms: window.as_millis() as u64,
+            armed: false,
+            last_up: None,
+        }
+    }
+
+    /// 喂入一条托盘事件与其时刻；返回是否应触发一次「打开窗口」。
+    fn feed(&mut self, event: &TrayIconEvent, now: u64) -> bool {
+        match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Down,
+                ..
+            } => {
+                // 双击 / 三击的后续按下落在窗口内：属于同一次手势，不武装。
+                let chained = self
+                    .last_up
+                    .is_some_and(|t| now.saturating_sub(t) < self.window_ms);
+                self.armed = !chained;
+                false
+            }
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => {
+                let open = std::mem::take(&mut self.armed);
+                self.last_up = Some(now);
+                open
+            }
+            // 双击消息、右键 / 中键、悬停等不影响左键的武装状态。
+            _ => false,
+        }
+    }
+}
+
+/// 系统双击时长（毫秒），作为连击手势的时间窗口；取不到时用 Windows 默认 500。
+fn double_click_time_ms() -> u64 {
+    let ms = unsafe { GetDoubleClickTime() };
+    if ms == 0 { 500 } else { u64::from(ms) }
 }
 
 /// 排空主侧命令：设置接口改了「开机自启」时同步勾选框。
@@ -210,4 +276,143 @@ fn open_window(state: &Arc<AppState>, handle: &Handle) {
     handle.spawn(async move {
         desktop::open_window(&state).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tray_icon::{Rect, TrayIconId};
+
+    /// 构造一条托盘事件（坐标 / 图标矩形与判定无关，全零即可）。
+    fn ev(button: MouseButton, state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::default(),
+            position: Default::default(),
+            rect: Rect::default(),
+            button,
+            button_state: state,
+        }
+    }
+
+    /// 双击消息变体（当前托盘库实际不会送达，但状态机同样要正确处理）。
+    fn dbl(button: MouseButton) -> TrayIconEvent {
+        TrayIconEvent::DoubleClick {
+            id: TrayIconId::default(),
+            position: Default::default(),
+            rect: Rect::default(),
+            button,
+        }
+    }
+
+    fn ldown() -> TrayIconEvent {
+        ev(MouseButton::Left, MouseButtonState::Down)
+    }
+
+    fn lup() -> TrayIconEvent {
+        ev(MouseButton::Left, MouseButtonState::Up)
+    }
+
+    /// 按时刻（毫秒）依次喂入事件，返回触发「打开窗口」的次数。
+    fn drive(window_ms: u64, events: &[(TrayIconEvent, u64)]) -> usize {
+        let mut gesture = ClickGesture::new(Duration::from_millis(window_ms));
+        events
+            .iter()
+            .filter(|(event, at)| gesture.feed(event, *at))
+            .count()
+    }
+
+    #[test]
+    fn single_click_opens_once() {
+        let events = [(ldown(), 0), (lup(), 40)];
+        assert_eq!(drive(500, &events), 1);
+    }
+
+    #[test]
+    fn double_click_message_sequence_opens_once() {
+        // 库文档声称的双击序列：Down、Up、DoubleClick、Up，只开一次。
+        let events = [(ldown(), 0), (lup(), 50), (dbl(MouseButton::Left), 120), (lup(), 160)];
+        assert_eq!(drive(500, &events), 1);
+    }
+
+    #[test]
+    fn double_click_without_dblclk_opens_once() {
+        // 现实情况：托盘窗口类缺 CS_DBLCLKS，双击就是两组 Down / Up。
+        let events = [(ldown(), 0), (lup(), 50), (ldown(), 120), (lup(), 160)];
+        assert_eq!(drive(500, &events), 1);
+    }
+
+    #[test]
+    fn triple_click_opens_once() {
+        let events = [
+            (ldown(), 0),
+            (lup(), 40),
+            (ldown(), 90),
+            (lup(), 130),
+            (ldown(), 180),
+            (lup(), 220),
+        ];
+        assert_eq!(drive(500, &events), 1);
+    }
+
+    #[test]
+    fn quadruple_click_opens_once() {
+        let events = [
+            (ldown(), 0),
+            (lup(), 40),
+            (ldown(), 90),
+            (lup(), 130),
+            (ldown(), 180),
+            (lup(), 220),
+            (ldown(), 270),
+            (lup(), 310),
+        ];
+        assert_eq!(drive(500, &events), 1);
+    }
+
+    #[test]
+    fn down_without_up_does_not_open() {
+        assert_eq!(drive(500, &[(ldown(), 0)]), 0);
+        // 连按两下都没有松开也不开。
+        assert_eq!(drive(500, &[(ldown(), 0), (ldown(), 100)]), 0);
+    }
+
+    #[test]
+    fn distinct_single_clicks_each_open_once() {
+        // 间隔足够久（窗口之外）的两次单击各开一次。
+        let events = [(ldown(), 0), (lup(), 40), (ldown(), 2000), (lup(), 2040)];
+        assert_eq!(drive(500, &events), 2);
+    }
+
+    #[test]
+    fn window_boundary_separates_gestures() {
+        // 恰好落在窗口边界上（500ms）不算连击：两次各开一次。
+        let events = [(ldown(), 0), (lup(), 40), (ldown(), 540), (lup(), 580)];
+        assert_eq!(drive(500, &events), 2);
+        // 差 1ms 则仍算同一次手势。
+        let events = [(ldown(), 0), (lup(), 40), (ldown(), 539), (lup(), 580)];
+        assert_eq!(drive(500, &events), 1);
+    }
+
+    #[test]
+    fn right_and_middle_events_do_not_affect_left() {
+        // 右键 / 中键夹在左键单击前后，左键仍恰好开一次。
+        let events = [
+            (ev(MouseButton::Right, MouseButtonState::Down), 0),
+            (ev(MouseButton::Right, MouseButtonState::Up), 10),
+            (ldown(), 20),
+            (ev(MouseButton::Middle, MouseButtonState::Down), 30),
+            (ev(MouseButton::Middle, MouseButtonState::Up), 40),
+            (lup(), 50),
+            (dbl(MouseButton::Right), 60),
+        ];
+        assert_eq!(drive(500, &events), 1);
+        // 纯右键 / 中键序列不触发打开。
+        let others = [
+            (ev(MouseButton::Right, MouseButtonState::Down), 0),
+            (ev(MouseButton::Right, MouseButtonState::Up), 10),
+            (ev(MouseButton::Middle, MouseButtonState::Down), 20),
+            (ev(MouseButton::Middle, MouseButtonState::Up), 30),
+        ];
+        assert_eq!(drive(500, &others), 0);
+    }
 }

@@ -12,6 +12,8 @@ mod shortcut;
 mod tray;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -89,6 +91,11 @@ fn mark_tray_ready() {
 
 // ---------- 打开窗口 ----------
 
+/// Windows 文档的 `CREATE_NO_WINDOW`（0x08000000）：不给子进程分配控制台
+/// 窗口。std 不导出该常量；取值是稳定的 ABI 约定。
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// PWA 快捷方式缓存（`/api/system/info` 的 `app_installed` 读这里；
 /// 启动时预热，`open_window` 每次刷新）。
 static APP_SHORTCUT: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -131,10 +138,16 @@ pub async fn open_window(state: &AppState) -> &'static str {
 }
 
 /// 用 `start` 启动快捷方式（不阻塞、不 panic）。
+///
+/// release 版主程序没有控制台，拉起的 cmd.exe 默认会新建一个控制台窗口
+/// 闪现；[`CREATE_NO_WINDOW`] 让它无控制台运行，目标（GUI 程序）不受影响。
 #[cfg(target_os = "windows")]
 fn launch_shortcut(lnk: &Path) -> std::io::Result<()> {
     let path = lnk.as_os_str().to_string_lossy().into_owned();
-    Command::new("cmd").args(["/C", "start", "", &path]).spawn()?;
+    Command::new("cmd")
+        .args(["/C", "start", "", &path])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
     Ok(())
 }
 
@@ -148,7 +161,10 @@ fn launch_shortcut(_lnk: &Path) -> std::io::Result<()> {
 /// 用系统默认浏览器打开 URL（不阻塞、不 panic）。
 #[cfg(target_os = "windows")]
 pub fn open_url(url: &str) -> std::io::Result<()> {
-    Command::new("cmd").args(["/C", "start", "", url]).spawn()?;
+    Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
     Ok(())
 }
 
