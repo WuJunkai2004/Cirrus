@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeftRight, Cloud, FolderSync, Images, PanelLeft, Settings, User } from 'lucide-vue-next'
+import { ArrowLeftRight, Cloud, FolderSync, Images, PanelLeft, Settings, Trash2, User } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore } from '../../stores/settings'
 import { useTabsStore } from '../../stores/tabs'
@@ -23,6 +23,7 @@ const items: Array<{ key: MainView; label: string; icon: unknown }> = [
   { key: 'gallery', label: '图片', icon: Images },
   { key: 'transfer', label: '传输', icon: ArrowLeftRight },
   { key: 'sync', label: '同步', icon: FolderSync },
+  { key: 'recycle', label: '回收站', icon: Trash2 },
   { key: 'settings', label: '设置', icon: Settings },
 ]
 

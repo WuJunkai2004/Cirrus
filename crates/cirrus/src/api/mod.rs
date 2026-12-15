@@ -7,6 +7,7 @@ pub mod events;
 pub mod files;
 pub mod gallery;
 pub mod media;
+pub mod recycle;
 pub mod sync;
 pub mod sync_tasks;
 pub mod system;
@@ -47,6 +48,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/files/move", post(files::move_entries))
         .route("/api/files/copy", post(files::copy))
         .route("/api/files/delete", post(files::delete))
+        .route("/api/recycle", get(recycle::list))
+        .route("/api/recycle/restore", post(recycle::restore))
+        .route("/api/recycle/delete", post(recycle::delete))
         .route("/api/downloads", post(downloads::create))
         .route(
             "/api/downloads/{id}",

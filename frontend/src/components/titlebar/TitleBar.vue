@@ -20,6 +20,7 @@ const VIEW_TITLES: Record<MainView, string> = {
   gallery: '图片',
   transfer: '传输',
   sync: '同步',
+  recycle: '回收站',
   settings: '设置',
 }
 const viewTitle = computed(() => VIEW_TITLES[ui.view] ?? '')

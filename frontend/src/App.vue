@@ -16,6 +16,7 @@ import SideBar from './components/sidebar/SideBar.vue'
 import TitleBar from './components/titlebar/TitleBar.vue'
 import TransferDock from './components/transfer/TransferDock.vue'
 import GalleryView from './components/views/GalleryView.vue'
+import RecycleView from './components/views/RecycleView.vue'
 import SettingsView from './components/views/SettingsView.vue'
 import SyncView from './components/views/SyncView.vue'
 import TransferView from './components/views/TransferView.vue'
@@ -86,6 +87,7 @@ onMounted(() => {
           <TransferView v-if="ui.view === 'transfer'" />
           <GalleryView v-else-if="ui.view === 'gallery'" />
           <SyncView v-else-if="ui.view === 'sync'" />
+          <RecycleView v-else-if="ui.view === 'recycle'" />
           <SettingsView v-else />
         </main>
       </template>

@@ -23,6 +23,7 @@ export function normalizeEvent(raw: unknown): TransferEvent | null {
     confirmed: r.confirmed === true,
     status: str(r.status, 'running'),
     error: typeof r.error === 'string' ? r.error : null,
+    note: typeof r.note === 'string' && r.note ? r.note : null,
   }
 }
 

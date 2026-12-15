@@ -86,10 +86,8 @@ export interface TransferEvent {
   note?: string | null
 }
 
-export interface TransferList {
-  active?: TransferEvent[]
-  finished?: TransferEvent[]
-}
+/** `GET /api/transfers`：全部任务的快照，按创建时间升序的数组（进行中与已结束都在里面）。 */
+export type TransferList = TransferEvent[]
 
 export interface DownloadCreated {
   task_id: string
@@ -231,4 +229,36 @@ export interface SyncPlanRequest {
   source: SyncEndpoint
   dest: SyncEndpoint
   options: SyncOptions
+}
+
+// ---------- 回收站 ----------
+
+/** 回收站中的单个条目（只列顶层被删条目，目录是一个整体） */
+export interface RecycleItem {
+  /** 条目 ID，还原和彻底删除都使用它 */
+  id: string
+  /** 删除前的名字 */
+  name: string
+  is_dir: boolean
+  /** 字节数；目录为 0 */
+  size: number
+  /** 移入回收站的时间，格式与 `FileItem.modified` 一致（`YYYY-MM-DD HH:MM:SS`；云端未返回时为空串） */
+  trashed_at: string
+  /** 剩余保留天数；云端未返回时为 null */
+  remaining_days: number | null
+  /** 删除前所在父目录的 ID；云端未返回时为 null */
+  parent_id: string | null
+}
+
+/** `GET /api/recycle?cursor=&limit=`：一页列表 */
+export interface RecycleList {
+  items: RecycleItem[]
+  /** 下一页游标；null = 没有更多页 */
+  next_cursor: string | null
+}
+
+/** `POST /api/recycle/restore` / `POST /api/recycle/delete`：task_id 非空时进度走 SSE，null 表示已完成 */
+export interface RecycleMutationResult {
+  ok: boolean
+  task_id: string | null
 }

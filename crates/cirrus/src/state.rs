@@ -294,6 +294,7 @@ impl AppState {
         Some(Arc::new(FileProgress::new(
             Arc::clone(self),
             Arc::clone(transfer),
+            size,
         )))
     }
 

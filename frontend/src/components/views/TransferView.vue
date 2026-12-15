@@ -71,6 +71,7 @@ function kindIcon(kind: string) {
               <span>{{ formatBytes(t.processed) }} / {{ formatBytes(t.total) }}</span>
               <span v-if="t.speed > 1" class="tabular-nums">{{ formatSpeed(t.speed) }}</span>
               <span v-if="t.error" class="truncate text-error">{{ t.error }}</span>
+              <span v-if="t.done && t.note" class="truncate text-dim" :title="t.note">{{ t.note }}</span>
             </div>
           </div>
         </div>

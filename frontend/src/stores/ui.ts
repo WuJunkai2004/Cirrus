@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 
-export type MainView = 'files' | 'gallery' | 'transfer' | 'sync' | 'settings'
+export type MainView = 'files' | 'gallery' | 'transfer' | 'sync' | 'recycle' | 'settings'
 
 export const useUiStore = defineStore('ui', {
   state: () => ({

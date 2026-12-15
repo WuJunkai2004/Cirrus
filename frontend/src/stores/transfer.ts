@@ -76,7 +76,7 @@ export const useTransferStore = defineStore('transfer', {
     async fetchInitial() {
       try {
         const list = await transfersApi.list()
-        for (const raw of [...(list.active ?? []), ...(list.finished ?? [])]) {
+        for (const raw of list) {
           this.applyEvent(raw)
         }
       } catch {

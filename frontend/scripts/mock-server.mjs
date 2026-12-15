@@ -1,10 +1,11 @@
 // 极简 mock API：http://127.0.0.1:13901
 // 用法：node scripts/mock-server.mjs
+// 可用环境变量 CIRRUS_MOCK_PORT 换端口（默认 13901 不变）
 // 配合 vite dev：CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
 import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
 
-const PORT = 13901
+const PORT = Number(process.env.CIRRUS_MOCK_PORT) || 13901
 
 // ---------- 内存文件树 ----------
 // dirs: Map<dirPath, Map<name, item>>
@@ -121,6 +122,36 @@ function normalizeTask(body) {
 function syncTaskView(t) {
   const next = t.schedule?.type === 'interval' ? new Date(Date.now() + t.schedule.minutes * 60e3).toISOString() : null
   return { ...t, running: false, run_task_id: null, last_run: null, next_run: next, last_error: null }
+}
+
+// ---------- 回收站（内存态，重启即清空） ----------
+const recycleItems = []
+function addRecycle(name, isDir, size, ageDays, remainingDays) {
+  recycleItems.push({
+    id: `rc-${recycleItems.length + 1}`,
+    name,
+    is_dir: isDir,
+    size,
+    trashed_at: iso(ageDays),
+    remaining_days: remainingDays,
+    parent_id: null,
+  })
+}
+addRecycle('旧项目归档', true, 0, 1, 3)
+addRecycle('会议记录-旧版.md', false, 18 * 1024, 2, 7)
+addRecycle('壁纸-旧.webp', false, 5 * 1024 * 1024, 4, null)
+addRecycle('临时素材', true, 0, 6, null)
+addRecycle('demo-old.mp3', false, 7 * 1024 * 1024, 9, 13)
+// 补足到 100+ 条：默认 limit=100 时能看到「加载更多」
+for (let i = 1; i <= 110; i++) {
+  addRecycle(`批量清理-${String(i).padStart(3, '0')}.log`, false, 4 * 1024, i % 30, i % 5 === 0 ? null : (i % 30) + 1)
+}
+/** 还原 / 彻底删除在 mock 里都是从列表移除 */
+function removeRecycleByIds(ids) {
+  const gone = new Set(ids.map(String))
+  for (let i = recycleItems.length - 1; i >= 0; i--) {
+    if (gone.has(recycleItems[i].id)) recycleItems.splice(i, 1)
+  }
 }
 
 // ---------- SSE ----------
@@ -408,11 +439,8 @@ const server = createServer(async (req, res) => {
 
     // ---------- transfers ----------
     if (p === '/api/transfers') {
-      const all = [...transfers.values()]
-      return ok(res, {
-        active: all.filter((t) => t.status === 'running'),
-        finished: all.filter((t) => t.status !== 'running'),
-      })
+      // 与真实后端一致：按创建时间升序的快照数组
+      return ok(res, [...transfers.values()])
     }
     if (p.startsWith('/api/transfers/') && req.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/api/transfers/'.length))
@@ -592,6 +620,30 @@ const server = createServer(async (req, res) => {
         const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync')
         return ok(res, { task_id: t.id })
       }
+    }
+
+    // ---------- 回收站 ----------
+    if (p === '/api/recycle' && req.method === 'GET') {
+      const cursor = Math.max(0, Number(q.get('cursor')) || 0)
+      const limit = Number(q.get('limit')) || 100
+      if (limit < 1 || limit > 100) return bad(res, 400, 'limit 必须在 1~100 之间')
+      const items = recycleItems.slice(cursor, cursor + limit)
+      const next = cursor + items.length < recycleItems.length ? String(cursor + items.length) : null
+      return ok(res, { items, next_cursor: next })
+    }
+    if (p === '/api/recycle/restore' && req.method === 'POST') {
+      const body = await readJson(req)
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+      if (!ids.length || ids.length > 100) return bad(res, 400, 'ids 必须为 1~100 个')
+      removeRecycleByIds(ids)
+      return ok(res, { ok: true, task_id: null })
+    }
+    if (p === '/api/recycle/delete' && req.method === 'POST') {
+      const body = await readJson(req)
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+      if (!ids.length || ids.length > 100) return bad(res, 400, 'ids 必须为 1~100 个')
+      removeRecycleByIds(ids)
+      return ok(res, { ok: true, task_id: null })
     }
 
     // ---------- webdav ----------

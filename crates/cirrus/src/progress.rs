@@ -25,13 +25,15 @@ pub struct FileProgress {
 }
 
 impl FileProgress {
-    pub fn new(state: Arc<AppState>, transfer: Arc<Transfer>) -> Self {
+    /// `expected` 以工厂给的文件大小起步：任务总量已在 `make_progress` 里按它累计过，
+    /// 库随后调 `set_length` 报同一个大小时差值为 0——从 0 起步会让总量翻倍、完成时停在 50%。
+    pub fn new(state: Arc<AppState>, transfer: Arc<Transfer>, expected: u64) -> Self {
         Self {
             state,
             transfer,
             pos: AtomicU64::new(0),
             confirmed_pos: AtomicU64::new(0),
-            expected: AtomicU64::new(0),
+            expected: AtomicU64::new(expected),
         }
     }
 
