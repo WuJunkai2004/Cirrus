@@ -24,11 +24,12 @@ const activePath = computed(() => {
   return tabs.findView(paneId)?.path ?? ''
 })
 
-/** 当前窗格路径等于该项或在其下时高亮 */
+/** 仅当当前窗格路径与固定项路径完全相等时高亮（进入其子目录不高亮）；比较前归一化结尾斜杠，不动已存数据 */
 function isActive(path: string): boolean {
+  const norm = (p: string) => (p === '/' ? p : p.replace(/\/+$/, ''))
   const p = activePath.value
   if (!p) return false
-  return p === path || p.startsWith(`${path}/`)
+  return norm(p) === norm(path)
 }
 
 /** 切到 files 视图并在当前标签的聚焦窗格导航（无标签则新建） */
