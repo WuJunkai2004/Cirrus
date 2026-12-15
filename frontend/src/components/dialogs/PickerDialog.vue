@@ -12,12 +12,23 @@ const props = defineProps<{ req: PickerRequest }>()
 const dialogs = useDialogsStore()
 const toast = useToastStore()
 
+/** 当前目录：面包屑 / 底部路径 / 「选择此目录」的默认值都跟随它 */
 const dir = ref(props.req.initial ?? '/')
+/**
+ * entries 实际所属的目录。行条目的完整路径一律按它拼：加载期间 dir 已指向新目标，
+ * 两者会短暂不一致（与 FileView 的 entriesDir 同一思路）
+ */
+const entriesDir = ref('')
 const entries = ref<FileItem[]>([])
 const loading = ref(false)
 const error = ref('')
+/** 在当前列表里选中的子目录名，'' = 未选中 */
+const selected = ref('')
 const creating = ref(false)
 const newFolderName = ref('新建文件夹')
+
+/** 只认最后一次发起的加载：连续导航时先发后到的响应不能覆盖当前目录的列表 */
+let loadSeq = 0
 
 const dirs = computed(() => entries.value.filter((e) => e.kind === 'dir'))
 
@@ -32,59 +43,79 @@ const crumbs = computed(() => {
   return out
 })
 
-async function load() {
+function joinDir(base: string, name: string): string {
+  return base === '/' ? `/${name}` : `${base}/${name}`
+}
+
+/** 唯一的导航入口：进入 / 面包屑 / 上级 / 新建后刷新都走这里 */
+async function goTo(path: string) {
+  dir.value = path
+  selected.value = ''
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const items = await filesApi.listAll(dir.value)
+    const items = await filesApi.listAll(path)
+    if (seq !== loadSeq) return
     entries.value = [...items].sort((a, b) =>
       Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name, 'zh-Hans-CN'),
     )
+    entriesDir.value = path
   } catch (e) {
+    if (seq !== loadSeq) return
     error.value = e instanceof Error ? e.message : '加载失败'
     entries.value = []
+    entriesDir.value = path
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
+/** 单击 = 选中，不导航、不发请求 */
+function select(item: FileItem) {
+  if (loading.value) return
+  selected.value = item.name
+}
+
+/** 双击（或行上 Enter、行尾箭头）= 进入该文件夹。路径只在这里拼一次，基于 entriesDir */
 function enter(item: FileItem) {
-  dir.value = dir.value === '/' ? `/${item.name}` : `${dir.value}/${item.name}`
-  void load()
+  if (loading.value) return
+  void goTo(joinDir(entriesDir.value, item.name))
 }
 
 function up() {
   if (dir.value === '/') return
   const idx = dir.value.lastIndexOf('/')
-  dir.value = idx <= 0 ? '/' : dir.value.slice(0, idx)
-  void load()
+  void goTo(idx <= 0 ? '/' : dir.value.slice(0, idx))
 }
 
 async function createFolder() {
   const name = newFolderName.value.trim()
   if (!name) return
   try {
-    const target = dir.value === '/' ? `/${name}` : `${dir.value}/${name}`
-    await filesApi.mkdir(target)
+    await filesApi.mkdir(joinDir(dir.value, name))
     toast.success('文件夹已创建')
     creating.value = false
     newFolderName.value = '新建文件夹'
-    void load()
+    void goTo(dir.value)
   } catch {
     /* toast 已由 client 处理 */
   }
 }
 
 async function submit() {
+  const target = selected.value ? joinDir(entriesDir.value, selected.value) : dir.value
   try {
-    await props.req.submit(dir.value)
+    await props.req.submit(target)
     dialogs.close()
   } catch {
     /* toast 已由 client 处理；保持选择器打开便于重选 */
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void goTo(dir.value)
+})
 </script>
 
 <template>
@@ -100,7 +131,7 @@ onMounted(load)
             <button
               class="shrink-0 rounded-[0.5rem] px-1.5 py-0.5 text-xs transition-colors hover:bg-base-content/5"
               :class="i === crumbs.length - 1 ? 'font-medium' : 'text-dim'"
-              @click="dir = c.path; load()"
+              @click="goTo(c.path)"
             >
               {{ c.name }}
             </button>
@@ -121,22 +152,26 @@ onMounted(load)
         <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="createFolder">创建</button>
       </div>
 
-      <!-- 目录列表（懒加载浏览） -->
-      <div class="h-64 min-h-0 overflow-auto rounded-[0.625rem] border border-base-border p-1">
+      <!-- 目录列表（单击选中，双击进入；加载期间整段替换为加载反馈，旧行不可点） -->
+      <div class="h-64 min-h-0 overflow-auto rounded-[0.625rem] border border-base-border p-1" @click.self="selected = ''">
         <div v-if="loading" class="py-10 text-center text-xs text-faint">加载中…</div>
         <div v-else-if="error" class="py-10 text-center text-xs text-error">{{ error }}</div>
         <div v-else-if="!dirs.length" class="py-10 text-center text-xs text-faint">没有子目录</div>
-        <button
-          v-for="d in dirs"
-          :key="d.name"
-          class="menu-item py-1.5"
-          @dblclick="enter(d)"
-          @click="dir = dir === '/' ? `/${d.name}` : `${dir}/${d.name}`"
-        >
-          <FolderOpen :size="16" class="shrink-0 text-amber-400" />
-          <span class="truncate">{{ d.name }}</span>
-          <ChevronRight :size="14" class="ml-auto shrink-0 text-faint" @click.stop="enter(d)" />
-        </button>
+        <template v-else>
+          <button
+            v-for="d in dirs"
+            :key="d.name"
+            class="menu-item py-1.5"
+            :class="{ 'picker-selected': selected === d.name }"
+            @click="select(d)"
+            @dblclick="enter(d)"
+            @keydown.enter.prevent="enter(d)"
+          >
+            <FolderOpen :size="16" class="shrink-0 text-amber-400" />
+            <span class="truncate">{{ d.name }}</span>
+            <ChevronRight :size="14" class="ml-auto shrink-0 text-faint" @click.stop="enter(d)" />
+          </button>
+        </template>
       </div>
     </div>
     <template #footer>
@@ -151,3 +186,14 @@ onMounted(load)
     </template>
   </GlassModal>
 </template>
+
+<style scoped>
+/* 选中态：与主界面 .file-item.selected 同一套视觉语言（primary 底色 + 内描边） */
+.picker-selected {
+  background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-primary) 50%, transparent);
+}
+.picker-selected:hover {
+  background: color-mix(in srgb, var(--color-primary) 16%, transparent);
+}
+</style>
