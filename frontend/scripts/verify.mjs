@@ -4,6 +4,7 @@ import puppeteer from 'puppeteer-core'
 import { existsSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runRegressionChecks } from './verify-regressions.mjs'
 
 const CHROME_PATHS = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -35,6 +36,11 @@ page.on('console', (msg) => {
 page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`))
 
 const results = {}
+
+// 逐项检查的输出方式（末尾两节回归用）：PASS/FAIL 行即时打印；
+// 通过 / 失败计数由 verify-picker-pins.mjs 返回，写进 results 并计入退出码
+const check = (name, ok, detail = '') =>
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? '  — ' + detail : ''}`)
 
 // 1. 首页
 await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle2', timeout: 30000 })
@@ -133,7 +139,8 @@ await page.evaluate(() => {
   btn?.click()
 })
 await new Promise((r) => setTimeout(r, 400))
-results.syncVisible = await page.evaluate(() => document.body.innerText.includes('同步配置'))
+// 同步页的标题现在是「同步任务」（旧探针文本「同步配置」已随 UI 改版失效）
+results.syncVisible = await page.evaluate(() => document.body.innerText.includes('同步任务'))
 await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('设置'))
   btn?.click()
@@ -141,6 +148,14 @@ await page.evaluate(() => {
 await new Promise((r) => setTimeout(r, 400))
 results.settingsVisible = await page.evaluate(() => document.body.innerText.includes('玻璃模糊强度'))
 await page.screenshot({ path: shot('settings') })
+
+// 9–11. 回归三节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示（实现在 verify-regressions.mjs）。
+// 各节跑在独立的隐身上下文里：预置的 localStorage 与请求拦截都随上下文一起销毁，
+// 不影响上面各节、也不会漏到下一遍运行。
+const regression = await runRegressionChecks({ browser, check, errors })
+results.pickerChecks = regression.picker
+results.pinsChecks = regression.pins
+results.transferChecks = regression.transfers
 
 await browser.close()
 
@@ -157,5 +172,8 @@ const failed =
   !results.previewText ||
   !results.dockVisible ||
   !results.syncVisible ||
-  !results.settingsVisible
+  !results.settingsVisible ||
+  results.pickerChecks.failed > 0 ||
+  results.pinsChecks.failed > 0 ||
+  results.transferChecks.failed > 0
 process.exit(failed ? 1 : 0)

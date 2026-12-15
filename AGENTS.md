@@ -37,7 +37,7 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 
 - 无 CI、无 git hook：Rust 单元测试都是模块内 `#[cfg(test)]` 的脱网测试（纯函数或只碰本机临时目录），覆盖 `guard.rs`（请求来源校验 `verify_origin`）、`webdav/`（认证、根目录保护、云盘适配的换算）、`api/webdav.rs`（设置校验）、`api/sync_tasks/`（任务校验与同步护栏）、`api/downloads.rs`（覆盖回滚）、`list_cache.rs`（墓碑）、`api/gallery.rs`、`desktop/`、`main.rs` 等。Rust 改动的门槛是 `cargo clippy --all-targets`（当前零警告，保持）；前端的门槛是 `vue-tsc`（开了 `noUnusedLocals` / `noUnusedParameters`）。
 - **不要顺手整体 `cargo fmt`**：现有代码按 2021 风格排序 import，多行调用 / let-chain 的排版也是手写的，在当前工具链（rustfmt 1.92）下 `cargo fmt --check` 几乎每个源文件都有 diff。整体格式化会制造触及所有文件的无关 diff；新代码跟随周围风格。
-- 前端冒烟：先起 mock（13901）和 dev（5173），再 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，找不到时设 `CHROME_PATH`）。截图落在 `frontend/verify-*.png`，未被 gitignore，提交时别带上。
+- 前端冒烟：先起 mock（13901）和指向它的 dev（`CIRRUS_API_TARGET=http://127.0.0.1:13901`，5173），再 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，找不到时设 `CHROME_PATH`；约 1 分钟，任何一项失败退出码非 0）。除基本界面外，末尾三节是回归（`scripts/verify-regressions.mjs`，各跑在独立的隐身上下文里，拦截接口成假数据 / 可控延迟）：云端文件夹选择器、侧栏固定项高亮、传输进度显示。写这类用例的两个坑：真实的双击必须是两次按下 / 松开（第二次 `clickCount: 2`），puppeteer 的 `click({ clickCount: 2 })` 不产生 `dblclick`；断言「不出现 0%」要匹配独立的 0%（`100%` 含子串 `0%`）。截图落在 `frontend/verify-*.png`，未被 gitignore，提交时别带上。**UI 改版后要跑一遍**——第 8 节的探针文案曾因改版失效，一直没人发现。
 - 真实后端需要已登录的 139 账号：凭据在 `%APPDATA%\cirrus\credentials.toml`（首次要在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。同目录 `config.toml` 默认 `auto_open = true`，每次启动都会弹浏览器，后台运行前改成 `false`。日志级别用 `RUST_LOG`（默认 `info,cloud139=warn`）；缓存目录是 `%LOCALAPPDATA%\cirrus\`。
 - `frontend/scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试。**对接真实账号的脚本绝不能发「预期会被拒绝」的破坏性请求**（如 `DELETE /`）：服务端一旦没拒绝就是真删。这类断言只写成脱网单测；脚本的写操作只能落在自己新建的临时目录里。`frontend/scripts/diag-webdav.mjs` 是这一原则的范例。
 - 三个新 diag 脚本：`diag-sync-tasks.mjs`（同步任务全链路：校验 / 手动 / 预览 / 护栏 / 监控 / 定时；写操作只落在自建的云端与本机临时目录）；`diag-local.mjs`（下载落盘 + 系统选择器；云端只读，写落本机临时目录）；`diag-desktop.mjs`（托盘 / 自启 / 单实例 / 退出）——它会 `--quit` 停掉服务、会改写 `config.toml`、`open` 会拉起窗口，**必须放在所有验收之后跑**，跑完把 `config.toml` 恢复原样。
@@ -65,6 +65,7 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - 回收站（`api/recycle.rs`）：`GET /api/recycle?cursor=&limit=`（默认 100、**上限 100**——云端限制每页 1~100 条，超出直接报错）、`POST /api/recycle/restore {ids}`（还原到删除前原位置）、`POST /api/recycle/delete {ids}`（彻底删除，不可恢复）；`ids` 非空且 ≤ 100。回收站条目只有名字，**不带路径、没有开头的斜杠**，还原 / 删除都按 `id`。没有「清空回收站」接口（调研只找到官方前端一个来源，刻意不做）。
 - **同步任务护栏**（`api/sync_tasks/`，脱网单测锁定，不可破）：自动执行（定时 / 文件夹监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手（整次 skipped）；保存时拒绝「镜像删除 + 云端根目录 / 盘符根」；文件夹监控只支持上传方向；上传方向生成计划前先确保云端目标目录存在（`run.rs::ensure_cloud_target`）；每次同步运行结束整体 `list_cache.clear()`。
 - 桌面集成（`desktop.rs`）：单实例——首选端口被占时探测 `/api/system/info`，应答是 Cirrus 就通知它打开窗口后本进程退出（**换新 exe 前必须先杀旧进程**，否则新进程静默退出）；release 无控制台（`windows_subsystem = "windows"`）；日志在 `<cache_dir>/logs/cirrus.log`（每次启动截断）；CLI `--open` / `--hidden` / `--quit`；`POST /api/system/open` 优先启动 PWA 快捷方式（系统会聚焦已有窗口），找不到才开浏览器；托盘 / 自启等 Windows 能力失败只降级，不影响主服务。退出：`/api/events` 的 SSE 流在收到退出请求时主动结束（无限流不断开，优雅关闭会一直等它、进程退不出去），`shutdown_signal` 另有 5 秒看门狗线程兜底强退。
+- **托盘左键一次手势（单击 / 双击 / 连点）只打开一次**（`desktop/tray.rs::ClickGesture`，脱网单测锁定）：托盘库 tray-icon 0.24 的窗口类没注册 `CS_DBLCLKS`，Windows 根本不发 `WM_LBUTTONDBLCLK`，双击在事件层就是两组 `Click{Down}` / `Click{Up}`，与两次单击无法靠事件序列区分——只能按系统双击时长（`GetDoubleClickTime`）做时间窗口：距上一次左键松开不足窗口的按下算同一次手势。打开窗口 / URL 拉起的 `cmd` 必须带 `CREATE_NO_WINDOW`：主程序没有控制台，否则每次单击托盘都会闪一个黑框。
 
 ## WebDAV 服务（`crates/cirrus/src/webdav/`）
 
@@ -84,12 +85,14 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 
 - 没有 vue-router：整页视图由 `stores/ui.ts` 的 `view` 切换，只有 files / gallery / transfer / sync / recycle / settings（「主页」已去掉）；标签页 / 分屏是 `stores/tabs.ts` 里的 `PaneTree`（二叉树，leaf = 一个 `FileView`），URL 始终不变。打开即进「个人云」，并按 localStorage 的 `cirrus.session_tabs` 恢复上次标签页位置（每个标签只还原第一窗格的路径，分屏结构不恢复）。弹窗和右键菜单都通过 store 打开（`stores/dialogs.ts`、`stores/context.ts`），由 `App.vue` 全局挂载的 `DialogHost` / `ContextMenu` 渲染。
 - API 封装在 `api/*.ts`，统一走 `api/client.ts` 的 `http`：非 2xx 自动弹 toast，409 冲突不弹、交给调用方处理。传输进度只来自 SSE `/api/events`（`stores/transfer.ts`）；同步任务的运行也出现在这份普通任务列表里（不再有单独的 `syncState`），任务快照的 `note` 是「成功但有细节」的备注，界面已展示（`TransferView.vue` / `TransferDock.vue`），SSE 归一化（`api/sse.ts::normalizeEvent`）也映射了它。
+- 任务行的进度显示统一走 `stores/transfer.ts::transferProgress`（传输页与传输坞共用）：已成功结束的一律按 100%；终态且 `total <= 0`（如整次没有内容需要传输的同步——刷新后 `GET /api/transfers` 里就是 `0 / 0`）不画条、不显示百分比和字节数，**绝不能显示成 0%**。
 - 同步页（`SyncView.vue`）：任务列表与运行态在 `stores/syncTasks.ts`（进行中的运行按视图的 `run_task_id` 映射 SSE 进度），卡片 / 编辑器 / 计划预览是 `components/sync/` 的展示组件。
 - 图片页（`GalleryView.vue`）：`stores/gallery.ts` 一次拉全量媒体、按修改时间倒序分组月份（60 秒去重，刷新按钮强制重拉）；月份分节用 `content-visibility: auto` 跳过视口外渲染，缩略图复用 `ThumbImg`。
 - 回收站页（`RecycleView.vue` + `api/recycle.ts`）：游标翻页；还原 / 彻底删除按后端上限 100 个一批顺序发，成功的 id 才从列表移除，还原后 `tabs.bumpRefresh()`；彻底删除复用现有 `ConfirmDialog`（`dialogs.open({kind:'confirm', danger:true})`，文案「彻底删除 N 项？」／「无法撤销。」）；条目没有路径，图标用 `KindIcon`、**不用 `ThumbImg`**；侧栏「回收站」在「同步」与「设置」之间。
 - 两个 composable：`useTransferNotify`（任务从进行中变终态时合并发一条系统通知，仅页面不可见、设置开启且已授权时发）；`useInstallPrompt`（接住 `beforeinstallprompt` 事件，设置页「安装应用」用）。
 - 目录缓存有两层：后端 TTL 缓存 + 前端 `stores/dirs.ts`（60s stale-while-revalidate）。任何写操作后调用 `tabs.bumpRefresh()`，所有 `FileView` 才会强制走网络。
 - `FileView` 里**条目的完整路径一律按 `entriesDir` 算，不要用 `state.path`**：进入没缓存的目录时旧列表会留在屏上直到新列表返回（只有 `entries` 为空才转圈），这期间 `state.path` 已是新路径，按它拼路径会让旧目录的颜色标签 / 缩略图瞬间丢失。`load()` 只认最后一次发起的请求（`loadSeq`），连续导航时先发后到的响应直接丢弃。「当前目录」语义的操作（新建、粘贴目标、上传目标、空白处落点）仍用 `state.path`。
+- 「选择云端文件夹」（`components/dialogs/PickerDialog.vue`）与 `FileView` 同一套规矩：**单击 = 选中、双击 = 进入**；行的完整路径只按 `entriesDir`（列表实际所属目录）拼，`goTo` 是唯一导航入口（带 `loadSeq`，先发后到的响应丢弃），加载中列表整段替换成加载提示、旧行不在 DOM 里。曾因「单击改路径 + 双击再按当前路径拼一次」把路径拼成 `/A/A/A`。侧栏固定项（`PinnedList.vue`）只在窗格路径与它**完全相等**时高亮，在它的子目录下不高亮。
 - 缩略图经后端代理 `/api/thumb?path=&v=<size>-<modified>`（`ThumbImg.vue`），版本参数用于在文件变化时击穿浏览器缓存。
 - 样式：主题与组件类都在 `assets/styles/main.css`（daisyUI 自定义 light / dark 主题 + Tailwind `@theme` / `@utility`）。玻璃卡面用 `.cirrus-glass` / `.cirrus-glass-strong`，**不要用 `.glass`**（与 daisyUI 自带类同名冲突，`frontend/README.md` 里的 `.glass` 是旧名）；复用 `.icon-btn`、`.menu-item`、`.nav-item`、`.file-item` 等现有类。视觉 token 见 `DESIGN.md`「前端设计规范」。
 - **改接口要三处同步**：Rust handler → `api/types.ts` → `scripts/mock-server.mjs`。mock 是手写的，已与真实后端有偏差（例：`POST /api/upload` 真实返回 `{task_id}`，mock 返回 `{received}`）。以 Rust handler 为准。
