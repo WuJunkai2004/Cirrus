@@ -3,7 +3,7 @@ import { downloadsApi } from '../api/downloads'
 import { connectEvents, type SseState } from '../api/sse'
 import { transfersApi } from '../api/transfers'
 import type { TransferEvent } from '../api/types'
-import { uid } from '../utils/format'
+import { percent, uid } from '../utils/format'
 import { useToastStore } from './toast'
 
 const DONE = new Set(['completed', 'done', 'finished', 'success', 'ok'])
@@ -31,6 +31,24 @@ function deriveFlags(status: string) {
     failed: FAILED.has(s),
     cancelled: CANCELLED.has(s),
   }
+}
+
+/** 单任务的进度显示模型：终态且没有字节信息（total <= 0）时不画条，绝不能显示成 0% */
+export interface TransferProgressView {
+  /** 是否显示进度条 / 百分比 / 字节数 */
+  show: boolean
+  /** 条宽与百分比文字（0~100） */
+  percent: number
+  processed: number
+  total: number
+}
+
+export function transferProgress(t: TransferTaskView): TransferProgressView {
+  const ended = t.done || t.failed || t.cancelled
+  if (ended && t.total <= 0) return { show: false, percent: 0, processed: 0, total: 0 }
+  // 已成功结束：一律按 100% 显示（成功收尾时 processed 可能略小于 total）
+  if (t.done) return { show: true, percent: 100, processed: t.total, total: t.total }
+  return { show: true, percent: percent(t.processed, t.total), processed: t.processed, total: t.total }
 }
 
 export const useTransferStore = defineStore('transfer', {

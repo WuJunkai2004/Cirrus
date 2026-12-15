@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { ArrowLeftRight, CloudDownload, CloudUpload, FolderSync, X } from 'lucide-vue-next'
-import { useTransferStore } from '../../stores/transfer'
-import { formatBytes, formatSpeed, percent } from '../../utils/format'
+import { transferProgress, useTransferStore } from '../../stores/transfer'
+import type { TransferTaskView } from '../../stores/transfer'
+import { formatBytes, formatSpeed } from '../../utils/format'
 
 const transfer = useTransferStore()
+
+/** 终态且无字节信息的任务不画进度条，避免显示成 0% */
+function prog(t: TransferTaskView) {
+  return transferProgress(t)
+}
 
 function kindIcon(kind: string) {
   if (kind === 'download') return CloudDownload
@@ -55,20 +61,20 @@ function kindIcon(kind: string) {
                 <X :size="13" />
               </button>
             </div>
-            <div class="mt-1 flex items-center gap-2">
+            <div v-if="prog(t).show" class="mt-1 flex items-center gap-2">
               <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-base-content/8">
                 <div
                   class="h-full rounded-full transition-[width] duration-300"
                   :class="t.failed ? 'bg-error' : 'bg-primary'"
-                  :style="{ width: `${percent(t.processed, t.total)}%` }"
+                  :style="{ width: `${prog(t).percent}%` }"
                 />
               </div>
               <span class="w-10 shrink-0 text-right text-[11px] tabular-nums text-dim">
-                {{ Math.round(percent(t.processed, t.total)) }}%
+                {{ Math.round(prog(t).percent) }}%
               </span>
             </div>
             <div class="mt-0.5 flex items-center gap-3 text-[11px] text-faint">
-              <span>{{ formatBytes(t.processed) }} / {{ formatBytes(t.total) }}</span>
+              <span v-if="prog(t).show">{{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}</span>
               <span v-if="t.speed > 1" class="tabular-nums">{{ formatSpeed(t.speed) }}</span>
               <span v-if="t.error" class="truncate text-error">{{ t.error }}</span>
               <span v-if="t.done && t.note" class="truncate text-dim" :title="t.note">{{ t.note }}</span>
