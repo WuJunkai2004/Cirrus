@@ -34,7 +34,7 @@ Cirrus/
     │   │   ├── explorer/   # 文件浏览（pane、网格/列表、右键菜单、面包屑）
     │   │   ├── transfer/   # 传输管理浮窗
     │   │   └── dialogs/    # 重命名/属性/目录选择/预览等
-    │   └── views/          # 整页视图：传输 / 同步 / 图片 / 设置
+    │   └── views/          # 整页视图：传输 / 同步 / 图片 / 回收站 / 设置
     └── public/             # 图标、manifest 图标
 ```
 
@@ -66,7 +66,7 @@ Cirrus/
 ### 布局（自上而下）
 1. **外壳（Edge / Win11 式）**：左侧栏**通到窗口最顶部**（顶部直角、底部圆角；顶部标题栏高度内是窗口拖拽区，放侧栏开关与应用名）。右侧一列 = 标签条 + 内容；files 视图下整列是一张连续玻璃卡，激活标签盖住标签条底部分隔线、与内容连成一体；其他视图标题条是独立玻璃卡。标签条不得伸进原生窗口按钮区：预留宽度 = 窗口内宽 − 标题栏可用区右边界（仅当 `windowControlsOverlay.visible` 才采信——普通标签页里 `getTitlebarAreaRect()` 返回全零矩形；并设 40% 窗宽上限兜底）。
 2. **标签页**：顶部多标签（新建/关闭/切换/拖拽重排/中键关闭），每标签是一个"页面"。**标签页可分屏**：pane 布局为二叉树（水平/垂直分割、可递归任意分割、分隔条可拖、可关闭子 pane、标签可拖入分屏）。根布局为 `tab → paneTree(leaf = FileView)`。标签右键菜单：新建 / 关闭 / 关闭其他 / 关开右侧标签页。
-3. **左侧固定快捷栏**：个人云/图片/传输/同步/设置 + **已固定**文件夹（`stores/pins.ts`，文件右键「固定到侧边栏」；点击在当前标签的聚焦窗格打开，右键可上移/下移/取消固定）；可折叠为图标模式。没有「主页」：打开即进「个人云」，按 localStorage 恢复上次的标签页位置。
+3. **左侧固定快捷栏**：个人云/图片/传输/同步/回收站/设置 + **已固定**文件夹（`stores/pins.ts`，文件右键「固定到侧边栏」；点击在当前标签的聚焦窗格打开，右键可上移/下移/取消固定）；可折叠为图标模式。没有「主页」：打开即进「个人云」，按 localStorage 恢复上次的标签页位置。
 4. **FileView（每个 pane）三行头部**：
    - 地址行：后退 / 前进 / 上级 / 刷新 + 地址栏（`Breadcrumb.vue`：点击空白或 Ctrl+L 直接输入路径；也是拖放落点）+ 搜索框。
    - 命令栏（`CommandBar.vue`）：新建▾（文件夹 / 上传文件 / 上传文件夹）、剪切、复制、粘贴、重命名、删除、排序▾、查看▾（网格|列表）、全部选中、刷新、向右拆分、向下拆分、关闭窗格，全部平铺；按选区禁用；窗格不够宽时只留图标，仍放不下的从右往左收进 ⋯（全放得下时 ⋯ 不出现）。
@@ -86,7 +86,7 @@ Cirrus/
 
 ## API 契约（REST，/api 前缀，JSON；已按 cloud139 实际能力修订）
 
-cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路径**（无文件 ID）；上传需本地文件路径（后端落临时盘再转发）；下载落盘（任务式）；无 搜索/分享/相册/最近/家庭云/回收站还原/配额。凭据 = 浏览器 Cookie `authorization` 值 + refresh_token 自动续期（调用方负责持久化）。
+cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路径**（无文件 ID）；上传需本地文件路径（后端落临时盘再转发）；下载落盘（任务式）；无 搜索/分享/相册/最近/家庭云/配额；回收站（列出 / 还原 / 彻底删除）由 vendored 本地补丁接口提供（上游没有，见下文「后端细节要求」）。凭据 = 浏览器 Cookie `authorization` 值 + refresh_token 自动续期（调用方负责持久化）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -99,6 +99,9 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | POST | /api/files/move | `{sources:[], target_dir}` |
 | POST | /api/files/copy | `{sources:[], target_dir, allow_file_conflict?}` |
 | POST | /api/files/delete | `{path, recursive?}`（移入回收站） |
+| GET | /api/recycle | `?cursor=&limit=`（默认 100、上限 100——云端限制每页 1~100 条）→ `{items:[{id,name,is_dir,size,trashed_at,remaining_days,parent_id}], next_cursor}`；条目名不带路径 |
+| POST | /api/recycle/restore | `{ids}`（非空且 ≤ 100）批量还原到删除前原位置；成功后整体清列表缓存 |
+| POST | /api/recycle/delete | `{ids}`（非空且 ≤ 100）彻底删除，不可恢复；没有「清空回收站」接口 |
 | POST | /api/downloads | `{remote_path}` → `{task_id}`；文件→临时盘，目录→递归下载后打包 zip |
 | GET | /api/downloads/{id} | 流式下发（Content-Disposition），带 Range 支持缓存预览 |
 | DELETE | /api/downloads/{id} | 取消/清理 |
@@ -129,7 +132,7 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
 
 后端细节要求：
-- `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，源自 upstream `f7ac917`，见其 README.md）引入：补丁把列表响应中的缩略图 CDN 直链透出为 `FileItem.thumbnail_url`（上游已请求并解析但丢弃）；另加流式下载接口 `Cloud139::open_file(remote, range)`（支持 Range、不落盘，供 WebDAV 边下边传）。
+- `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，源自 upstream `f7ac917`，见其 README.md）引入：补丁把列表响应中的缩略图 CDN 直链透出为 `FileItem.thumbnail_url`（上游已请求并解析但丢弃）；另加流式下载接口 `Cloud139::open_file(remote, range)`（支持 Range、不落盘，供 WebDAV 边下边传）；另加回收站接口 `recycle_list_page` / `recycle_restore` / `recycle_delete`（本地新增，上游没有、尚未提 PR）。
 - **目录列表 TTL 缓存**（`list_cache.rs`）：每目录全量条目缓存 5 分钟，写操作（mkdir/rename/move/copy/delete/upload）精准失效目标目录及后代，同步执行后整体清空；`/api/files/list` 的分页只是缓存切片，`stat_remote`（预览定位）同样吃缓存。实测冷 922ms → 热 7ms。
 - 每次操作前检查 `is_token_refresh_due()` → `refresh_token_if_due()` → 原子持久化（tokio Mutex 单飞防并发续期）。
 - 进度桥接：`Cloud139::with_progress` 工厂 → 每任务独立 `TransferProgress` 实现 → 更新任务注册表 + tokio broadcast → SSE。

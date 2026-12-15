@@ -6,9 +6,9 @@
 
 ## 布局
 
-- `crates/cirrus/` — 唯一的 workspace 成员，纯 bin crate（没有 `lib.rs`）。入口 `src/main.rs`；全部路由集中在 `src/api/mod.rs::router`，每个域一个 handler 文件；共享状态是 `src/state.rs::AppState`。桌面集成（托盘 / 单实例 / 打开窗口 / 开机自启）在 `src/desktop.rs` + `desktop/`，托盘图标资源 `assets/tray-icon.png`；同步任务的持久化 / 调度 / 监控在 `api/sync_tasks.rs` + `api/sync_tasks/`（model / store / run / schedule / watcher / handlers）；选择器 / 下载落盘 / 图片时间线 / 系统信息分别是 `api/{dialog,downloads,gallery,system}.rs`。
-- `vendor/cloud139/` — 139 客户端库的 vendored 补丁版，path 依赖且被 `exclude` 出 workspace：根目录 `cargo test` 不会跑它的测试，而 `cargo fmt --all` 会把它一起格式化。相对上游的补丁有两处（`FileItem.thumbnail_url`、流式下载接口 `Cloud139::open_file`），清单在其 `README.md`，改补丁时同步更新。它自己的 `target/` 很大（跑库测试才生成），已 gitignore。
-- `frontend/` — Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa。`dist/` 被 rust-embed 嵌入，已 gitignore。同步任务 / 图片页的 store 与组件：`stores/{syncTasks,gallery}.ts`、`components/sync/`、`components/views/GalleryView.vue`；系统通知与安装引导：`composables/{useTransferNotify,useInstallPrompt}.ts`；选择器 / 图片接口封装：`api/{dialog,gallery}.ts`。`HomeView.vue` 已删除。
+- `crates/cirrus/` — 唯一的 workspace 成员，纯 bin crate（没有 `lib.rs`）。入口 `src/main.rs`；全部路由集中在 `src/api/mod.rs::router`，每个域一个 handler 文件；共享状态是 `src/state.rs::AppState`。桌面集成（托盘 / 单实例 / 打开窗口 / 开机自启）在 `src/desktop.rs` + `desktop/`，托盘图标资源 `assets/tray-icon.png`（32px 专用版）；`build.rs` 把 `assets/cirrus.ico` 连同版本信息嵌进 exe（仅 Windows；rc 脚本的引号字符串里反斜杠是转义符，路径要写成双反斜杠）；同步任务的持久化 / 调度 / 监控在 `api/sync_tasks.rs` + `api/sync_tasks/`（model / store / run / schedule / watcher / handlers）；选择器 / 下载落盘 / 图片时间线 / 回收站 / 系统信息分别是 `api/{dialog,downloads,gallery,recycle,system}.rs`。
+- `vendor/cloud139/` — 139 客户端库的 vendored 补丁版，path 依赖且被 `exclude` 出 workspace：根目录 `cargo test` 不会跑它的测试，而 `cargo fmt --all` 会把它一起格式化。相对上游的补丁有三处（`FileItem.thumbnail_url`、流式下载接口 `Cloud139::open_file`、回收站接口 `recycle_*`——上游没有、尚未提 PR），清单在其 `README.md`，改补丁时同步更新。它自己的 `target/` 很大（跑库测试才生成），已 gitignore。
+- `frontend/` — Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa。`dist/` 被 rust-embed 嵌入，已 gitignore。同步任务 / 图片 / 回收站页的 store 与组件：`stores/{syncTasks,gallery}.ts`、`components/sync/`、`components/views/{GalleryView,RecycleView}.vue`；系统通知与安装引导：`composables/{useTransferNotify,useInstallPrompt}.ts`；选择器 / 图片 / 回收站接口封装：`api/{dialog,gallery,recycle}.ts`。`HomeView.vue` 已删除。应用图标（`public/favicon.svg`、`pwa-*.png`、`maskable-512x512.png`，连同后端的托盘 PNG 与 ICO）全部由 `frontend/scripts/render-icons.mjs` 渲染，SVG 路径常量就在脚本里：大尺寸用细节完整的母版，favicon / 托盘用小尺寸优化版；改 logo 只改脚本再重跑，不要手工改位图。
 
 ## 命令
 
@@ -41,6 +41,8 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - 真实后端需要已登录的 139 账号：凭据在 `%APPDATA%\cirrus\credentials.toml`（首次要在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。同目录 `config.toml` 默认 `auto_open = true`，每次启动都会弹浏览器，后台运行前改成 `false`。日志级别用 `RUST_LOG`（默认 `info,cloud139=warn`）；缓存目录是 `%LOCALAPPDATA%\cirrus\`。
 - `frontend/scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试。**对接真实账号的脚本绝不能发「预期会被拒绝」的破坏性请求**（如 `DELETE /`）：服务端一旦没拒绝就是真删。这类断言只写成脱网单测；脚本的写操作只能落在自己新建的临时目录里。`frontend/scripts/diag-webdav.mjs` 是这一原则的范例。
 - 三个新 diag 脚本：`diag-sync-tasks.mjs`（同步任务全链路：校验 / 手动 / 预览 / 护栏 / 监控 / 定时；写操作只落在自建的云端与本机临时目录）；`diag-local.mjs`（下载落盘 + 系统选择器；云端只读，写落本机临时目录）；`diag-desktop.mjs`（托盘 / 自启 / 单实例 / 退出）——它会 `--quit` 停掉服务、会改写 `config.toml`、`open` 会拉起窗口，**必须放在所有验收之后跑**，跑完把 `config.toml` 恢复原样。
+- `diag-recycle.mjs`（回收站全链路：只读列出 / 参数校验 / 还原回原位 / 彻底删除）：写操作只落在自建的 `/cirrus-recycle-<随机>/`；对回收站的 restore / delete 只针对脚本自己创建、按完整名字找到的那个条目。
+- **diag 脚本删临时目录会进用户回收站**：`diag-sync-tasks` / `diag-webdav` / `diag-clip` 清理自己的云端临时目录时，条目进用户的回收站（30 天后云端自动清除）。要么在脚本的 `finally` 里用 `/api/recycle` 按「id + 名字前缀」双重匹配把自己的条目彻底删掉（参考 `diag-recycle.mjs` 的兜底清理），要么至少在汇报里说明留下了多少条——**绝不能**为了省事去清空回收站或按模糊匹配批删。
 - **会弹系统对话框 / 原生窗口的测试必须显式开启且有人在电脑前**（对话框直接弹到用户桌面，曾有两个「选择文件夹」框弹给正在用电脑的用户）：`diag-local.mjs` 的选择器段默认跳过，`CIRRUS_DIALOG_TEST=1` 且有人在场才跑。`diag-webdav.mjs` / `diag-desktop.mjs` 会改写用户的 `config.toml`，跑完要恢复。
 - **脱网测试测不出云端行为问题**：上传同步的云端目标目录不存在（库在扫描阶段才报「文件不存在」，生成计划前要先建好目标）、删除成功后父目录列表间歇性滞后（旧列表被缓存 5 分钟、把已删条目重新显示出来）这两个 bug 都是单测全绿、真机才抓到的。同步 / 删除类改动只过单测不算数。
 
@@ -48,9 +50,9 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 
 - **所有 cloud139 调用都必须经 `AppState::blocking`（`spawn_blocking` + `Handle::block_on`）**，包括"轻量"调用：库的 async future 过不了 rustc 的 Send 推断（rust-lang/rust#102472）。闭包只捕获 owned 值；有返回值时给绑定显式标注类型（rustc 1.92 下推断不收敛，参考 `api/auth.rs::login`、`state.rs::fresh_config`）。
 - 取客户端用 `state.client().await?`：未登录返回 401，token 临期自动续期（单飞锁 + 落盘）。不要自己 `Cloud139::new`。
-- **目录列表缓存**（`list_cache.rs`，TTL 5 分钟）：任何写操作（mkdir / rename / move / copy / delete / upload）成功后必须 `state.invalidate_dirs(...)` 失效受影响目录（父目录 + 目标目录；move 还要含来源自身），否则前端会看到旧列表。同步执行完整体 `list_cache.clear()`。`/api/files/list` 的分页只是缓存切片。
+- **目录列表缓存**（`list_cache.rs`，TTL 5 分钟）：任何写操作（mkdir / rename / move / copy / delete / upload）成功后必须 `state.invalidate_dirs(...)` 失效受影响目录（父目录 + 目标目录；move 还要含来源自身），否则前端会看到旧列表。同步执行 / 回收站还原后整体 `list_cache.clear()`（墓碑一并清）。`/api/files/list` 的分页只是缓存切片。
 - **列表墓碑**（`list_cache.rs` 的 `hide` / `unhide` / `unhide_tree`，60 秒 TTL）：删除 / 移走条目成功后 `hide(父目录, 名字)`；任何会在某目录下创建名字的写操作（mkdir、rename 的新名、move / copy 的目标、上传）要 `unhide`，整目录上传用 `unhide_tree`。原因：云端「移入回收站」成功后父目录列表偶尔滞后，旧列表会被缓存 5 分钟、把已删条目重新显示出来。新加写操作路径照此处理。
-- **传输任务**（上传 / 下载 / 同步）固定套路：`register_transfer` → `tokio::spawn` → `attach_handle` → `complete(...)` → `emit_transfer(force = true)`。临时目录用 `register_cleanup` 登记——`Transfer::abort` 不会执行任务体内的清理。进度经 `progress_client` 桥接，SSE 每 250ms 节流。成功但有细节的收尾用 `Transfer::set_note()`（快照带 `note` 字段，如「N 项已存在，已跳过」），失败才用 `error`——别把「部分成功」报成失败。
+- **传输任务**（上传 / 下载 / 同步）固定套路：`register_transfer` → `tokio::spawn` → `attach_handle` → `complete(...)` → `emit_transfer(force = true)`。临时目录用 `register_cleanup` 登记——`Transfer::abort` 不会执行任务体内的清理。进度经 `progress_client` 桥接，SSE 每 250ms 节流。**进度总量的不变量**：`state.rs::make_progress` 按工厂给的文件大小累计任务总量，`progress.rs::FileProgress::new` 必须以同一个大小作为 `expected` 的初值——库随后调 `set_length` 报相同大小时差值才是 0；从 0 起步会让总量翻倍、任务完成后进度条停在 50%（真机抓到过）。成功但有细节的收尾用 `Transfer::set_note()`（快照带 `note` 字段，如「N 项已存在，已跳过」），失败才用 `error`——别把「部分成功」报成失败。
 - `POST /api/upload` 把 multipart 落到临时盘就返回 `{task_id}`，真正的云端上传在后台任务里进行，进度走 SSE。
 - 错误统一用 `ApiError`（`{code, message}` + HTTP 状态码），handler 返回 `ApiResult<T>`。
 - 安全边界不能破：**主服务**只监听 `127.0.0.1`；token 绝不写进日志 / 响应；`/api/upload/local` 直读任意本地路径是刻意的（单用户可信模型），前端必须显式确认。唯一能对外的是 WebDAV 监听（见下节），它和主服务是两个端口，上面没有网页、没有 `/api`。
@@ -60,6 +62,7 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - `state.settings` 是 `RwLock<AppSettings>`：改设置一律走 `state.replace_settings()`（先落盘再更新内存），只改内存会与 `config.toml` 脱节。**读锁的克隆必须先绑定成局部变量再传进去**：把 `settings.read()` 写进它的实参，守卫会活到语句结束、与内部写锁自锁，之后所有读设置的请求全部挂起（真机上开一次 WebDAV 就把整个服务锁死过）。
 - 系统选择器（`api/dialog.rs`）：`POST /api/dialog/pick` 弹的是模态系统对话框、**出现在用户桌面上**，请求挂起直到选择或取消；全进程同一时刻只允许一个（第二个请求 409），取消返回 `{paths: []}`。
 - 下载落盘（`api/downloads.rs::local`）：`POST /api/downloads/local {paths, local_dir, overwrite?}` → `{task_id}`。同名默认跳过并以备注收尾；覆盖 = 旧目标改名挪开（`.cirrus-old-*`）→ 下载 → 就位 → 删旧副本，失败回滚改回原名；恢复失败会留下 `.cirrus-old-*`（有 warn 日志）。
+- 回收站（`api/recycle.rs`）：`GET /api/recycle?cursor=&limit=`（默认 100、**上限 100**——云端限制每页 1~100 条，超出直接报错）、`POST /api/recycle/restore {ids}`（还原到删除前原位置）、`POST /api/recycle/delete {ids}`（彻底删除，不可恢复）；`ids` 非空且 ≤ 100。回收站条目只有名字，**不带路径、没有开头的斜杠**，还原 / 删除都按 `id`。没有「清空回收站」接口（调研只找到官方前端一个来源，刻意不做）。
 - **同步任务护栏**（`api/sync_tasks/`，脱网单测锁定，不可破）：自动执行（定时 / 文件夹监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手（整次 skipped）；保存时拒绝「镜像删除 + 云端根目录 / 盘符根」；文件夹监控只支持上传方向；上传方向生成计划前先确保云端目标目录存在（`run.rs::ensure_cloud_target`）；每次同步运行结束整体 `list_cache.clear()`。
 - 桌面集成（`desktop.rs`）：单实例——首选端口被占时探测 `/api/system/info`，应答是 Cirrus 就通知它打开窗口后本进程退出（**换新 exe 前必须先杀旧进程**，否则新进程静默退出）；release 无控制台（`windows_subsystem = "windows"`）；日志在 `<cache_dir>/logs/cirrus.log`（每次启动截断）；CLI `--open` / `--hidden` / `--quit`；`POST /api/system/open` 优先启动 PWA 快捷方式（系统会聚焦已有窗口），找不到才开浏览器；托盘 / 自启等 Windows 能力失败只降级，不影响主服务。退出：`/api/events` 的 SSE 流在收到退出请求时主动结束（无限流不断开，优雅关闭会一直等它、进程退不出去），`shutdown_signal` 另有 5 秒看门狗线程兜底强退。
 
@@ -74,21 +77,22 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
   - 下载公开接口只有「落盘」一种，流式读取走 vendored 补丁 `Cloud139::open_file(remote, range)`；读文件是「按位置开一条流、顺序读复用、`seek` 变位才重开」。`read_bytes` 出错必须返回 `Err`，**绝不能返回空块**——dav-server 把空块当「文件被截断」会补零发给客户端。
   - 上传只接受本地路径、以本地文件名作云端名：PUT 先落到 `uploads_dir/<uuid>/<目标名>`，`flush()` 才上传；覆盖已有文件 = 先把旧的移入回收站再上传；`flush()` 是唯一提交点，中途断开靠 `Drop` 清暂存。
   - 复制 / 移动是「按 ID 搬进目标目录」的云端任务：**名字不变**，复制还是异步完成的。所以带改名的 COPY 得经本机中转（下载再上传），带改名的跨目录 MOVE 得先改名再移动。
-  - 所有删除都进回收站，库没有「彻底删除」；不要为临时用途建目录（删掉也会进回收站）。
+  - 所有删除都进回收站；没有对云端任意路径的直接「彻底删除」（只有回收站条目可按 `id` 彻底删，见 `api/recycle.rs`）；不要为临时用途建目录（删掉也会进回收站）。
 - 公网模式是明文 HTTP + Basic 认证（用户已知情），界面上有一句提醒。真要从外网访问还需要路由器端口映射，程序管不了。
 
 ## 前端约定（frontend/src）
 
-- 没有 vue-router：整页视图由 `stores/ui.ts` 的 `view` 切换，只有 files / gallery / transfer / sync / settings（「主页」已去掉）；标签页 / 分屏是 `stores/tabs.ts` 里的 `PaneTree`（二叉树，leaf = 一个 `FileView`），URL 始终不变。打开即进「个人云」，并按 localStorage 的 `cirrus.session_tabs` 恢复上次标签页位置（每个标签只还原第一窗格的路径，分屏结构不恢复）。弹窗和右键菜单都通过 store 打开（`stores/dialogs.ts`、`stores/context.ts`），由 `App.vue` 全局挂载的 `DialogHost` / `ContextMenu` 渲染。
-- API 封装在 `api/*.ts`，统一走 `api/client.ts` 的 `http`：非 2xx 自动弹 toast，409 冲突不弹、交给调用方处理。传输进度只来自 SSE `/api/events`（`stores/transfer.ts`）；同步任务的运行也出现在这份普通任务列表里（不再有单独的 `syncState`），任务快照的 `note` 是「成功但有细节」的备注。
+- 没有 vue-router：整页视图由 `stores/ui.ts` 的 `view` 切换，只有 files / gallery / transfer / sync / recycle / settings（「主页」已去掉）；标签页 / 分屏是 `stores/tabs.ts` 里的 `PaneTree`（二叉树，leaf = 一个 `FileView`），URL 始终不变。打开即进「个人云」，并按 localStorage 的 `cirrus.session_tabs` 恢复上次标签页位置（每个标签只还原第一窗格的路径，分屏结构不恢复）。弹窗和右键菜单都通过 store 打开（`stores/dialogs.ts`、`stores/context.ts`），由 `App.vue` 全局挂载的 `DialogHost` / `ContextMenu` 渲染。
+- API 封装在 `api/*.ts`，统一走 `api/client.ts` 的 `http`：非 2xx 自动弹 toast，409 冲突不弹、交给调用方处理。传输进度只来自 SSE `/api/events`（`stores/transfer.ts`）；同步任务的运行也出现在这份普通任务列表里（不再有单独的 `syncState`），任务快照的 `note` 是「成功但有细节」的备注，界面已展示（`TransferView.vue` / `TransferDock.vue`），SSE 归一化（`api/sse.ts::normalizeEvent`）也映射了它。
 - 同步页（`SyncView.vue`）：任务列表与运行态在 `stores/syncTasks.ts`（进行中的运行按视图的 `run_task_id` 映射 SSE 进度），卡片 / 编辑器 / 计划预览是 `components/sync/` 的展示组件。
 - 图片页（`GalleryView.vue`）：`stores/gallery.ts` 一次拉全量媒体、按修改时间倒序分组月份（60 秒去重，刷新按钮强制重拉）；月份分节用 `content-visibility: auto` 跳过视口外渲染，缩略图复用 `ThumbImg`。
+- 回收站页（`RecycleView.vue` + `api/recycle.ts`）：游标翻页；还原 / 彻底删除按后端上限 100 个一批顺序发，成功的 id 才从列表移除，还原后 `tabs.bumpRefresh()`；彻底删除复用现有 `ConfirmDialog`（`dialogs.open({kind:'confirm', danger:true})`，文案「彻底删除 N 项？」／「无法撤销。」）；条目没有路径，图标用 `KindIcon`、**不用 `ThumbImg`**；侧栏「回收站」在「同步」与「设置」之间。
 - 两个 composable：`useTransferNotify`（任务从进行中变终态时合并发一条系统通知，仅页面不可见、设置开启且已授权时发）；`useInstallPrompt`（接住 `beforeinstallprompt` 事件，设置页「安装应用」用）。
 - 目录缓存有两层：后端 TTL 缓存 + 前端 `stores/dirs.ts`（60s stale-while-revalidate）。任何写操作后调用 `tabs.bumpRefresh()`，所有 `FileView` 才会强制走网络。
 - `FileView` 里**条目的完整路径一律按 `entriesDir` 算，不要用 `state.path`**：进入没缓存的目录时旧列表会留在屏上直到新列表返回（只有 `entries` 为空才转圈），这期间 `state.path` 已是新路径，按它拼路径会让旧目录的颜色标签 / 缩略图瞬间丢失。`load()` 只认最后一次发起的请求（`loadSeq`），连续导航时先发后到的响应直接丢弃。「当前目录」语义的操作（新建、粘贴目标、上传目标、空白处落点）仍用 `state.path`。
 - 缩略图经后端代理 `/api/thumb?path=&v=<size>-<modified>`（`ThumbImg.vue`），版本参数用于在文件变化时击穿浏览器缓存。
 - 样式：主题与组件类都在 `assets/styles/main.css`（daisyUI 自定义 light / dark 主题 + Tailwind `@theme` / `@utility`）。玻璃卡面用 `.cirrus-glass` / `.cirrus-glass-strong`，**不要用 `.glass`**（与 daisyUI 自带类同名冲突，`frontend/README.md` 里的 `.glass` 是旧名）；复用 `.icon-btn`、`.menu-item`、`.nav-item`、`.file-item` 等现有类。视觉 token 见 `DESIGN.md`「前端设计规范」。
-- **改接口要三处同步**：Rust handler → `api/types.ts` → `scripts/mock-server.mjs`。mock 是手写的，已与真实后端有偏差（例：`GET /api/transfers` 真实返回数组，mock 返回 `{active, finished}`）。以 Rust handler 为准。
+- **改接口要三处同步**：Rust handler → `api/types.ts` → `scripts/mock-server.mjs`。mock 是手写的，已与真实后端有偏差（例：`POST /api/upload` 真实返回 `{task_id}`，mock 返回 `{received}`）。以 Rust handler 为准。
 - **外壳**（Edge / Win11 式）：`App.vue` 左右两栏。侧栏通到窗口顶部，其顶部 `titlebarHeight` 高度是拖拽区（放侧栏开关和应用名）。files 视图下右侧是一张连续玻璃卡（`TitleBar` + `FilesWorkspace`），激活标签靠 `.tab-pill.active` 的 `z-index: 1` 盖住标签条底部的 1px 分隔线、与内容连成一体；其他视图的标题条是独立玻璃卡。
 - `useTitlebarArea().controlsInset` 是标签条右侧给原生窗口按钮预留的宽度。**只有 `navigator.windowControlsOverlay.visible` 为真才采信 `getTitlebarAreaRect()`**——普通标签页里它返回全零矩形而不是 null（曾把标签条挤成 0 宽）。另有 40% 窗宽上限兜底。
 - 每个 `FileView` 是三行头部：地址行（导航按钮 + `Breadcrumb.vue` 地址栏，点击空白或 Ctrl+L 可直接输入路径，同时也是拖放落点）+ 命令栏（`CommandBar.vue` 只接 props / 发 emit，动作全部在 `FileView.vue` 里执行）。新的窗格操作放进命令栏，不要退回「一行图标堆」。
