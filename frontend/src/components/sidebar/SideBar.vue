@@ -50,7 +50,7 @@ function go(key: MainView) {
         <PanelLeft :size="17" />
       </button>
       <div v-if="!collapsed" class="ml-1 flex items-center gap-1.5 pr-1.5">
-        <Cloud :size="16" class="text-primary" />
+        <img src="/favicon.svg" alt="" class="h-4 w-4" />
         <span class="text-sm font-semibold tracking-wide">Cirrus</span>
       </div>
     </div>
