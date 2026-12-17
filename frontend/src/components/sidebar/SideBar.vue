@@ -40,8 +40,16 @@ function go(key: MainView) {
     class="cirrus-glass relative z-[1] mx-1.5 mb-2 flex shrink-0 flex-col gap-1 overflow-hidden rounded-t-none rounded-b-2xl p-2 transition-all duration-320"
     :style="{ width: collapsed ? '56px' : '220px' }"
   >
-    <!-- 顶部：窗口拖拽区（占 PWA 标题栏高度），含侧栏开关与应用名 -->
-    <div class="titlebar-drag flex shrink-0 items-center gap-0.5" :style="{ height: `${dragHeight}px` }">
+    <!-- 顶部：窗口拖拽区（占 PWA 标题栏高度）。展开：logo + 应用名靠左、「缩起」在行尾；缩起：整行只剩居中对齐图标列的开关 -->
+    <div
+      class="titlebar-drag flex shrink-0 items-center px-2"
+      :class="collapsed ? 'justify-center' : 'justify-between'"
+      :style="{ height: `${dragHeight}px` }"
+    >
+      <div v-if="!collapsed" class="flex min-w-0 items-center gap-3">
+        <span class="nav-icon"><img src="/favicon.svg" alt="" class="h-4 w-4" /></span>
+        <span class="truncate text-sm font-semibold tracking-wide">Cirrus</span>
+      </div>
       <button
         class="icon-btn titlebar-nodrag"
         :title="collapsed ? '展开侧栏' : '折叠侧栏'"
@@ -49,10 +57,6 @@ function go(key: MainView) {
       >
         <PanelLeft :size="17" />
       </button>
-      <div v-if="!collapsed" class="ml-1 flex items-center gap-1.5 pr-1.5">
-        <img src="/favicon.svg" alt="" class="h-4 w-4" />
-        <span class="text-sm font-semibold tracking-wide">Cirrus</span>
-      </div>
     </div>
 
     <nav class="flex shrink-0 flex-col gap-1">
@@ -64,7 +68,9 @@ function go(key: MainView) {
         :title="item.label"
         @click="go(item.key)"
       >
-        <component :is="item.icon" :size="19" class="shrink-0" :stroke-width="1.8" />
+        <span class="nav-icon">
+          <component :is="item.icon" :size="19" :stroke-width="1.8" />
+        </span>
         <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
       </button>
     </nav>
@@ -72,24 +78,24 @@ function go(key: MainView) {
     <!-- 已固定的文件夹列表（折叠时只显示图标；无固定项不渲染） -->
     <PinnedList :collapsed="collapsed" />
 
-    <!-- 底部登录状态卡 -->
+    <!-- 底部登录状态卡：外框与导航项一致（同行高同内边距），头像圆心对齐图标列 -->
     <button
-      class="mt-auto flex items-center gap-2.5 rounded-xl p-2 text-left transition-colors duration-200 hover:bg-base-content/3"
-      :class="{ 'bg-base-content/3': ui.view === 'settings' }"
+      class="nav-item mt-auto"
+      :class="{ active: ui.view === 'settings' }"
       :title="auth.account"
       @click="go('settings')"
     >
-      <div
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary"
-      >
-        <User :size="16" />
-      </div>
-      <div v-if="!collapsed" class="min-w-0">
-        <div class="truncate text-[13px] font-medium">{{ auth.account }}</div>
-        <div class="truncate text-[11px] text-faint">
+      <span class="nav-icon">
+        <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+          <User :size="16" />
+        </span>
+      </span>
+      <span v-if="!collapsed" class="min-w-0 flex-1 text-left">
+        <span class="block truncate text-[13px] font-medium leading-tight">{{ auth.account }}</span>
+        <span class="block truncate text-[11px] leading-tight text-faint">
           {{ auth.loggedIn ? `token 到期 ${formatTime(auth.tokenExpire)}` : '未登录' }}
-        </div>
-      </div>
+        </span>
+      </span>
     </button>
   </aside>
 </template>

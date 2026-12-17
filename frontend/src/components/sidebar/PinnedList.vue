@@ -76,8 +76,16 @@ function onItemMenu(e: MouseEvent, index: number, path: string) {
 <template>
   <!-- 无固定项时什么都不渲染 -->
   <div v-if="pins.list.length" class="flex min-h-0 flex-1 flex-col">
-    <div v-if="!collapsed" class="px-2.5 pb-1 pt-2 text-[11px] font-medium text-faint">已固定</div>
-    <div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+    <!-- 小标题行：两态同高（h-7），固定项纵向位置不随折叠变化。展开：文字左缘对齐标签列
+         （侧栏内边距 8 + pl 44 = 52px）；缩起：图标列内一条淡分隔线（宽 = 图标槽 24px，
+         mx-auto 后中心正好落在图标列上），色用标签条底部分隔线同款 bg-base-border -->
+    <div class="flex h-7 shrink-0 items-center px-2">
+      <div v-if="!collapsed" class="flex-1 pl-9 text-[11px] font-medium leading-4 text-faint">
+        已固定
+      </div>
+      <div v-else class="mx-auto h-px w-6 rounded-full bg-base-border"></div>
+    </div>
+    <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
       <button
         v-for="(path, i) in pins.list"
         :key="path"
@@ -87,13 +95,14 @@ function onItemMenu(e: MouseEvent, index: number, path: string) {
         @click="open(path)"
         @contextmenu="onItemMenu($event, i, path)"
       >
-        <KindIcon
-          :name="basename(path)"
-          kind="dir"
-          :size="collapsed ? 19 : 17"
-          :color="labels.colorOf(path)"
-          class="shrink-0"
-        />
+        <span class="nav-icon">
+          <KindIcon
+            :name="basename(path)"
+            kind="dir"
+            :size="19"
+            :color="labels.colorOf(path)"
+          />
+        </span>
         <span v-if="!collapsed" class="truncate">{{ basename(path) }}</span>
       </button>
     </div>
