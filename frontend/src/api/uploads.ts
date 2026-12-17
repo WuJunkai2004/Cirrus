@@ -18,13 +18,14 @@ function failure(status: number, message: string): UploadFailure {
  * multipart 上传：字段 path（远程目录）/ force + 文件 parts。
  * 文件夹递归时以 relPath 作为 multipart filename 传给后端。
  * XHR 以获得 upload.onprogress；后端转发云端的进度由 SSE 接管。
+ * 返回响应里的 task_id（云端上传的后台任务），旧后端没有时为 null。
  */
 export function uploadMultipart(
   remoteDir: string,
   entries: UploadEntry[],
   force: boolean,
   onProgress?: (loaded: number, total: number) => void,
-): Promise<void> {
+): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const fd = new FormData()
     fd.append('path', remoteDir)
@@ -38,7 +39,14 @@ export function uploadMultipart(
     }
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        resolve()
+        let taskId: string | null = null
+        try {
+          const body = JSON.parse(xhr.responseText) as Record<string, unknown>
+          if (typeof body.task_id === 'string' && body.task_id) taskId = body.task_id
+        } catch {
+          /* 旧后端可能不返回 JSON，按无 task_id 处理 */
+        }
+        resolve(taskId)
         return
       }
       let message = `上传失败（HTTP ${xhr.status}）`
@@ -60,9 +68,9 @@ export function uploadMultipart(
   })
 }
 
-/** 后端直读本机文件上传（需 UI 显式确认） */
+/** 后端直读本机文件上传（需 UI 显式确认）。返回后台任务的 task_id，旧后端没有时为空 */
 export function uploadLocal(localPath: string, remoteDir: string, force = false) {
-  return http.post<{ ok?: boolean }>('/api/upload/local', {
+  return http.post<{ ok?: boolean; task_id?: string }>('/api/upload/local', {
     local_path: localPath,
     remote_dir: remoteDir,
     force,

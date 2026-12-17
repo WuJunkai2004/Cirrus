@@ -1,4 +1,5 @@
-// 无头回归四节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 + 叠放弹窗的 Esc。
+// 无头回归五节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新。
 // 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
 //
 // 手法：对页面拦截 /api/files/list，用一棵假目录树应答（延迟可控，用来模拟慢网），
@@ -809,11 +810,589 @@ async function escStackSection(browser, check, errors) {
   return { total, failed }
 }
 
-// 入口：依次跑四节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
+// ---------- 第五节：上传后自动刷新（FileView / UploadLocalDialog / transfer store） ----------
+// 用户反馈：粘贴上传后当前文件夹不自动出现新文件，要手动刷新。现在的约定：
+// - POST /api/upload 只代表本地服务收下文件；「上传完成」提示与目录刷新都等后台任务的
+//   终态事件（实时事件里从非终态进入终态，或一上来就是终态的新任务）；
+// - 本地任务行用响应里的 task_id 并入后端任务——SSE 广播先于响应到达（竞态）也只留一行；
+// - GET /api/transfers 重放的历史任务绝不触发刷新；多个任务几乎同时完成合并成一次提示与刷新；
+// - 失败 / 取消也刷新一次，失败提示带原因。
+// 手法：拦截 /api/files/list、/api/upload（+ /local）、/api/dialog/pick（绝不能让系统
+// 选择框弹出）、/api/transfers；/api/events 不经网络——注入 EventSource 替身，测试里按时序推事件。
+
+// 上传节用的假目录树（本节私有：断言会往里加「新上传的文件」，不能与其他节共用）
+const UPLOAD_FS_BASE = {
+  '/': { dirs: [], files: ['a.txt', 'b.jpg'] },
+}
+
+// 页面级环境：EventSource 替身 + toast 采集（记录每条文案出现过的最大同时条数）
+const PAGE_INJECT = () => {
+  class FakeEventSource {
+    static all = []
+    constructor(url) {
+      this.url = url
+      this.readyState = 0
+      FakeEventSource.all.push(this)
+      setTimeout(() => {
+        this.readyState = 1
+        if (this.onopen) this.onopen()
+      }, 0)
+    }
+    close() {
+      this.readyState = 2
+    }
+  }
+  window.EventSource = FakeEventSource
+  window.__ssePush = (obj) => {
+    const data = JSON.stringify(obj)
+    for (const es of FakeEventSource.all) if (es.onmessage) es.onmessage({ data })
+  }
+  window.__toastMax = {}
+  const countToasts = () => {
+    const host = document.querySelector('.z-\\[90\\]')
+    if (!host) return
+    const now = {}
+    for (const el of host.querySelectorAll('span')) {
+      const t = el.textContent.trim()
+      if (t) now[t] = (now[t] ?? 0) + 1
+    }
+    for (const t of Object.keys(now)) {
+      window.__toastMax[t] = Math.max(window.__toastMax[t] ?? 0, now[t])
+    }
+  }
+  const mo = new MutationObserver(countToasts)
+  const install = () => {
+    const host = document.querySelector('.z-\\[90\\]')
+    if (host) {
+      mo.observe(host, { childList: true, subtree: true, characterData: true })
+      countToasts()
+    } else setTimeout(install, 120)
+  }
+  install()
+}
+
+async function uploadSection(browser, check, errors) {
+  console.log('—— 回归：上传后自动刷新 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+
+  // 搭一个可编排的页面：假树 / 上传接口 / 选择器 / 任务列表全部拦截，SSE 由测试推送
+  async function withUploadPage(tag, run) {
+    await withFreshContext(browser, async (ctx) => {
+      const page = await ctx.newPage()
+      await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+      wireErrors(page, tag, hit, errors)
+      await page.evaluateOnNewDocument(PAGE_INJECT)
+
+      const fs = JSON.parse(JSON.stringify(UPLOAD_FS_BASE))
+      const requests = [] // { path, t }
+      const conf = {
+        uploadDelay: 100,
+        uploadBody: { task_id: 'up-1' },
+        onUpload: null, // 收到上传 POST 时回调（可往假树里加文件，模拟云端出现新文件）
+        transfers: [],
+      }
+      page.setRequestInterception(true)
+      page.on('request', (req) => {
+        const url = new URL(req.url())
+        const p = url.pathname
+        try {
+          if (p === '/api/files/list') {
+            const dir = url.searchParams.get('path') ?? '/'
+            requests.push({ path: dir, t: Date.now() })
+            const d = fs[dir]
+            return setTimeout(() => {
+              try {
+                if (!d)
+                  return req.respond({
+                    status: 404,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ code: 'not_found', message: '文件不存在' }),
+                  })
+                const items = d.files.map((name) => ({
+                  name,
+                  kind: 'file',
+                  size: 12,
+                  modified: '2026-01-01T00:00:00Z',
+                }))
+                req.respond({
+                  status: 200,
+                  contentType: 'application/json',
+                  body: JSON.stringify({ path: dir, total: items.length, items }),
+                })
+              } catch {
+                /* 页面已离开，响应无人接 */
+              }
+            }, 80)
+          }
+          if (p === '/api/upload' && req.method() === 'POST') {
+            conf.onUpload?.()
+            return setTimeout(
+              () =>
+                req
+                  .respond({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify(conf.uploadBody),
+                  })
+                  .catch(() => {}),
+              conf.uploadDelay,
+            )
+          }
+          if (p === '/api/upload/local' && req.method() === 'POST') {
+            conf.onUpload?.()
+            return setTimeout(
+              () =>
+                req
+                  .respond({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ task_id: 'loc-1' }),
+                  })
+                  .catch(() => {}),
+              40,
+            )
+          }
+          // 绝不能让真正的系统选择框弹到用户桌面上：固定回一个假本机路径
+          if (p === '/api/dialog/pick' && req.method() === 'POST')
+            return req.respond({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ paths: ['C:\\fake\\本机新文件.txt'] }),
+            })
+          if (p === '/api/transfers')
+            return req.respond({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify(conf.transfers),
+            })
+        } catch {
+          /* 页面已离开 */
+        }
+        return req.continue()
+      })
+
+      const helpers = {
+        page,
+        conf,
+        fs,
+        requests,
+        count: (path) => requests.filter((r) => r.path === path).length,
+        ssePush: (evt) => page.evaluate((o) => window.__ssePush(o), evt),
+        toastMax: () => page.evaluate(() => window.__toastMax),
+        // 在聚焦的文件窗格上派发带文件的合成 paste 事件（粘贴上传入口）
+        paste: () =>
+          page.evaluate(() => {
+            const root = document.querySelector('[data-pane-root]')
+            root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+            root.focus()
+            const dt = new DataTransfer()
+            dt.items.add(new File(['hello'], '新文件.txt', { type: 'text/plain' }))
+            root.dispatchEvent(
+              new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+            )
+          }),
+        // 展开传输坞；任务行（span[title=名字]）都挂在胶囊按钮的父容器里
+        openDock: async () => {
+          await page.waitForFunction(
+            () =>
+              [...document.querySelectorAll('button')].some((b) => /个任务|^传输$/.test(b.textContent.trim())),
+            { timeout: 10000 },
+          )
+          await page.evaluate(() => {
+            const pill = [...document.querySelectorAll('button')]
+              .filter((b) => /个任务|^传输$/.test(b.textContent.trim()))
+              .sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y)[0]
+            pill.click()
+          })
+          await sleep(120)
+          await page.evaluate(() => {
+            const pill = [...document.querySelectorAll('button')]
+              .filter((b) => /个任务|^传输$/.test(b.textContent.trim()))
+              .sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y)[0]
+            const box = pill.parentElement
+            const panel = box.firstElementChild
+            if (panel && panel !== pill) panel.id = 'dock-panel'
+          })
+        },
+        // 传输坞里标题为 title 的任务行：数量 + 行文本
+        rows: (title) =>
+          page.evaluate(
+            (t) => {
+              const box = document.getElementById('dock-panel')?.parentElement
+              if (!box) return { n: 0, text: '' }
+              const spans = [...box.querySelectorAll('span[title]')].filter((s) => s.title === t)
+              const row = spans[0]?.parentElement?.parentElement
+              return { n: spans.length, text: row ? row.textContent.replace(/\s+/g, ' ').trim() : '' }
+            },
+            title,
+          ),
+      }
+      try {
+        await run(helpers)
+      } catch (e) {
+        hit(`${tag}：脚本执行中断`, false, String(e).slice(0, 300))
+        await page.screenshot({ path: tmpShot(`upload-${tag}.png`) }).catch(() => {})
+      }
+    })
+  }
+
+  // 打开页面等首屏稳定，返回 baseline（当前目录的列表请求数）
+  async function openAndSettle(page) {
+    await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+    await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, {
+      timeout: 30000,
+    })
+    await sleep(300)
+  }
+
+  // U1 粘贴上传（正常序：响应先到，SSE 后到）
+  await withUploadPage('U1粘贴', async (h) => {
+    await openAndSettle(h.page)
+    const n0 = h.count('/')
+    h.conf.onUpload = () => {
+      if (!h.fs['/'].files.includes('新文件.txt')) h.fs['/'].files.push('新文件.txt')
+    }
+    const samples = []
+    const sampler = setInterval(() => {
+      h.rows('新文件.txt')
+        .then((r) => samples.push(r))
+        .catch(() => {})
+    }, 50)
+    try {
+      await h.paste()
+      await h.openDock()
+      await sleep(260) // 响应（+100ms）已到，SSE 还没推
+      let r = await h.rows('新文件.txt')
+      hit('U1 响应返回后任务行就位（本地行）', r.n === 1, JSON.stringify(r))
+      hit('U1 云端没传完时任务行未完成', r.text.includes('进行中') && !r.text.includes('已完成'), r.text)
+      let tm = await h.toastMax()
+      hit('U1 云端没传完时没有「上传完成」提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
+      hit('U1 云端没传完时目录没有被刷新', h.count('/') === n0, `基线 ${n0}，实际 ${h.count('/')}`)
+      await h.ssePush({
+        id: 'up-1',
+        kind: 'upload',
+        name: '新文件.txt',
+        total: 100,
+        processed: 50,
+        confirmed: false,
+        status: 'running',
+        error: null,
+      })
+      await sleep(150)
+      r = await h.rows('新文件.txt')
+      hit('U1 交接后进度按后端事件走（50%）', r.n === 1 && r.text.includes('50%'), JSON.stringify(r))
+      tm = await h.toastMax()
+      hit('U1 running 阶段仍没有完成提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
+      hit('U1 running 阶段目录没有被刷新', h.count('/') === n0, `基线 ${n0}，实际 ${h.count('/')}`)
+      await h.ssePush({
+        id: 'up-1',
+        kind: 'upload',
+        name: '新文件.txt',
+        total: 100,
+        processed: 100,
+        confirmed: false,
+        status: 'finished',
+        error: null,
+      })
+      let appeared = true
+      try {
+        await h.page.waitForFunction(() => !!document.querySelector('[data-file-item="新文件.txt"]'), {
+          timeout: 1000,
+        })
+      } catch {
+        appeared = false
+      }
+      hit('U1 finished 后 1 秒内新文件出现在文件视图', appeared, 'DOM 里没有新文件')
+      hit('U1 finished 后目录被重新请求', h.count('/') > n0, `基线 ${n0}，实际 ${h.count('/')}`)
+      tm = await h.toastMax()
+      hit(
+        'U1 完成提示恰一次',
+        tm['上传完成：新文件.txt'] === 1 && !Object.keys(tm).some((t) => t.includes('上传失败')),
+        JSON.stringify(tm),
+      )
+      r = await h.rows('新文件.txt')
+      hit('U1 完成后任务行仍在且只剩一行（后端 id）', r.n === 1 && r.text.includes('已完成'), JSON.stringify(r))
+    } finally {
+      clearInterval(sampler)
+    }
+    hit(
+      'U1 全程任务只有一行',
+      samples.length > 0 && samples.findIndex((s) => s.n > 0) !== -1 && samples.slice(samples.findIndex((s) => s.n > 0)).every((s) => s.n === 1),
+      JSON.stringify(samples.filter((s) => s.n > 1).slice(0, 3)),
+    )
+  })
+
+  // U2 竞态：SSE 任务事件先到，上传响应延迟到 finished 之后才放行
+  await withUploadPage('U2竞态', async (h) => {
+    await openAndSettle(h.page)
+    const n0 = h.count('/')
+    h.conf.uploadDelay = 600
+    h.conf.onUpload = () => {
+      if (!h.fs['/'].files.includes('新文件.txt')) h.fs['/'].files.push('新文件.txt')
+    }
+    const samples = []
+    const sampler = setInterval(() => {
+      h.rows('新文件.txt')
+        .then((r) => samples.push(r))
+        .catch(() => {})
+    }, 50)
+    try {
+      await h.paste()
+      await h.openDock()
+      await sleep(80)
+      await h.ssePush({
+        id: 'up-1',
+        kind: 'upload',
+        name: '新文件.txt',
+        total: 100,
+        processed: 20,
+        confirmed: false,
+        status: 'running',
+        error: null,
+      })
+      await sleep(220) // t=300：finished，此时响应（+600ms）还没回来
+      let r = await h.rows('新文件.txt')
+      hit('U2 响应未到时也只剩一行（SSE 行接管）', r.n === 1, JSON.stringify(r))
+      await h.ssePush({
+        id: 'up-1',
+        kind: 'upload',
+        name: '新文件.txt',
+        total: 100,
+        processed: 100,
+        confirmed: false,
+        status: 'finished',
+        error: null,
+      })
+      await sleep(700) // t=1000：合并窗口（+500ms）已过、响应（+600ms）已放行
+      r = await h.rows('新文件.txt')
+      hit('U2 响应放行后仍只有一行', r.n === 1, JSON.stringify(r))
+      hit('U2 竞态下目录仍被刷新', h.count('/') > n0, `基线 ${n0}，实际 ${h.count('/')}`)
+      await h.page.waitForFunction(() => !!document.querySelector('[data-file-item="新文件.txt"]'), {
+        timeout: 3000,
+      })
+      const tm = await h.toastMax()
+      hit('U2 竞态下完成提示恰一次', tm['上传完成：新文件.txt'] === 1, JSON.stringify(tm))
+    } finally {
+      clearInterval(sampler)
+    }
+    hit(
+      'U2 全程任务只有一行',
+      samples.length > 0 && samples.findIndex((s) => s.n > 0) !== -1 && samples.slice(samples.findIndex((s) => s.n > 0)).every((s) => s.n === 1),
+      JSON.stringify(samples.filter((s) => s.n > 1).slice(0, 3)),
+    )
+  })
+
+  // U3 本机路径上传（命令栏「上传文件」→ 弹窗 → /api/upload/local）
+  await withUploadPage('U3本机', async (h) => {
+    await openAndSettle(h.page)
+    const n0 = h.count('/')
+    h.conf.onUpload = () => {
+      if (!h.fs['/'].files.includes('本机新文件.txt')) h.fs['/'].files.push('本机新文件.txt')
+    }
+    await h.page.click('button[title="新建"]')
+    await sleep(150)
+    await h.page.evaluate(() => {
+      const item = [...document.querySelectorAll('button.menu-item')].find((b) =>
+        b.textContent.includes('上传文件'),
+      )
+      if (!item) throw new Error('找不到菜单项：上传文件')
+      item.click()
+    })
+    // 选择器被拦截，立刻返回假路径 → 上传本机文件弹窗（卡片里显示假文件名）
+    let dialogShown = true
+    try {
+      await h.page.waitForFunction(
+        () => {
+          const h2 = [...document.querySelectorAll('h2')].find((x) => x.textContent.trim() === '上传本机文件')
+          const card = h2?.closest('.cirrus-glass-strong')
+          return !!card && card.textContent.includes('本机新文件.txt')
+        },
+        { timeout: 5000 },
+      )
+    } catch {
+      dialogShown = false
+    }
+    const dlg = dialogShown
+      ? await h.page.evaluate(() => {
+          const h2 = [...document.querySelectorAll('h2')].find((x) => x.textContent.trim() === '上传本机文件')
+          return h2?.closest('.cirrus-glass-strong')?.textContent.replace(/\s+/g, ' ').trim() ?? ''
+        })
+      : ''
+    hit('U3 选择器返回假路径，弹窗显示本机文件名', dialogShown && dlg.includes('本机新文件.txt'), dlg)
+    await h.page.evaluate(() => {
+      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '上传')
+      btn.click()
+    })
+    await sleep(300) // POST 已返回（+40ms），任务交给后端
+    let tm = await h.toastMax()
+    hit(
+      'U3 交接后不再弹「已提交本机上传」',
+      !Object.keys(tm).some((t) => t.includes('已提交本机上传')),
+      JSON.stringify(tm),
+    )
+    await h.ssePush({
+      id: 'loc-1',
+      kind: 'upload',
+      name: '本机新文件.txt',
+      total: 100,
+      processed: 40,
+      confirmed: false,
+      status: 'running',
+      error: null,
+    })
+    await h.openDock()
+    await h.ssePush({
+      id: 'loc-1',
+      kind: 'upload',
+      name: '本机新文件.txt',
+      total: 100,
+      processed: 100,
+      confirmed: false,
+      status: 'finished',
+      error: null,
+    })
+    await h.page.waitForFunction(() => !!document.querySelector('[data-file-item="本机新文件.txt"]'), {
+      timeout: 3000,
+    })
+    hit('U3 finished 后新文件出现在文件视图', true)
+    hit('U3 finished 后目录被重新请求', h.count('/') > n0, `基线 ${n0}，实际 ${h.count('/')}`)
+    const r = await h.rows('本机新文件.txt')
+    hit('U3 任务只有一行（后端行）', r.n === 1 && r.text.includes('已完成'), JSON.stringify(r))
+    tm = await h.toastMax()
+    hit('U3 完成提示恰一次', tm['上传完成：本机新文件.txt'] === 1, JSON.stringify(tm))
+  })
+
+  // U4 失败：failed + error → 失败提示带原因、无成功提示、仍刷新一次
+  await withUploadPage('U4失败', async (h) => {
+    await openAndSettle(h.page)
+    const n0 = h.count('/')
+    await h.paste()
+    await h.openDock()
+    await sleep(200)
+    await h.ssePush({
+      id: 'up-1',
+      kind: 'upload',
+      name: '新文件.txt',
+      total: 100,
+      processed: 30,
+      confirmed: false,
+      status: 'running',
+      error: null,
+    })
+    await sleep(120)
+    await h.ssePush({
+      id: 'up-1',
+      kind: 'upload',
+      name: '新文件.txt',
+      total: 100,
+      processed: 30,
+      confirmed: false,
+      status: 'failed',
+      error: '云端拒绝写入',
+    })
+    let tm = {}
+    const end = Date.now() + 2500
+    while (Date.now() < end) {
+      tm = await h.toastMax()
+      if (Object.keys(tm).some((t) => t.includes('上传失败'))) break
+      await sleep(60)
+    }
+    hit(
+      'U4 失败提示带原因',
+      tm['上传失败：新文件.txt（云端拒绝写入）'] === 1,
+      JSON.stringify(tm),
+    )
+    hit('U4 失败时没有成功提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
+    await sleep(400)
+    hit('U4 失败也刷新一次目录', h.count('/') > n0, `基线 ${n0}，实际 ${h.count('/')}`)
+    const r = await h.rows('新文件.txt')
+    hit('U4 任务行显示失败与原因', r.n === 1 && r.text.includes('云端拒绝写入'), JSON.stringify(r))
+  })
+
+  // U5 加载不风暴：/api/transfers 重放 3 条已完成上传，绝不触发刷新
+  await withUploadPage('U5风暴', async (h) => {
+    const mk = (id) => ({
+      id,
+      kind: 'upload',
+      name: id,
+      target: '',
+      total: 100,
+      processed: 100,
+      confirmed: false,
+      status: 'finished',
+      error: null,
+      note: null,
+      createdAt: Date.now(),
+    })
+    h.conf.transfers = [mk('H-1'), mk('H-2'), mk('H-3')]
+    await openAndSettle(h.page)
+    const n0 = h.count('/')
+    await sleep(3000)
+    hit('U5 重放历史任务 3 秒内目录请求数不变', h.count('/') === n0, `基线 ${n0}，实际 ${h.count('/')}`)
+    const tm = await h.toastMax()
+    hit('U5 重放历史任务不弹完成提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
+  })
+
+  // U6 合并：3 个任务 300ms 内先后完成 → 目录只多刷新 1 次（最多 2 次）
+  await withUploadPage('U6合并', async (h) => {
+    await openAndSettle(h.page)
+    const n0 = h.count('/')
+    const names = ['f1.txt', 'f2.txt', 'f3.txt']
+    for (let i = 0; i < 3; i++) {
+      await h.ssePush({
+        id: `up-${i + 1}`,
+        kind: 'upload',
+        name: names[i],
+        total: 100,
+        processed: 10,
+        confirmed: false,
+        status: 'running',
+        error: null,
+      })
+    }
+    await h.openDock()
+    const nBefore = h.count('/')
+    // 300ms 内先后 finished（非本窗口发起：不弹提示，但目录要刷新且合并）
+    for (let i = 0; i < 3; i++) {
+      await h.ssePush({
+        id: `up-${i + 1}`,
+        kind: 'upload',
+        name: names[i],
+        total: 100,
+        processed: 100,
+        confirmed: false,
+        status: 'finished',
+        error: null,
+      })
+      await sleep(100)
+    }
+    await sleep(1200)
+    const extra = h.count('/') - nBefore
+    hit('U6 三个任务同时完成只多刷新 1~2 次', extra >= 1 && extra <= 2, `基线 ${nBefore}，实际多刷 ${extra} 次`)
+    const tm = await h.toastMax()
+    hit('U6 非本窗口发起的任务不弹提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
+    for (const n of names) {
+      const r = await h.rows(n)
+      hit(`U6 ${n} 各自一行`, r.n === 1, JSON.stringify(r))
+    }
+  })
+
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
+// 入口：依次跑五节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
   const pins = await pinsSection(browser, check, errors)
   const transfers = await transfersSection(browser, check, errors)
   const escStack = await escStackSection(browser, check, errors)
-  return { picker, pins, transfers, escStack }
+  const upload = await uploadSection(browser, check, errors)
+  return { picker, pins, transfers, escStack, upload }
 }

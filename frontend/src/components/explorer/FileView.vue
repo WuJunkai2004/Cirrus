@@ -704,19 +704,24 @@ async function pickAndUploadFolder() {
 async function startUpload(list: UploadEntry[], force: boolean) {
   const total = list.reduce((s, e) => s + e.file.size, 0)
   const name = list.length === 1 ? (list[0].relPath ?? list[0].file.name) : `${list.length} 个文件`
-  const taskId = transfer.addLocalUpload(name, total)
+  const rowId = transfer.addLocalUpload(name, total)
   try {
-    await uploadMultipart(props.state.path, list, force, (loaded) =>
-      transfer.updateLocalUpload(taskId, loaded),
+    // 响应只代表本地服务收下了文件，云端上传在后台任务里继续：
+    // 交给后端任务后，「上传完成」提示与目录刷新都等真正的终态事件
+    const taskId = await uploadMultipart(props.state.path, list, force, (loaded) =>
+      transfer.updateLocalUpload(rowId, loaded),
     )
-    transfer.finishLocalUpload(taskId, true)
+    if (transfer.adoptUpload(rowId, taskId)) return
+    // 旧后端（无 task_id）或事件通道离线：保持原有立即收尾
+    transfer.finishLocalUpload(rowId, true)
+    transfer.releaseUploadSlot(rowId)
     toast.success(`上传完成：${name}`)
     tabs.bumpRefresh()
-    void load()
   } catch (e) {
+    transfer.releaseUploadSlot(rowId)
     const status = (e as { status?: number }).status
     if (status === 409 && !force) {
-      transfer.finishLocalUpload(taskId, false, '存在同名文件')
+      transfer.finishLocalUpload(rowId, false, '存在同名文件')
       dialogs.open({
         kind: 'confirm',
         title: '存在同名文件',
@@ -726,7 +731,7 @@ async function startUpload(list: UploadEntry[], force: boolean) {
       })
     } else {
       const msg = e instanceof Error ? e.message : '上传失败'
-      transfer.finishLocalUpload(taskId, false, msg)
+      transfer.finishLocalUpload(rowId, false, msg)
       toast.error(msg)
     }
   }

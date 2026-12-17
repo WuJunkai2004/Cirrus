@@ -175,7 +175,7 @@ function makeTask(name, total, kind) {
     step += 1
     if (step >= steps) {
       task.processed = total
-      task.status = 'completed'
+      task.status = 'finished'
       sseSend({ ...task })
       clearInterval(timer)
     } else {
@@ -472,21 +472,21 @@ const server = createServer(async (req, res) => {
     // ---------- upload ----------
     if (p === '/api/upload' && req.method === 'POST') {
       const body = await readBody(req)
-      // 粗略解析 multipart 中的 filename，生成对应 mock 任务
+      // 粗略解析 multipart 中的 filename 只为取任务名；与真实后端一致：每个请求一个任务
       const text = body.toString('latin1')
       const names = [...text.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
       if (!names.length) return bad(res, 400, '未找到文件字段')
-      for (const n of names) {
-        makeTask(decodeURIComponent(n), 15 * 1024 * 1024, 'upload')
-      }
-      return ok(res, { received: names.length })
+      const name =
+        names.length === 1 ? decodeURIComponent(names[0]) : `上传 ${names.length} 个文件`
+      const task = makeTask(name, 15 * 1024 * 1024, 'upload')
+      return ok(res, { task_id: task.id })
     }
     if (p === '/api/upload/local' && req.method === 'POST') {
       const body = await readJson(req)
       const localPath = String(body.local_path ?? '')
       if (!localPath.trim()) return bad(res, 400, 'local_path 不能为空')
-      makeTask(localPath.split(/[\\/]/).pop() || 'local.bin', 12 * 1024 * 1024, 'upload')
-      return ok(res)
+      const task = makeTask(localPath.split(/[\\/]/).pop() || 'local.bin', 12 * 1024 * 1024, 'upload')
+      return ok(res, { task_id: task.id })
     }
 
     // ---------- sync ----------
