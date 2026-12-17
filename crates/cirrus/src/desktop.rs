@@ -100,7 +100,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// 启动时预热，`open_window` 每次刷新）。
 static APP_SHORTCUT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
-/// 是否已安装为应用（开始菜单里存在 `Cirrus.lnk`）。
+/// 是否已安装为应用（开始菜单里有指向浏览器应用模式启动器的
+/// `Cirrus.lnk`，判定规则见 [`shortcut`]）。
 pub fn app_installed() -> bool {
     APP_SHORTCUT.read().unwrap().is_some()
 }
@@ -122,7 +123,12 @@ pub fn prewarm_app_shortcut() {
 }
 
 /// 打开（或聚焦）应用窗口：已安装 PWA 时启动其快捷方式（系统会聚焦
-/// 已运行的窗口），否则退回默认浏览器。返回打开方式（`app` / `browser`）。
+/// 已运行的窗口），否则一律退回默认浏览器，不报错。返回打开方式
+/// （`app` / `browser`）。
+///
+/// 这里只会启动 [`shortcut::find_app_shortcut`] 认可的快捷方式——绝不
+/// 包括指向本程序 exe 的自启项，因此不存在「拉起第二个实例、单实例
+/// 逻辑又反过来请求本实例开窗」的循环。
 pub async fn open_window(state: &AppState) -> &'static str {
     if let Some(lnk) = refresh_app_shortcut().await
         && launch_shortcut(&lnk).is_ok()
@@ -131,8 +137,9 @@ pub async fn open_window(state: &AppState) -> &'static str {
         return "app";
     }
     let url = format!("http://127.0.0.1:{}", state.port);
-    if let Err(e) = open_url(&url) {
-        tracing::warn!("打开浏览器失败：{e}");
+    match open_url(&url) {
+        Ok(()) => tracing::info!("应用快捷方式不可用，已改用浏览器打开 {url}"),
+        Err(e) => tracing::warn!("打开浏览器失败：{e}"),
     }
     "browser"
 }
