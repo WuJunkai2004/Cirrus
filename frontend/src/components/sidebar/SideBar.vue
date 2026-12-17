@@ -29,6 +29,9 @@ const items: Array<{ key: MainView; label: string; icon: unknown }> = [
 
 const collapsed = computed(() => settings.sidebarCollapsed)
 
+/** 外壳两形态：files 视图侧栏是四周留白的悬浮玻璃卡；其他视图贴窗口左缘、通到上下边，标题条紧接其右缘 */
+const flush = computed(() => ui.view !== 'files')
+
 function go(key: MainView) {
   if (key === 'files' && !tabs.tabs.length) tabs.addTab('/')
   ui.go(key)
@@ -37,7 +40,8 @@ function go(key: MainView) {
 
 <template>
   <aside
-    class="cirrus-glass relative z-[1] mx-1.5 mb-2 flex shrink-0 flex-col gap-1 overflow-hidden rounded-t-none rounded-b-2xl p-2 transition-all duration-320"
+    class="cirrus-glass relative z-[1] flex shrink-0 flex-col gap-1 overflow-hidden p-2 transition-[width] duration-320"
+    :class="flush ? 'rounded-none' : 'mx-1.5 mb-2 rounded-t-none rounded-b-2xl'"
     :style="{ width: collapsed ? '56px' : '220px' }"
   >
     <!-- 顶部：窗口拖拽区（占 PWA 标题栏高度）。展开：logo + 应用名靠左、「缩起」在行尾；缩起：整行只剩居中对齐图标列的开关 -->
