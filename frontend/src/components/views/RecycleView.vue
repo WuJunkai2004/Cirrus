@@ -9,6 +9,7 @@ import { useTabsStore } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { formatBytes, formatShortTime } from '../../utils/format'
 import { menuItem } from '../../utils/menu'
+import { hasOpenModal } from '../common/modalStack'
 import KindIcon from '../explorer/KindIcon.vue'
 
 const ctx = useContextMenuStore()
@@ -162,6 +163,8 @@ function confirmDeleteSelection() {
 
 // ---------- 键盘 ----------
 function onKeydown(e: KeyboardEvent) {
+  // 弹窗开着时（如删除确认框，焦点可能仍在列表按钮上）底层视图快捷键不动作
+  if (hasOpenModal()) return
   const el = e.target
   if (el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {

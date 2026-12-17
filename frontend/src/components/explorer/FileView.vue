@@ -31,6 +31,7 @@ import { downloadsApi } from '../../api/downloads'
 import { filesApi } from '../../api/files'
 import { uploadMultipart, type UploadEntry } from '../../api/uploads'
 import type { FileItem } from '../../api/types'
+import { hasOpenModal } from '../common/modalStack'
 import { useClipStore } from '../../stores/clip'
 import { useContextMenuStore } from '../../stores/context'
 import { useDialogsStore } from '../../stores/dialogs'
@@ -797,6 +798,8 @@ async function pasteFromSystemClipboard() {
 /** Ctrl+V：系统剪贴板有文件/本地路径 → 上传（优先）；否则交由内部剪贴板兜底 */
 function onWindowPaste(e: ClipboardEvent) {
   if (!tabs.isFocused(props.tabId, props.state.id) || ui.view !== 'files') return
+  // 弹窗开着时（焦点可能仍留在窗格行上）系统剪贴板粘贴不动作
+  if (hasOpenModal()) return
   const dt = e.clipboardData
   if (!dt) return
   const files = Array.from(dt.files ?? [])
@@ -849,6 +852,8 @@ function armInternalPaste() {
 
 function onKeydown(e: KeyboardEvent) {
   if (!tabs.isFocused(props.tabId, props.state.id)) return
+  // 弹窗栈非空时底下窗格快捷键一律不动作（含 Esc 的清选区分支：Esc 只归最上层弹窗）
+  if (hasOpenModal()) return
   if (inEditable()) return
   // Alt+←/→/↑：后退 / 前进 / 上级
   if (e.altKey) {

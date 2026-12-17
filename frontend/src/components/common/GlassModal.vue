@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { X } from 'lucide-vue-next'
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { isTopModal, pushModal } from './modalStack'
 
 const props = defineProps<{
   open: boolean
@@ -10,12 +11,36 @@ const props = defineProps<{
 
 const emit = defineEmits<{ close: [] }>()
 
+// 打开期间的栈身份：入栈 / 出栈跟随 open 翻转（open 已关即出栈，不等淡出动画）
+let entry: object | null = null
+let removeFromStack: (() => void) | null = null
+
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && props.open) emit('close')
+  // 每个打开的弹窗都在 window 上监听 keydown，同一次 Esc 全都会收到；
+  // 只有栈顶那层响应，下层不动作（多层叠放时 Esc 逐层关闭）
+  if (e.key === 'Escape' && props.open && entry && isTopModal(entry)) emit('close')
 }
 
+watch(
+  () => props.open,
+  (open) => {
+    if (open && !removeFromStack) {
+      entry = {}
+      removeFromStack = pushModal(entry)
+    } else if (!open && removeFromStack) {
+      removeFromStack()
+      removeFromStack = null
+      entry = null
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  removeFromStack?.()
+})
 </script>
 
 <template>

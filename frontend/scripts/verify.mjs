@@ -149,13 +149,14 @@ await new Promise((r) => setTimeout(r, 400))
 results.settingsVisible = await page.evaluate(() => document.body.innerText.includes('玻璃模糊强度'))
 await page.screenshot({ path: shot('settings') })
 
-// 9–11. 回归三节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示（实现在 verify-regressions.mjs）。
-// 各节跑在独立的隐身上下文里：预置的 localStorage 与请求拦截都随上下文一起销毁，
-// 不影响上面各节、也不会漏到下一遍运行。
+// 9–12. 回归四节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 + 叠放弹窗的 Esc
+// （实现在 verify-regressions.mjs）。各节跑在独立的隐身上下文里：预置的 localStorage 与
+// 请求拦截都随上下文一起销毁，不影响上面各节、也不会漏到下一遍运行。
 const regression = await runRegressionChecks({ browser, check, errors })
 results.pickerChecks = regression.picker
 results.pinsChecks = regression.pins
 results.transferChecks = regression.transfers
+results.escStackChecks = regression.escStack
 
 await browser.close()
 
@@ -175,5 +176,6 @@ const failed =
   !results.settingsVisible ||
   results.pickerChecks.failed > 0 ||
   results.pinsChecks.failed > 0 ||
-  results.transferChecks.failed > 0
+  results.transferChecks.failed > 0 ||
+  results.escStackChecks.failed > 0
 process.exit(failed ? 1 : 0)

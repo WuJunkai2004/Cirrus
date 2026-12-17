@@ -1,5 +1,5 @@
-// 无头回归三节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示。
-// 由 verify.mjs 在原有各节之后调用（这三组检查源自修复三个界面 bug 时的实测脚本）。
+// 无头回归四节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 + 叠放弹窗的 Esc。
+// 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
 //
 // 手法：对页面拦截 /api/files/list，用一棵假目录树应答（延迟可控，用来模拟慢网），
 // 不依赖 mock 的数据、也不碰任何真实后端。
@@ -653,10 +653,167 @@ async function transfersSection(browser, check, errors) {
   return { total, failed }
 }
 
-// 入口：依次跑三节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
+// ---------- 第四节：叠放弹窗的 Esc ----------
+// 曾经的 bug：同步任务编辑器上叠开「选择云端文件夹」后按 Esc，两层一起关。
+// 现在的约定：Esc 只关最上面一层，再按一次才关下一层（判定在 GlassModal 的弹窗栈）。
+// 界面上真实存在的两层组合就是这一处（编辑器是视图级弹窗，选择器是 dialogs store 的
+// 弹窗；store 同一时间只放一个弹窗，store 弹窗之间叠不开，属性上再开确认框并不存在）。
+async function escStackSection(browser, check, errors) {
+  console.log('—— 回归：叠放弹窗的 Esc ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, 'Esc叠放', hit, errors)
+    installFakeTree(page) // 选择器要加载目录列表，假树应答
+
+    // 两层弹窗的可见性：编辑器 h2 = 新建同步任务，选择器 h2 = 选择云端文件夹
+    const snap = () =>
+      page.evaluate(() => ({
+        editor: [...document.querySelectorAll('h2')].some((h) => h.textContent.trim() === '新建同步任务'),
+        picker: [...document.querySelectorAll('h2')].some((h) => h.textContent.trim() === '选择云端文件夹'),
+      }))
+
+    async function clickButton(text, root = 'button') {
+      const handle = await page.evaluateHandle(
+        (t, r) =>
+          [...document.querySelectorAll(r)].find((b) => b.textContent.trim() === t || b.title === t) ?? null,
+        text,
+        root,
+      )
+      const el = handle.asElement()
+      if (!el) throw new Error(`找不到按钮：${text}`)
+      await el.click()
+    }
+
+    // 进同步页 → 新建任务 → 点云盘输入框旁的按钮叠开选择器
+    async function openEditor() {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await clickButton('同步', 'aside button')
+      await clickButton('新建同步任务')
+      return waitFor(snap, (s) => s.editor && !s.picker, '编辑器打开')
+    }
+    const openPicker = () =>
+      page
+        .evaluate(() => {
+          const input = document.querySelector('input[placeholder="/备份"]')
+          input.parentElement.querySelector('button').click()
+        })
+        .then(() => waitFor(snap, (s) => s.editor && s.picker, '选择器叠开'))
+
+    try {
+      let s = await openEditor()
+      s = await openPicker()
+      hit('E1 编辑器上叠开选择器：两层同时可见', s.editor && s.picker, JSON.stringify(s))
+      await page.screenshot({ path: tmpShot('esc-stack-two.png') })
+
+      await page.keyboard.press('Escape')
+      s = await waitFor(snap, (s) => !s.picker, '第一层 Esc 生效')
+      hit('E2 Esc 只关最上面一层：选择器关了、编辑器还在', !s.picker && s.editor, JSON.stringify(s))
+      await page.screenshot({ path: tmpShot('esc-stack-one.png') })
+
+      await page.keyboard.press('Escape')
+      s = await waitFor(snap, (s) => !s.editor, '第二层 Esc 生效')
+      hit('E3 再按 Esc：编辑器才关', !s.picker && !s.editor, JSON.stringify(s))
+
+      // 再开关一遍：确认出栈没有残留（残留会让单层弹窗的 Esc 失灵或一次连关多层）
+      s = await openEditor()
+      s = await openPicker()
+      hit('E4 重开后两层照常叠放', s.editor && s.picker, JSON.stringify(s))
+      await page.keyboard.press('Escape')
+      s = await waitFor(snap, (s) => !s.picker && s.editor, '重开后第一层 Esc')
+      hit('E5 重开后 Esc 仍只关选择器', s.editor && !s.picker, JSON.stringify(s))
+      await page.keyboard.press('Escape')
+      s = await waitFor(snap, (s) => !s.editor, '重开后第二层 Esc')
+      hit('E6 重开后逐层关到全闭：栈无残留', !s.editor && !s.picker, JSON.stringify(s))
+
+      // E7–E9：弹窗开着时底下窗格快捷键不动作。双击文件行打开预览后焦点仍留在行上，
+      // 曾经的既有行为：Esc 关预览的同时清空选区，Delete 在预览盖着时照常弹删除确认。
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, {
+        timeout: 30000,
+      })
+      const deletePosts = [] // POST /api/files/delete 记录，E8 断言零请求
+      page.on('request', (req) => {
+        try {
+          if (new URL(req.url()).pathname === '/api/files/delete' && req.method() === 'POST') deletePosts.push(1)
+        } catch {
+          /* 页面已离开 */
+        }
+      })
+      // 真实双击（原因见 dblClickAt 注释）：第一次按下置选区，dblclick 打开预览。
+      // 先双击进「文档」再点面包屑回根：导航会触发 focusRoot 把键盘焦点落到窗格根
+      // （点击行不改变焦点），这样按 Delete / Esc 的 keydown 才会到达根元素——
+      // 否则焦点停在 body 上，守卫与否都不会触发，E8/E9 会假绿。
+      const drow = await page.$('[data-file-item="文档"]')
+      if (!drow) throw new Error('找不到行：文档')
+      const dc = await center(drow)
+      await dblClickAt(page, dc.x, dc.y)
+      await page.waitForFunction(
+        () => [...document.querySelectorAll('.no-scrollbar button')].some((b) => b.textContent.trim() === '根目录'),
+        { timeout: 15000 },
+      )
+      await page.evaluate(() => {
+        const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
+          [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录'),
+        )
+        ;[...bar.querySelectorAll('button')].find((b) => b.textContent.trim() === '根目录').click()
+      })
+      await page.waitForFunction(() => document.querySelector('[data-file-item="a.txt"]'), { timeout: 15000 })
+      const prow = await page.$('[data-file-item="a.txt"]')
+      if (!prow) throw new Error('找不到行：a.txt')
+      const pc = await center(prow)
+      await dblClickAt(page, pc.x, pc.y)
+      // 预览弹窗（h2 = 文件名）、删除确认框（h2 含「删除」）、当前选中的行、焦点位置
+      const fsSnap = () =>
+        page.evaluate(() => ({
+          preview: [...document.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'a.txt'),
+          confirm: [...document.querySelectorAll('h2')].some((h) => h.textContent.includes('删除')),
+          selected: [...document.querySelectorAll('[data-file-item].selected')].map((el) =>
+            el.getAttribute('data-file-item'),
+          ),
+          focusInPane: document.activeElement?.hasAttribute('data-pane-root') === true,
+        }))
+      const f7 = await waitFor(fsSnap, (f) => f.preview, '预览打开')
+      hit(
+        'E7 双击文件行打开预览：预览开着、焦点在窗格根、选区仍是该文件',
+        f7.focusInPane && f7.selected.join() === 'a.txt',
+        JSON.stringify(f7),
+      )
+      await page.screenshot({ path: tmpShot('esc-stack-preview.png') })
+
+      await page.keyboard.press('Delete')
+      await sleep(400)
+      const f8 = await fsSnap()
+      hit(
+        'E8 预览开着按 Delete：预览还在、不弹确认框、不发删除请求',
+        f8.preview && !f8.confirm && deletePosts.length === 0,
+        `${JSON.stringify(f8)} | 删除请求 ${deletePosts.length} 次`,
+      )
+
+      await page.keyboard.press('Escape')
+      const f9 = await waitFor(fsSnap, (f) => !f.preview, 'Esc 关闭预览')
+      hit('E9 Esc 只关预览：选区保持不变', !f9.preview && !f9.confirm && f9.selected.join() === 'a.txt', JSON.stringify(f9))
+    } catch (e) {
+      hit('脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('esc-stack-error.png') }).catch(() => {})
+    }
+  })
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
+// 入口：依次跑四节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
   const pins = await pinsSection(browser, check, errors)
   const transfers = await transfersSection(browser, check, errors)
-  return { picker, pins, transfers }
+  const escStack = await escStackSection(browser, check, errors)
+  return { picker, pins, transfers, escStack }
 }
