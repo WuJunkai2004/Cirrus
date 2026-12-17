@@ -1,10 +1,13 @@
 // 无头浏览器验证：需要 mock server (13901) + vite dev (5173) 已启动。
 // 用法：node scripts/verify.mjs
+// 前端地址可用 CIRRUS_VERIFY_BASE 覆盖（默认 http://127.0.0.1:5173 不变）。
 import puppeteer from 'puppeteer-core'
 import { existsSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runRegressionChecks } from './verify-regressions.mjs'
+
+const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace(/\/+$/, '')
 
 const CHROME_PATHS = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -43,7 +46,7 @@ const check = (name, ok, detail = '') =>
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? '  — ' + detail : ''}`)
 
 // 1. 首页
-await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle2', timeout: 30000 })
+await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 30000 })
 await page.waitForSelector('#app *', { timeout: 10000 })
 await new Promise((r) => setTimeout(r, 800))
 results.title = await page.title()
@@ -149,8 +152,8 @@ await new Promise((r) => setTimeout(r, 400))
 results.settingsVisible = await page.evaluate(() => document.body.innerText.includes('玻璃模糊强度'))
 await page.screenshot({ path: shot('settings') })
 
-// 9–13. 回归五节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新
+// 9–14. 回归六节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页
 // （实现在 verify-regressions.mjs）。各节跑在独立的隐身上下文里：预置的 localStorage 与
 // 请求拦截都随上下文一起销毁，不影响上面各节、也不会漏到下一遍运行。
 const regression = await runRegressionChecks({ browser, check, errors })
@@ -159,6 +162,7 @@ results.pinsChecks = regression.pins
 results.transferChecks = regression.transfers
 results.escStackChecks = regression.escStack
 results.uploadChecks = regression.upload
+results.viewsChecks = regression.views
 
 await browser.close()
 
@@ -180,5 +184,6 @@ const failed =
   results.pinsChecks.failed > 0 ||
   results.transferChecks.failed > 0 ||
   results.escStackChecks.failed > 0 ||
-  results.uploadChecks.failed > 0
+  results.uploadChecks.failed > 0 ||
+  results.viewsChecks.failed > 0
 process.exit(failed ? 1 : 0)

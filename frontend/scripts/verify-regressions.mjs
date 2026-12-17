@@ -1,5 +1,5 @@
-// 无头回归五节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新。
+// 无头回归六节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页。
 // 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
 //
 // 手法：对页面拦截 /api/files/list，用一棵假目录树应答（延迟可控，用来模拟慢网），
@@ -13,7 +13,8 @@ import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-const BASE = 'http://127.0.0.1:5173'
+// 页面地址：默认 vite dev(5173)；可用 CIRRUS_VERIFY_BASE 指向别的前端端口（去掉末尾多余的 /）
+const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace(/\/+$/, '')
 // 临时截图目录：只在排查失败时看，不进仓库（系统临时目录，不依赖用户名）
 const TMP_SHOT_DIR = join(tmpdir(), 'cirrus-verify')
 const tmpShot = (name) => {
@@ -1392,12 +1393,429 @@ async function uploadSection(browser, check, errors) {
   return { total, failed }
 }
 
-// 入口：依次跑五节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
+// ---------- 第六节：图片页与回收站页（GalleryView / RecycleView） ----------
+// 两页刚按「工作区类」形态改版（悬浮玻璃卡 + 固定页头 + 滚动区）。对着 mock 的基础
+// 形态（不设 CIRRUS_MOCK_RICH）锁定改版后的形态与行为：图片页 5 项（4 图 + 1 视频
+// /视频/演示.mp4），回收站 115 条、默认一页 100。三个场景各开独立的隐身上下文：
+// - 图片页基本形态：页头与格子数（mock 的 /api/gallery 曾因遍历 Map 的写法一直返回
+//   空，「5 个格子」这条把它锁住）、卡片几何（四周各 8px）、分段筛选、筛选跨视图保留、
+//   点格子开预览；
+// - 月份标题吸顶：基础数据只有一个月份、滚不动，用请求拦截把 /api/gallery 换成两个
+//   月份的假数据，滚动后第二个月份标题要吸在滚动区顶缘；
+// - 回收站：吸顶列头与行共用同一套列模板（四列左缘逐列对齐）、选择 / Ctrl+A / 空白
+//   清除、游标翻页、剩余天数胶囊分档；Delete 只验证「会弹确认框」（Esc 关掉，绝不
+//   点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）。
+async function viewsSection(browser, check, errors) {
+  console.log('—— 回归：图片页与回收站页 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+
+  // 侧栏入口：aside nav 里的六个视图按钮都带 title（文字在缩起态不渲染，按 title 找）
+  const goView = (page, label) =>
+    page.evaluate((t) => {
+      const btn = document.querySelector(`aside nav button[title="${t}"]`)
+      if (!btn) throw new Error(`找不到侧栏入口：${t}`)
+      btn.click()
+    }, label)
+
+  // 工作区卡（两页同一形态）：main > 视图根 div > section.cirrus-glass；
+  // 标题条是 main 的前一个兄弟元素（其他视图的标题条不属于 main）
+  const CARD = 'main > div > section.cirrus-glass'
+
+  // 吸顶验证用的假 /api/gallery：两个月份各 30 张（2026-12 在前，接口按修改时间倒序）。
+  // modified 直接给「YYYY-MM-DD HH:MM:SS」，store 按 modified.slice(0, 7) 分组，与真实
+  // 后端的格式一致
+  const FAKE_GALLERY = (() => {
+    const out = []
+    const push = (month, i) => {
+      const name = `${month}-${String(i + 1).padStart(2, '0')}.jpg`
+      out.push({
+        path: `/相册/${name}`,
+        parent: '/相册',
+        name,
+        size: 1024 * 1024,
+        modified: `${month}-${String((i % 28) + 1).padStart(2, '0')} 10:00:00`,
+        media: 'image',
+      })
+    }
+    for (let i = 0; i < 30; i++) push('2026-12', i)
+    for (let i = 0; i < 30; i++) push('2026-11', i)
+    return out
+  })()
+
+  // —— 场景一：图片页基本形态（对着 mock） ——
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '图片页', hit, errors)
+
+    const gsnap = () =>
+      page.evaluate((cardSel) => {
+        const card = document.querySelector(cardSel)
+        const header = card?.querySelector('.gallery-header')
+        const segs = [...(header?.querySelectorAll('.gallery-seg-item') ?? [])]
+        const aside = document.querySelector('aside')
+        const bar = document.querySelector('main')?.previousElementSibling
+        let geo = null
+        if (card && aside && bar) {
+          const c = card.getBoundingClientRect()
+          geo = {
+            left: c.left - aside.getBoundingClientRect().right,
+            top: c.top - bar.getBoundingClientRect().bottom,
+            right: window.innerWidth - c.right,
+            bottom: window.innerHeight - c.bottom,
+          }
+        }
+        return {
+          title: header?.querySelector('h2')?.textContent.trim() ?? null,
+          pills: [...(header?.querySelectorAll('span') ?? [])]
+            .map((s) => s.textContent.replace(/\s+/g, ' ').trim())
+            .filter(Boolean),
+          activeSeg: segs.find((s) => s.classList.contains('active'))?.textContent.trim() ?? null,
+          // 只数 .gallery-month 里的格子：骨架屏的占位格子不在月份节里
+          cells: card?.querySelectorAll('.gallery-month .gallery-cell').length ?? 0,
+          badges: card?.querySelectorAll('.gallery-month .gallery-badge').length ?? 0,
+          geo,
+        }
+      }, CARD)
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await goView(page, '图片')
+      await page.waitForFunction(
+        (cardSel) => document.querySelectorAll(`${cardSel} .gallery-month .gallery-cell`).length > 0,
+        { timeout: 20000 },
+        CARD,
+      )
+      let s = await gsnap()
+      hit('V1 页头标题「图片」', s.title === '图片', s.title)
+      hit('V1 数量胶囊「5 项」（mock /api/gallery 不再返回空）', s.pills.includes('5 项'), JSON.stringify(s.pills))
+      hit('V2 格子数 = 5（4 图 + 1 视频）', s.cells === 5, `实际 ${s.cells}`)
+      await page.screenshot({ path: tmpShot('views-gallery.png') })
+
+      // 卡片几何：四周各离侧栏 / 标题条 / 窗口边 8px（视图根 p-2 pt-0 + main 的 pt-2）
+      hit('V3 卡片左缘 = 侧栏右缘 + 8', s.geo != null && Math.abs(s.geo.left - 8) <= 1, JSON.stringify(s.geo))
+      hit('V3 卡片上缘 = 标题条下缘 + 8', s.geo != null && Math.abs(s.geo.top - 8) <= 1, JSON.stringify(s.geo))
+      hit('V3 卡片右缘距视口右缘 8', s.geo != null && Math.abs(s.geo.right - 8) <= 1, JSON.stringify(s.geo))
+      hit('V3 卡片下缘距视口下缘 8', s.geo != null && Math.abs(s.geo.bottom - 8) <= 1, JSON.stringify(s.geo))
+
+      // 分段筛选（状态在 store 里，切换是纯前端过滤，不发请求）
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.gallery-seg-item')].find((b) => b.textContent.trim() === '视频')
+        if (!btn) throw new Error('找不到分段筛选：视频')
+        btn.click()
+      })
+      s = await waitFor(gsnap, (x) => x.cells === 1, '筛选「视频」生效')
+      hit('V4 分段筛选「视频」：只剩 1 个格子', s.cells === 1, `实际 ${s.cells}`)
+      hit('V4 视频格子带角标', s.badges === 1, `实际 ${s.badges}`)
+      hit('V4 数量胶囊变「1 项」', s.pills.includes('1 项'), JSON.stringify(s.pills))
+
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.gallery-seg-item')].find((b) => b.textContent.trim() === '图片')
+        if (!btn) throw new Error('找不到分段筛选：图片')
+        btn.click()
+      })
+      s = await waitFor(gsnap, (x) => x.cells === 4, '筛选「图片」生效')
+      hit('V5 分段筛选「图片」：4 个格子', s.cells === 4, `实际 ${s.cells}`)
+      hit('V5 数量胶囊变「4 项」', s.pills.includes('4 项'), JSON.stringify(s.pills))
+      hit('V5 「图片」段处于激活态', s.activeSeg === '图片', s.activeSeg)
+
+      // 切到 files 视图再切回：筛选保留在 store 里（会话内）
+      await goView(page, '个人云')
+      await goView(page, '图片')
+      s = await waitFor(gsnap, (x) => x.cells > 0, '切回图片视图渲染完成')
+      hit('V6 切走再切回：筛选仍是「图片」（4 格）', s.activeSeg === '图片' && s.cells === 4, `${s.activeSeg} | ${s.cells} 格`)
+
+      // 预览：点格子打开（GlassModal 传送到 body 的 fixed inset-0 覆盖层），Esc 关闭
+      await page.evaluate(() => document.querySelector('.gallery-month .gallery-cell[title="风景.jpg"]')?.click())
+      // waitForFunction 超时会抛错：转成布尔值再交给 hit，失败时报的是这条用例自己的名字
+      const previewOpened = await page
+        .waitForFunction(() => !!document.querySelector('body > div.fixed.inset-0'), { timeout: 5000 })
+        .then(
+          () => true,
+          () => false,
+        )
+      hit('V7 点格子打开预览', previewOpened)
+      await page.screenshot({ path: tmpShot('views-gallery-preview.png') })
+      await page.keyboard.press('Escape')
+      const previewClosed = await page
+        .waitForFunction(() => !document.querySelector('body > div.fixed.inset-0'), { timeout: 5000 })
+        .then(
+          () => true,
+          () => false,
+        )
+      hit('V7 Esc 关闭预览', previewClosed)
+    } catch (e) {
+      hit('图片页：脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('views-gallery-error.png') }).catch(() => {})
+    }
+  })
+
+  // —— 场景二：月份标题吸顶（拦截 /api/gallery 造两个月份的数据） ——
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '图片页吸顶', hit, errors)
+    page.setRequestInterception(true)
+    page.on('request', (req) => {
+      const url = new URL(req.url())
+      try {
+        if (url.pathname === '/api/gallery')
+          return req.respond({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ items: FAKE_GALLERY, dirs: 8, truncated: false }),
+          })
+      } catch {
+        /* 页面已离开，响应无人接 */
+      }
+      return req.continue()
+    })
+
+    // 吸顶状态：第二个月份标题相对滚动区顶缘的偏差 + computed sticky
+    const ssnap = () =>
+      page.evaluate((cardSel) => {
+        const card = document.querySelector(cardSel)
+        const cont = card?.querySelector('.overflow-y-auto')
+        const secs = [...(card?.querySelectorAll('.gallery-month') ?? [])]
+        const t2 = secs[1]?.querySelector('.gallery-month-title')
+        if (!cont || !t2) return null
+        const cs = getComputedStyle(t2)
+        return {
+          months: secs.length,
+          cells: card.querySelectorAll('.gallery-month .gallery-cell').length,
+          t2Label: t2.textContent.replace(/\s+/g, ' ').trim(),
+          scrollTop: cont.scrollTop,
+          diff: t2.getBoundingClientRect().top - cont.getBoundingClientRect().top,
+          position: cs.position,
+          top: cs.top,
+        }
+      }, CARD)
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await goView(page, '图片')
+      await page.waitForFunction(
+        (cardSel) => document.querySelectorAll(`${cardSel} .gallery-month .gallery-cell`).length > 0,
+        { timeout: 20000 },
+        CARD,
+      )
+      let s = await ssnap()
+      hit('V8 两个月份数据生效：2 个分节、60 个格子', s.months === 2 && s.cells === 60, `${s.months} 节 ${s.cells} 格`)
+      hit('V8 第二个分节是 11 月', s.t2Label.includes('11 月'), s.t2Label)
+      hit('V9 月份标题 position: sticky 且 top: 0px', s.position === 'sticky' && s.top === '0px', `${s.position} | ${s.top}`)
+      await page.screenshot({ path: tmpShot('views-gallery-months.png') })
+
+      // 滚动到第二个月份标题吸住为止：content-visibility 的估算高度会让一次滚动不准，
+      // 按实测偏差逐步逼近（每次把 scrollTop 加上「标题顶 - 容器顶」），偏差 ≤ 2px 视为吸住
+      for (let i = 0; i < 40 && s && Math.abs(s.diff) > 2; i++) {
+        await page.evaluate(
+          (args) => {
+            const cont = document.querySelector(`${args.cardSel} .overflow-y-auto`)
+            if (cont) cont.scrollTop += args.diff
+          },
+          { cardSel: CARD, diff: s.diff },
+        )
+        await sleep(60)
+        s = await ssnap()
+      }
+      s = await ssnap()
+      hit(
+        'V9 滚动后第二个月份标题吸顶在滚动区顶缘',
+        s != null && Math.abs(s.diff) <= 2 && s.scrollTop > 0,
+        JSON.stringify(s),
+      )
+      await page.screenshot({ path: tmpShot('views-gallery-sticky.png') })
+    } catch (e) {
+      hit('图片页吸顶：脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('views-sticky-error.png') }).catch(() => {})
+    }
+  })
+
+  // —— 场景三：回收站页（对着 mock：115 条，默认一页 100） ——
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '回收站页', hit, errors)
+    const deletePosts = [] // POST /api/recycle/delete 记录：确认框只许弹、不许发请求
+    page.on('request', (req) => {
+      try {
+        if (new URL(req.url()).pathname === '/api/recycle/delete' && req.method() === 'POST') deletePosts.push(1)
+      } catch {
+        /* 页面已离开 */
+      }
+    })
+
+    const rsnap = () =>
+      page.evaluate((cardSel) => {
+        const card = document.querySelector(cardSel)
+        const header = card?.querySelector('header')
+        const head = card?.querySelector('[data-recycle-head]')
+        const rows = [...(card?.querySelectorAll('[data-recycle-row]') ?? [])]
+        const pills = [...(header?.querySelectorAll('span') ?? [])]
+          .map((s) => s.textContent.replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+        return {
+          title: header?.querySelector('h2')?.textContent.trim() ?? null,
+          pills,
+          selected: pills.find((t) => t.startsWith('已选')) ?? null,
+          headCols: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.textContent.trim()),
+          headLefts: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.getBoundingClientRect().left),
+          firstLefts: rows[0] ? [...rows[0].children].map((c) => c.getBoundingClientRect().left) : [],
+          rows: rows.length,
+          more: [...(card?.querySelectorAll('button') ?? [])].some(
+            (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多',
+          ),
+          actions: [...(header?.querySelectorAll('button') ?? [])]
+            .filter((b) => ['还原', '彻底删除'].includes(b.textContent.replace(/\s+/g, ' ').trim()))
+            .map((b) => ({ t: b.textContent.replace(/\s+/g, ' ').trim(), disabled: b.disabled })),
+        }
+      }, CARD)
+
+    // 某行的剩余天数格（最后一格）：有天数是胶囊 span，null 是「—」
+    const remainOf = (name) =>
+      page.evaluate(
+        (args) => {
+          const row = document.querySelector(`${args.cardSel} [data-recycle-row][title="${args.name}"]`)
+          if (!row) return null
+          const cell = row.lastElementChild
+          const pill = cell.querySelector('span')
+          return { text: cell.textContent.trim(), cls: pill?.getAttribute('class') ?? '' }
+        },
+        { cardSel: CARD, name },
+      )
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await goView(page, '回收站')
+      await page.waitForFunction(
+        (cardSel) => document.querySelectorAll(`${cardSel} [data-recycle-row]`).length > 0,
+        { timeout: 20000 },
+        CARD,
+      )
+      await sleep(200)
+      let s = await rsnap()
+      hit('V10 页头标题「回收站」', s.title === '回收站', s.title)
+      hit('V10 数量胶囊「100 项」（默认一页 100）', s.pills.includes('100 项'), JSON.stringify(s.pills))
+      hit('V11 行数 = 100', s.rows === 100, `实际 ${s.rows}`)
+      hit(
+        'V12 吸顶列头四列：名称 / 大小 / 删除时间 / 剩余',
+        s.headCols.join(',') === '名称,大小,删除时间,剩余',
+        s.headCols.join(','),
+      )
+      const skew =
+        s.headLefts.length === 4 && s.firstLefts.length === 4
+          ? Math.max(...s.headLefts.map((l, i) => Math.abs(l - s.firstLefts[i])))
+          : NaN
+      hit('V13 列头与第一行的四列左缘逐列相等', skew <= 1, `最大偏差 ${skew.toFixed(2)}px`)
+      await page.screenshot({ path: tmpShot('views-recycle.png') })
+
+      // 选择：点第一行 → 「已选 1 项」、动作按钮可用
+      const row = await page.$(`${CARD} [data-recycle-row]`)
+      const rb = await row.boundingBox()
+      await page.mouse.click(rb.x + rb.width / 2, rb.y + rb.height / 2)
+      s = await waitFor(rsnap, (x) => x.selected === '已选 1 项', '点一行选中')
+      hit('V14 点一行：出现「已选 1 项」', s.selected === '已选 1 项', s.selected)
+      hit(
+        'V14 选中后「还原」「彻底删除」可用',
+        s.actions.length === 2 && s.actions.every((a) => !a.disabled),
+        JSON.stringify(s.actions),
+      )
+
+      // Ctrl+A 全选：键盘事件要焦点在滚动容器上才会到达视图的 keydown 处理器
+      await page.evaluate((cardSel) => document.querySelector(`${cardSel} .overflow-y-auto`)?.focus(), CARD)
+      await page.keyboard.down('Control')
+      await page.keyboard.press('a')
+      await page.keyboard.up('Control')
+      s = await waitFor(rsnap, (x) => x.selected === '已选 100 项', 'Ctrl+A 全选')
+      hit('V15 Ctrl+A：全选 100 项', s.selected === '已选 100 项', s.selected)
+
+      // 点第一行左侧 12px 的空白（行列表的内边距，属于包裹层而不是行）→ 选区清空
+      await page.mouse.click(rb.x - 6, rb.y + rb.height / 2)
+      s = await waitFor(rsnap, (x) => x.selected === null, '点空白清除选区')
+      hit('V16 点空白处：「已选」消失', s.selected === null, s.selected)
+
+      // 游标翻页：mock 共 115 条，加载更多后到头、按钮消失
+      await page.evaluate((cardSel) => {
+        const btn = [...document.querySelector(cardSel).querySelectorAll('button')].find(
+          (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多',
+        )
+        if (!btn) throw new Error('找不到按钮：加载更多')
+        btn.click()
+      }, CARD)
+      s = await waitFor(rsnap, (x) => x.rows === 115, '加载更多')
+      hit('V17 「加载更多」后行数 = 115', s.rows === 115, `实际 ${s.rows}`)
+      hit('V17 数量胶囊变「115 项」', s.pills.includes('115 项'), JSON.stringify(s.pills))
+      hit('V17 没有更多页：「加载更多」消失', !s.more)
+
+      // 剩余天数胶囊分档：1~7 警示色、>7 灰、null 显示「—」（mock 的具名条目里都有）
+      const r3 = await remainOf('旧项目归档')
+      hit(
+        'V18 remaining_days=3 的行：胶囊「3 天」带警示色',
+        r3 != null && r3.text === '3 天' && r3.cls.includes('text-warning'),
+        JSON.stringify(r3),
+      )
+      const r13 = await remainOf('demo-old.mp3')
+      hit(
+        'V18 remaining_days=13 的行：胶囊「13 天」为灰色档',
+        r13 != null && r13.text === '13 天' && r13.cls.includes('text-dim') && !r13.cls.includes('text-warning'),
+        JSON.stringify(r13),
+      )
+      const rnull = await remainOf('壁纸-旧.webp')
+      hit(
+        'V18 remaining_days=null 的行：显示「—」',
+        rnull != null && rnull.text === '—' && rnull.cls.includes('text-faint'),
+        JSON.stringify(rnull),
+      )
+      await page.screenshot({ path: tmpShot('views-recycle-more.png') })
+
+      // Delete 只验证「会弹确认框」：Esc 关掉，绝不点「彻底删除」，也不发删除请求
+      await page.evaluate((cardSel) => {
+        const r = document.querySelector(`${cardSel} [data-recycle-row][title="旧项目归档"]`)
+        if (!r) throw new Error('找不到行：旧项目归档')
+        r.click()
+        document.querySelector(`${cardSel} .overflow-y-auto`)?.focus()
+      }, CARD)
+      await page.keyboard.press('Delete')
+      const confirmShown = await page
+        .waitForFunction(
+          () => [...document.querySelectorAll('h2')].some((h) => h.textContent.includes('彻底删除 1 项')),
+          { timeout: 5000 },
+        )
+        .then(
+          () => true,
+          () => false,
+        )
+      hit('V19 Delete 弹「彻底删除 1 项？」确认框', confirmShown)
+      await page.screenshot({ path: tmpShot('views-recycle-confirm.png') })
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(
+        () => ![...document.querySelectorAll('h2')].some((h) => h.textContent.includes('彻底删除 1 项')),
+        { timeout: 5000 },
+      )
+      hit('V19 Esc 关掉确认框，未发删除请求', deletePosts.length === 0, `删除请求 ${deletePosts.length} 次`)
+    } catch (e) {
+      hit('回收站页：脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('views-recycle-error.png') }).catch(() => {})
+    }
+  })
+
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
+// 入口：依次跑六节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
   const pins = await pinsSection(browser, check, errors)
   const transfers = await transfersSection(browser, check, errors)
   const escStack = await escStackSection(browser, check, errors)
   const upload = await uploadSection(browser, check, errors)
-  return { picker, pins, transfers, escStack, upload }
+  const views = await viewsSection(browser, check, errors)
+  return { picker, pins, transfers, escStack, upload, views }
 }
