@@ -75,10 +75,11 @@ onMounted(() => {
     <SideBar />
 
     <div class="relative z-[1] flex min-h-0 min-w-0 flex-1 flex-col">
-      <!-- files：右侧整列一张连续玻璃卡，激活标签与下方内容相连 -->
+      <!-- files：右侧整列一张连续玻璃卡，激活标签与下方内容相连。卡面四周留白（含与侧栏之间的
+           一道空隙，是悬浮的样子）；其他视图的标题条紧接侧栏右缘、不留空隙 -->
       <div
         v-if="ui.view === 'files'"
-        class="cirrus-glass mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-none rounded-b-2xl"
+        class="cirrus-glass ml-2 mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-none rounded-b-2xl"
       >
         <TitleBar />
         <FilesWorkspace />
