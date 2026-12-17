@@ -37,25 +37,38 @@ async function parseErrorBody(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message)
 }
 
+/** 在途 API 请求数：供前端自更新判断「有请求没跑完，先别重载」 */
+let inFlight = 0
+
+/** 当前在途的 API 请求数（SSE 与图片加载不经过 http，不计入） */
+export function apiInFlight(): number {
+  return inFlight
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response
+  inFlight += 1
   try {
-    res = await fetch(path, init)
-  } catch {
-    const msg = '网络请求失败：无法连接到 Cirrus 后端'
-    useToastStore().error(msg)
-    throw new ApiError(0, 'network', msg)
+    let res: Response
+    try {
+      res = await fetch(path, init)
+    } catch {
+      const msg = '网络请求失败：无法连接到 Cirrus 后端'
+      useToastStore().error(msg)
+      throw new ApiError(0, 'network', msg)
+    }
+    if (!res.ok) {
+      const err = await parseErrorBody(res)
+      // 409 冲突由调用方走「覆盖重试」交互，不弹全局 toast
+      if (!err.isConflict) useToastStore().error(err.message)
+      throw err
+    }
+    if (res.status === 204) return undefined as T
+    const ct = res.headers.get('content-type') ?? ''
+    if (!ct.includes('json')) return (await res.text()) as unknown as T
+    return (await res.json()) as T
+  } finally {
+    inFlight -= 1
   }
-  if (!res.ok) {
-    const err = await parseErrorBody(res)
-    // 409 冲突由调用方走「覆盖重试」交互，不弹全局 toast
-    if (!err.isConflict) useToastStore().error(err.message)
-    throw err
-  }
-  if (res.status === 204) return undefined as T
-  const ct = res.headers.get('content-type') ?? ''
-  if (!ct.includes('json')) return (await res.text()) as unknown as T
-  return (await res.json()) as T
 }
 
 export const http = {

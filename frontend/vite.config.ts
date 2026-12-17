@@ -14,6 +14,9 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      // 注册由 src/composables/useAppUpdate.ts 通过 virtual:pwa-register 接管，
+      // 不再向 index.html 注入 registerSW.js
+      injectRegister: null,
       includeAssets: ['favicon.svg'],
       manifest: {
         name: 'Cirrus',

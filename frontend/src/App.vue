@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue'
+import { startAppUpdate } from './composables/useAppUpdate'
 import { startTransferNotify } from './composables/useTransferNotify'
 import { useAuthStore } from './stores/auth'
 import { useSettingsStore } from './stores/settings'
@@ -34,6 +35,7 @@ onMounted(() => {
   void auth.refresh()
   transfer.connect()
   startTransferNotify()
+  const stopAppUpdate = startAppUpdate()
 
   // 账号状态静默刷新：token 到期时间只在后台自动续期后才变化
   const refreshAuth = () => {
@@ -49,6 +51,7 @@ onMounted(() => {
   onBeforeUnmount(() => {
     window.clearInterval(authTimer)
     window.removeEventListener('focus', refreshAuth)
+    stopAppUpdate()
   })
 })
 </script>

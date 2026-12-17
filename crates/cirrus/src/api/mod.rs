@@ -101,12 +101,29 @@ async fn fallback(req: Request) -> Response {
     let rel = path.trim_start_matches('/');
     if !rel.is_empty()
         && let Some(file) = Assets::get(rel) {
-            return static_file(file.data, rel, "public, max-age=3600");
+            return static_file(file.data, rel, cache_control_for(rel));
         }
     match Assets::get("index.html") {
         Some(file) => static_file(file.data, "index.html", "no-cache"),
         None => placeholder_page(),
     }
+}
+
+/// 静态资源的缓存策略：
+/// - `sw.js` / `registerSW.js` / `manifest.webmanifest` / `index.html` 不带哈希、内容会随每次
+///   前端构建变化，必须 `no-cache`——Service Worker 的更新检查与页面入口要立即看到新版本；
+/// - 带哈希的文件名（`assets/*`、workbox 运行时 `workbox-*.js`）内容一变文件名就变，
+///   可长缓存 + `immutable`；
+/// - 其余文件（图标等）保持原来的 `max-age=3600`。
+fn cache_control_for(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name == "sw.js" || name == "registerSW.js" || name == "manifest.webmanifest" || name == "index.html" {
+        return "no-cache";
+    }
+    if path.starts_with("assets/") || (name.starts_with("workbox-") && name.ends_with(".js")) {
+        return "public, max-age=31536000, immutable";
+    }
+    "public, max-age=3600"
 }
 
 fn static_file(data: Cow<'static, [u8]>, path: &str, cache_control: &'static str) -> Response {
@@ -141,4 +158,41 @@ fn placeholder_page() -> Response {
         html,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_control_for;
+
+    #[test]
+    fn no_cache_for_unhashed_entry_files() {
+        assert_eq!(cache_control_for("sw.js"), "no-cache");
+        assert_eq!(cache_control_for("registerSW.js"), "no-cache");
+        assert_eq!(cache_control_for("manifest.webmanifest"), "no-cache");
+        assert_eq!(cache_control_for("index.html"), "no-cache");
+    }
+
+    #[test]
+    fn long_cache_for_hashed_file_names() {
+        assert_eq!(
+            cache_control_for("assets/index-tuR5ZfWS.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for("assets/index-B0WEfk4s.css"),
+            "public, max-age=31536000, immutable"
+        );
+        // workbox 运行时带内容哈希，但在 dist 根目录
+        assert_eq!(
+            cache_control_for("workbox-9c191d2f.js"),
+            "public, max-age=31536000, immutable"
+        );
+    }
+
+    #[test]
+    fn unchanged_policy_for_other_files() {
+        assert_eq!(cache_control_for("favicon.svg"), "public, max-age=3600");
+        assert_eq!(cache_control_for("pwa-512x512.png"), "public, max-age=3600");
+        assert_eq!(cache_control_for("maskable-512x512.png"), "public, max-age=3600");
+    }
 }
