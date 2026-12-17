@@ -86,6 +86,7 @@ async fn run_download(
     let file_target = dir.join(&name);
     // 先按单文件下载；目录会得到 UnsupportedDownloadDirectory，再走递归 + 打包。
     match client
+        .personal()
         .download_with_options(&remote, DownloadOptions::to_path(&file_target))
         .await
     {
@@ -94,6 +95,7 @@ async fn run_download(
             let content_dir = dir.join("_content");
             tokio::fs::create_dir_all(&content_dir).await?;
             client
+                .personal()
                 .download_with_options(
                     &remote,
                     DownloadOptions::to_path(&content_dir).with_recursive(),
@@ -271,7 +273,7 @@ async fn download_one(
     // 先按单文件下载：库内先落临时文件再原子改名，失败不留半个文件；
     // 目录会得到 UnsupportedDownloadDirectory（尚无任何本地写入），再走暂存目录。
     let options = DownloadOptions::to_path(&target);
-    match client.download_with_options(remote, options).await {
+    match client.personal().download_with_options(remote, options).await {
         Ok(()) => {
             replace.commit().await;
             Ok(true)
@@ -305,7 +307,7 @@ async fn download_directory(
     ));
     transfer.register_cleanup(staging.clone());
     let options = DownloadOptions::to_path(&staging).with_recursive();
-    match client.download_with_options(remote, options).await {
+    match client.personal().download_with_options(remote, options).await {
         Ok(()) => {
             // 目标位已被旧目标挪开（或本就空闲）；改名失败按该项失败处理。
             if let Err(e) = tokio::fs::rename(&staging, &replace.target).await {

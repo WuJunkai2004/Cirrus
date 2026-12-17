@@ -82,7 +82,7 @@ pub async fn plan(
     let client = Arc::clone(&client);
     let plan = state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.plan_sync(request))
+            tokio::runtime::Handle::current().block_on(client.personal().plan_sync(request))
         })
         .await??;
     let name = format!(
@@ -228,12 +228,17 @@ pub(crate) fn action_to_json(action: &cloud139::sync::SyncAction) -> Value {
             "path": rel_path,
             "target": target_str(*target),
         }),
-        A::Skip { rel_path } => json!({"action": "skip", "path": rel_path}),
-        A::Conflict { rel_path, reason } => json!({
+        // SyncAction 的变体标了 non_exhaustive，解构一律带 `..` 留出扩展字段。
+        A::Skip { rel_path, .. } => json!({"action": "skip", "path": rel_path}),
+        A::Conflict {
+            rel_path, reason, ..
+        } => json!({
             "action": "conflict",
             "path": rel_path,
             "reason": reason,
         }),
+        // 变体标了 non_exhaustive，跨 crate 匹配要留兜底。
+        _ => json!({"action": "unknown"}),
     }
 }
 
@@ -242,6 +247,8 @@ fn change_str(change: ChangeKind) -> &'static str {
         ChangeKind::New => "new",
         ChangeKind::SizeOrTime => "changed",
         ChangeKind::Verify => "verify",
+        // ChangeKind 标了 non_exhaustive，跨 crate 匹配要留兜底。
+        _ => "changed",
     }
 }
 

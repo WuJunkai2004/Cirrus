@@ -88,6 +88,10 @@ fn classify(err: &ClientError) -> (StatusCode, &'static str) {
         E::FileNotFound => (StatusCode::NOT_FOUND, "not_found"),
         E::TransferStalled(_) => (StatusCode::GATEWAY_TIMEOUT, "stalled"),
         E::UploadIncomplete(_) => (StatusCode::INTERNAL_SERVER_ERROR, "partial"),
+        // 用户请求的下载区间越界（HTTP 416）或区间无效：输入语义错误。
+        E::RangeNotSatisfiable { .. } | E::InvalidRange => {
+            (StatusCode::BAD_REQUEST, "bad_request")
+        }
         // 云端/网络侧故障
         E::Http(_) | E::Api(_) | E::ApiTransient(_) | E::Retried { .. } => {
             (StatusCode::BAD_GATEWAY, "upstream")

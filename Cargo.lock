@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "cloud139"
-version = "4.2.1"
+version = "5.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

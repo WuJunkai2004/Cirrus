@@ -168,8 +168,8 @@ impl AppState {
         if !config.is_token_refresh_due() {
             return Ok((*config).clone());
         }
-        // cloud139 的 future 无法通过 rustc 的 Send 泛化检查（#102472），
-        // 续期请求同样经阻塞线程 + block_on 桥接执行。
+        // cloud139 的 future 在 5.0 已满足 Send（上游有测试锁定），但桥接
+        // 运行模型保持不变：续期请求与其他库调用一样经阻塞线程 + block_on。
         let current = (*config).clone();
         let for_refresh = current.clone();
         // 显式标注：1.92 对该闭包的推断不再收敛（1.88 可省略）。
@@ -219,10 +219,15 @@ impl AppState {
                     let mut page = 1i32;
                     let mut items: Vec<FileItem> = Vec::new();
                     loop {
-                        let mut options = ListOptions::default();
-                        options.page = page;
-                        options.page_size = 500;
-                        let result = client.list_with_options(&dir_owned, options).await?;
+                        // 缩略图直链只有列表响应能提供：4.x 的列表请求总是带
+                        // Small/Large，5.0 改为按需（默认 None），这里显式
+                        // 维持原有行为。
+                        let options = ListOptions::default()
+                            .with_page(page)
+                            .with_page_size(500)
+                            .with_thumbnails(cloud139::ThumbnailMode::Standard);
+                        let result =
+                            client.personal().list_with_options(&dir_owned, options).await?;
                         let path = result.path;
                         let total = result.total;
                         let fetched = result.items.len();
@@ -253,10 +258,11 @@ impl AppState {
 
     /// 把 cloud139 相关调用移交阻塞线程执行。
     ///
-    /// 库的 async 接口 future 含内部闭包，无法通过 rustc 对 `Send` 的
-    /// 泛化推断（长期问题 rust-lang/rust#102472），因此所有调用统一走
-    /// `spawn_blocking` + `Handle::block_on`：闭包只捕获 owned 值
-    /// （Send 检查直接通过），而 `block_on` 对 future 不做 Send 要求。
+    /// 4.x 时库的 async 接口 future 含内部闭包，无法通过 rustc 对 `Send`
+    /// 的泛化推断（rust-lang/rust#102472），当时统一走 `spawn_blocking` +
+    /// `Handle::block_on` 桥接；cloud139 5.0 的 future 已满足 Send，但桥接
+    /// 运行模型保持不变（迁移最小化）：闭包只捕获 owned 值，`block_on`
+    /// 对 future 不做 Send 要求。
     pub async fn blocking<T, F>(&self, job: F) -> ApiResult<T>
     where
         T: Send + 'static,

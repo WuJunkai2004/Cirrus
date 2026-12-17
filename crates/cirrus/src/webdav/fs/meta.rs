@@ -3,26 +3,9 @@
 use std::io::SeekFrom;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
 use cloud139::{EntryKind, FileItem};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavDirEntry, DavMetaData, FsFuture};
-
-/// 139 云端时间由库的 `parse_personal_time` 统一格式化为东八区墙钟
-/// （RFC3339 只截断到秒、不换算时区），因此固定按 +08:00 解释。
-const CST_OFFSET_SECONDS: i32 = 8 * 3600;
-
-/// 解析云端时间字符串为 `SystemTime`；无法识别返回 `None`（调用方退回 Unix 纪元）。
-fn parse_cloud_time(s: &str) -> Option<SystemTime> {
-    let cst = FixedOffset::east_opt(CST_OFFSET_SECONDS)?;
-    if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        let local: DateTime<FixedOffset> = cst.from_local_datetime(&dt).single()?;
-        return Some(local.into());
-    }
-    // 正常不会到这里（库已把带时区的输入格式化成墙钟字符串）；兜底按自带时区解析。
-    let dt = DateTime::parse_from_rfc3339(s).ok()?;
-    Some(dt.into())
-}
 
 /// 计算 seek 后的绝对位置：夹在 `[0, size]` 内（与 `std::fs::File` 一致，
 /// 越界不报错，后续 read 自然遇到 EOF）。
@@ -82,8 +65,10 @@ impl ItemMeta {
         Self {
             name: item.name.clone(),
             is_dir: matches!(item.kind, EntryKind::Folder),
-            size: item.size.max(0) as u64,
-            modified: parse_cloud_time(&item.modified).unwrap_or(UNIX_EPOCH),
+            size: item.size.unwrap_or(0),
+            // 5.0 库已把无时区墙钟按东八区解析成 UTC 时刻（vendored 补丁），
+            // 直接换 SystemTime 即可；缺省退回 Unix 纪元。
+            modified: item.modified.map(SystemTime::from).unwrap_or(UNIX_EPOCH),
             hash: item.content_hash.clone().filter(|h| !h.is_empty()),
         }
     }
@@ -156,38 +141,7 @@ impl DavDirEntry for CloudDirEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-
-    fn cst_time(s: &str) -> Option<SystemTime> {
-        parse_cloud_time(s)
-    }
-
-    #[test]
-    fn parse_cloud_time_treats_wall_clock_as_cst() {
-        // 2026-12-14 23:15:22 东八区 == 15:15:22 UTC。
-        let expected: SystemTime = Utc
-            .with_ymd_and_hms(2026, 12, 14, 15, 15, 22)
-            .unwrap()
-            .into();
-        assert_eq!(cst_time("2026-12-14 23:15:22"), Some(expected));
-    }
-
-    #[test]
-    fn parse_cloud_time_rfc3339_falls_back_to_own_zone() {
-        let cst = cst_time("2026-12-14 23:15:22").unwrap();
-        let rfc = cst_time("2026-12-14T23:15:22+08:00").unwrap();
-        assert_eq!(cst, rfc);
-        // 非东八区的 RFC3339 按自带偏移换算。
-        let utc = cst_time("2026-12-14 15:15:22+00:00").unwrap();
-        assert_eq!(cst, utc);
-    }
-
-    #[test]
-    fn parse_cloud_time_rejects_garbage() {
-        assert_eq!(cst_time(""), None);
-        assert_eq!(cst_time("not a time"), None);
-        assert_eq!(cst_time("2026-12-14"), None);
-    }
+    use crate::util::parse_cloud_time_for_test as parse_wall;
 
     #[test]
     fn resolve_seek_clamps_into_file() {
@@ -216,15 +170,13 @@ mod tests {
 
     #[test]
     fn item_meta_uses_content_hash_as_etag() {
-        let item = FileItem {
-            name: "a.txt".into(),
-            kind: EntryKind::File,
-            size: 5,
-            modified: "2026-12-14 23:15:22".into(),
-            content_hash: Some("abc123".into()),
-            content_hash_algorithm: Some("SHA256".into()),
-            thumbnail_url: None,
-        };
+        let item = FileItem::for_test(
+            "a.txt",
+            EntryKind::File,
+            Some(5),
+            parse_wall("2026-12-14 23:15:22"),
+            Some("abc123"),
+        );
         let meta = ItemMeta::of(&item);
         assert_eq!(meta.len(), 5);
         assert!(!meta.is_dir());
@@ -233,41 +185,35 @@ mod tests {
 
     #[test]
     fn item_meta_falls_back_to_default_etag_format() {
-        let item = FileItem {
-            name: "d".into(),
-            kind: EntryKind::Folder,
-            size: 0,
-            modified: "2026-12-14 23:15:22".into(),
-            content_hash: None,
-            content_hash_algorithm: None,
-            thumbnail_url: None,
-        };
+        let item = FileItem::for_test(
+            "d",
+            EntryKind::Folder,
+            Some(0),
+            parse_wall("2026-12-14 23:15:22"),
+            None,
+        );
         let meta = ItemMeta::of(&item);
         assert!(meta.is_dir());
         let etag = meta.etag().unwrap();
         assert_ne!(etag, "");
         // 目录与空文件只有时间部分；有尺寸的文件是 "<len>-<t>"。
+        // （点号赋值对 non_exhaustive 结构体仍可用。）
         let mut file = item.clone();
         file.kind = EntryKind::File;
-        file.size = 1024;
+        file.size = Some(1024);
         file.content_hash = None;
         let etag = ItemMeta::of(&file).etag().unwrap();
         assert!(etag.starts_with("400-"), "etag = {etag}");
     }
 
     #[test]
-    fn item_meta_clamps_negative_size() {
-        let mut item = FileItem {
-            name: "x".into(),
-            kind: EntryKind::File,
-            size: -5,
-            modified: String::new(),
-            content_hash: None,
-            content_hash_algorithm: None,
-            thumbnail_url: None,
-        };
-        assert_eq!(ItemMeta::of(&item).len(), 0);
-        item.size = 7;
+    fn item_meta_defaults_missing_size_and_time() {
+        // 云端缺 size / 时间时按 0 / Unix 纪元兜底（5.0 的 Option 字段）。
+        let item = FileItem::for_test("x", EntryKind::File, None, None, None);
+        let meta = ItemMeta::of(&item);
+        assert_eq!(meta.len(), 0);
+        assert_eq!(meta.modified().unwrap(), SystemTime::UNIX_EPOCH);
+        let item = FileItem::for_test("x", EntryKind::File, Some(7), None, None);
         assert_eq!(ItemMeta::of(&item).len(), 7);
     }
 }

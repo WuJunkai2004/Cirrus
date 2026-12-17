@@ -71,7 +71,7 @@ pub async fn thumb(
     let thumb_path = state.thumbs_dir.join(format!("{key}.jpg"));
     if !exists(&thumb_path).await {
         // 优先官方缩略图直链（体积小）；失败且是图片才走下载原图缩放。
-        let mut ok = match item.thumbnail_url.as_deref() {
+        let mut ok = match item.thumbnails.preferred() {
             Some(url) if !url.is_empty() => fetch_to_file(url, &thumb_path).await.is_ok(),
             _ => false,
         };
@@ -168,7 +168,7 @@ async fn ensure_cached(
         .blocking(move || {
             tokio::runtime::Handle::current().block_on(async move {
                 let options = DownloadOptions::to_path(&target);
-                client.download_with_options(&remote, options).await
+                client.personal().download_with_options(&remote, options).await
             })
         })
         .await??;
@@ -194,11 +194,14 @@ async fn stat_remote(state: &Arc<AppState>, path: &str) -> ApiResult<FileItem> {
 }
 
 /// 缓存失效键：路径 + 修改时间 + 大小的哈希。
+///
+/// modified 按对外契约格式化成 `YYYY-MM-DD HH:MM:SS` 墙钟、size 按 `u64`
+/// 参与哈希——两者与 4.x 库字段的哈希输入一致，升级后已有磁盘缓存仍然命中。
 fn cache_key(path: &str, item: &FileItem) -> String {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
-    item.modified.hash(&mut hasher);
-    item.size.hash(&mut hasher);
+    crate::util::format_cloud_time(item.modified).hash(&mut hasher);
+    item.size.unwrap_or(0).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 

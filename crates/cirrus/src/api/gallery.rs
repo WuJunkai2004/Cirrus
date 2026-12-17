@@ -63,7 +63,7 @@ struct GalleryEntry {
     path: String,
     parent: String,
     name: String,
-    size: i64,
+    size: u64,
     modified: String,
     media: Media,
 }
@@ -80,8 +80,8 @@ fn collect_media(dir: &str, items: &[FileItem]) -> Vec<GalleryEntry> {
                 path: crate::util::join_remote(dir, &item.name),
                 parent: dir.to_string(),
                 name: item.name.clone(),
-                size: item.size,
-                modified: item.modified.clone(),
+                size: item.size.unwrap_or(0),
+                modified: crate::util::format_cloud_time(item.modified),
                 media,
             })
         })
@@ -89,7 +89,8 @@ fn collect_media(dir: &str, items: &[FileItem]) -> Vec<GalleryEntry> {
 }
 
 /// 按修改时间倒序排序（纯函数）；同一时刻按路径升序。
-/// `modified` 由库统一为 `YYYY-MM-DD HH:MM:SS` 定宽格式，字符串比较即时序。
+/// `modified` 是 `format_cloud_time` 产出的 `YYYY-MM-DD HH:MM:SS` 定宽
+/// 东八区墙钟串，字符串比较即时序。
 fn sort_by_newest(items: &mut [GalleryEntry]) {
     items.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
 }
@@ -212,17 +213,15 @@ mod tests {
 
     use super::*;
 
-    /// 测试用最小条目：`FileItem` 字段全公开，可直接构造。
+    /// 测试用最小条目：`FileItem` 是 non_exhaustive，走库的 `for_test` 构造。
     fn item(name: &str, kind: EntryKind, modified: &str) -> FileItem {
-        FileItem {
-            name: name.to_string(),
+        FileItem::for_test(
+            name,
             kind,
-            size: 123,
-            modified: modified.to_string(),
-            content_hash: None,
-            content_hash_algorithm: None,
-            thumbnail_url: None,
-        }
+            Some(123),
+            crate::util::parse_cloud_time_for_test(modified),
+            None,
+        )
     }
 
     /// 测试用汇总条目：排序只看路径与修改时间。

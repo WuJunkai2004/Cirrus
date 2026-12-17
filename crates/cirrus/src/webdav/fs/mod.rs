@@ -73,7 +73,7 @@ impl CloudFs {
         tracing::info!("WebDAV 删除：{path_arg}");
         cloud_call(&self.state, move |client| {
             tokio::runtime::Handle::current()
-                .block_on(client.remove_with_options(&path_arg, RemoveOptions::recursive()))
+                .block_on(client.personal().remove_with_options(&path_arg, RemoveOptions::recursive()))
         })
         .await?;
         // 照 api/files.rs::delete：父目录与条目自身都要失效。
@@ -110,7 +110,7 @@ impl CloudFs {
         let new_name = plan.first_name.clone();
         cloud_call(&self.state, move |client| {
             tokio::runtime::Handle::current().block_on(
-                client.rename_with_options(&src, &new_name, ConflictOptions::allow_file_conflict()),
+                client.personal().rename_with_options(&src, &new_name, ConflictOptions::allow_file_conflict()),
             )
         })
         .await?;
@@ -120,7 +120,7 @@ impl CloudFs {
         let dest = to_parent.to_string();
         if let Err(e) = cloud_call(&self.state, move |client| {
             tokio::runtime::Handle::current().block_on(
-                client.move_entries_with_options(
+                client.personal().move_entries_with_options(
                     &[moved_src],
                     &dest,
                     ConflictOptions::allow_file_conflict(),
@@ -137,7 +137,7 @@ impl CloudFs {
                 let rollback_name = original_name.clone();
                 if let Err(re) = cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current().block_on(
-                        client.rename_with_options(
+                        client.personal().rename_with_options(
                             &back,
                             &original_name,
                             ConflictOptions::allow_file_conflict(),
@@ -174,7 +174,7 @@ impl CloudFs {
                 let name = final_owned.clone();
                 match cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current()
-                        .block_on(client.rename_with_options(&path, &name, ConflictOptions::allow_file_conflict()))
+                        .block_on(client.personal().rename_with_options(&path, &name, ConflictOptions::allow_file_conflict()))
                 })
                 .await
                 {
@@ -232,10 +232,10 @@ impl CloudFs {
 /// 执行一次云端调用：`state.client()` 取客户端（未登录 → `Forbidden`，
 /// 临期自动续期），移交阻塞线程执行。
 ///
-/// 库的 async future 无法通过 rustc 的 Send 泛化推断（#102472），因此
-/// 闭包体内联库调用 + `block_on`：闭包本身只捕获 owned 值（Send 检查
-/// 直接通过），`block_on` 对 future 不做 Send 要求。闭包返回值类型即
-/// `T`，推断不收敛时在调用点用 turbofish 标注（参考 `api/auth.rs::login`）。
+/// cloud139 5.0 的 future 已满足 Send（上游有测试锁定），但桥接运行模型
+/// 保持不变（迁移最小化）：闭包体内联库调用 + `block_on`，闭包本身只捕获
+/// owned 值。闭包返回值类型即 `T`，推断不收敛时在调用点用 turbofish 标注
+/// （参考 `api/auth.rs::login`）。
 async fn cloud_call<T>(
     state: &Arc<AppState>,
     op: impl FnOnce(Arc<Cloud139>) -> Result<T, ClientError> + Send + 'static,
@@ -338,7 +338,7 @@ impl DavFileSystem for CloudFs {
             let name = util::basename_of(&remote);
             let path = remote;
             cloud_call(&self.state, move |client| {
-                tokio::runtime::Handle::current().block_on(client.mkdir_all(&path))
+                tokio::runtime::Handle::current().block_on(client.personal().mkdir_all(&path))
             })
             .await?;
             self.state.invalidate_dirs(&[&parent]);
@@ -372,7 +372,7 @@ impl DavFileSystem for CloudFs {
                 let src = source.clone();
                 cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current().block_on(
-                        client.rename_with_options(&src, &name, ConflictOptions::allow_file_conflict()),
+                        client.personal().rename_with_options(&src, &name, ConflictOptions::allow_file_conflict()),
                     )
                 })
                 .await?;
@@ -392,7 +392,7 @@ impl DavFileSystem for CloudFs {
                     let src = source.clone();
                     cloud_call(&self.state, move |client| {
                         tokio::runtime::Handle::current().block_on(
-                            client.move_entries_with_options(
+                            client.personal().move_entries_with_options(
                                 &[src],
                                 &dest,
                                 ConflictOptions::allow_file_conflict(),
@@ -437,7 +437,7 @@ impl DavFileSystem for CloudFs {
                 let src = source.clone();
                 cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current().block_on(
-                        client.copy_with_options(
+                        client.personal().copy_with_options(
                             &[src],
                             &dest,
                             ConflictOptions::allow_file_conflict(),

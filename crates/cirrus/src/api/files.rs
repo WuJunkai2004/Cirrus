@@ -47,13 +47,15 @@ pub async fn list(
                     EntryKind::File => "file",
                     // 与前端 FileItem 类型联合（'file' | 'dir'）保持一致。
                     EntryKind::Folder => "dir",
+                    // EntryKind 标了 non_exhaustive，跨 crate 匹配要留兜底。
+                    _ => "file",
                 },
-                "size": item.size,
-                "modified": item.modified,
+                "size": item.size.unwrap_or(0),
+                "modified": crate::util::format_cloud_time(item.modified),
                 "content_hash": item.content_hash,
                 "content_hash_algorithm": item.content_hash_algorithm,
                 // 官方 CDN 缩略图直链（预签名有时效，每次列目录刷新）
-                "thumb_url": item.thumbnail_url,
+                "thumb_url": item.thumbnails.preferred(),
             })
         })
         .collect();
@@ -84,7 +86,7 @@ pub async fn mkdir(
     let client = state.client().await?;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.mkdir_all(&path))
+            tokio::runtime::Handle::current().block_on(client.personal().mkdir_all(&path))
         })
         .await??;
     state.invalidate_dirs(&[&parent]);
@@ -126,7 +128,7 @@ pub async fn rename(
     state
         .blocking(move || {
             tokio::runtime::Handle::current()
-                .block_on(client.rename_with_options(&source, &target_name, conflict))
+                .block_on(client.personal().rename_with_options(&source, &target_name, conflict))
         })
         .await??;
     state.invalidate_dirs(&[&parent]);
@@ -172,8 +174,9 @@ pub async fn move_entries(
     let sources = dto.sources;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(client.move_entries_with_options(&sources, &target_dir, ConflictOptions::default()))
+            tokio::runtime::Handle::current().block_on(
+                client.personal().move_entries_with_options(&sources, &target_dir, ConflictOptions::default()),
+            )
         })
         .await??;
     let refs: Vec<&str> = inv.iter().map(String::as_str).collect();
@@ -224,7 +227,7 @@ pub async fn copy(
     state
         .blocking(move || {
             tokio::runtime::Handle::current()
-                .block_on(client.copy_with_options(&sources, &target_dir, conflict))
+                .block_on(client.personal().copy_with_options(&sources, &target_dir, conflict))
         })
         .await??;
     state.invalidate_dirs(&[&affected]);
@@ -260,7 +263,8 @@ pub async fn delete(
     let name = crate::util::basename_of(&own);
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.remove_with_options(&path, options))
+            tokio::runtime::Handle::current()
+                .block_on(client.personal().remove_with_options(&path, options))
         })
         .await??;
     state.invalidate_dirs(&[&parent, &own]);

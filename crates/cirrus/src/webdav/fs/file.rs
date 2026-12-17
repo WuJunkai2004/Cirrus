@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use bytes::{Buf, Bytes};
-use cloud139::{ClientError, OpenedFile, RemoveOptions, UploadOptions};
+use cloud139::{ClientError, OpenFileOptions, OpenedFile, RemoveOptions, UploadOptions};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavFile, DavMetaData, FsError, FsFuture, OpenOptions};
 use futures::{Stream, StreamExt};
@@ -217,13 +217,18 @@ impl CloudFile {
                 let path = remote.to_string();
                 // 显式标注：1.92 对该闭包的推断不再收敛（1.88 可省略）。
                 let opened: OpenedFile = cloud_call(&fs.state, move |client| {
-                    tokio::runtime::Handle::current()
-                        .block_on(client.open_file(&path, Some((pos, end))))
+                    tokio::runtime::Handle::current().block_on(
+                        client
+                            .personal()
+                            .open_file_with_options(&path, OpenFileOptions::range(pos..=end)),
+                    )
                 })
                 .await?;
-                let mut body = opened.body;
-                // 云端忽略 Range 返回了整文件：偏移不大就顺序丢弃，否则放弃。
-                if !opened.partial && pos > 0 {
+                // 云端忽略 Range 返回了整文件（content_range 为 None）：偏移不大就
+                // 顺序丢弃，否则放弃。先取判断再 pin，避免和 move 冲突。
+                let whole_file = opened.content_range().is_none();
+                let mut body: DownloadStream = Box::pin(opened);
+                if whole_file && pos > 0 {
                     if pos > SKIP_LIMIT {
                         tracing::warn!("云端忽略 Range，放弃 {remote} 偏移 {pos} 处的读取");
                         return Err(FsError::GeneralFailure);
@@ -300,7 +305,7 @@ async fn upload_staged_inner(
             let path = remote.to_string();
             cloud_call(&fs.state, move |client| {
                 tokio::runtime::Handle::current().block_on(
-                    client.remove_with_options(&path, RemoveOptions::recursive()),
+                    client.personal().remove_with_options(&path, RemoveOptions::recursive()),
                 )
             })
             .await?;
@@ -312,14 +317,15 @@ async fn upload_staged_inner(
     let target = parent.to_string();
     cloud_call(&fs.state, move |client| {
         tokio::runtime::Handle::current()
-            .block_on(client.upload_with_options(&temp, &target, UploadOptions::default()))
+            .block_on(client.personal().upload_with_options(&temp, &target, UploadOptions::default()))
     })
     .await?;
     Ok(())
 }
 
 /// 把云端文件的整文件下载流写到暂存文件（名字已按目标名清理）。
-/// 落盘字节数与 `open_file` 报告的长度不符时报错：宁可失败，不上传残缺文件。
+/// 库能给出响应长度时校验落盘字节数与之相符：宁可失败，不上传残缺文件；
+/// 长度未知时由库的流内置校验兜底（不足 / 超过预期长度会中途报错）。
 pub(super) async fn download_to_staging(
     state: &Arc<AppState>,
     remote: &str,
@@ -327,14 +333,14 @@ pub(super) async fn download_to_staging(
 ) -> Result<(), FsError> {
     let path = remote.to_string();
     let opened: OpenedFile = cloud_call(state, move |client| {
-        tokio::runtime::Handle::current().block_on(client.open_file(&path, None))
+        tokio::runtime::Handle::current().block_on(client.personal().open_file(&path))
     })
     .await?;
-    let expected = opened.content_length;
+    let expected = opened.content_length();
     let mut file = tokio::fs::File::create(&staging.temp)
         .await
         .map_err(local_io_err)?;
-    let mut body = opened.body;
+    let mut body: DownloadStream = Box::pin(opened);
     let mut written = 0u64;
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(fs_err_of)?;
@@ -343,7 +349,9 @@ pub(super) async fn download_to_staging(
     }
     file.flush().await.map_err(local_io_err)?;
     drop(file);
-    if written != expected {
+    if let Some(expected) = expected
+        && written != expected
+    {
         tracing::warn!(
             "WebDAV 中转下载不完整：{remote} 预期 {expected} 字节，实得 {written}"
         );

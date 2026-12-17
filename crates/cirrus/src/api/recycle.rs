@@ -62,7 +62,7 @@ pub async fn list(
     let page = state
         .blocking(move || {
             tokio::runtime::Handle::current()
-                .block_on(client.recycle_list_page(cursor.as_deref(), limit))
+                .block_on(client.personal().recycle_list_page(cursor.as_deref(), limit))
         })
         .await??;
     let items: Vec<Value> = page
@@ -96,7 +96,7 @@ pub async fn restore(
     let ids = dto.ids;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.recycle_restore(&ids))
+            tokio::runtime::Handle::current().block_on(client.personal().recycle_restore(&ids))
         })
         .await??;
     // 还原的条目会回到各自的原目录：整体清掉列表缓存，并解除相关墓碑。
@@ -114,7 +114,7 @@ pub async fn delete(
     let ids = dto.ids;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.recycle_delete(&ids))
+            tokio::runtime::Handle::current().block_on(client.personal().recycle_delete(&ids))
         })
         .await??;
     Ok(Json(json!({ "ok": true, "task_id": null })))

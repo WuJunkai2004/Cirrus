@@ -173,15 +173,7 @@ mod tests {
     use cloud139::EntryKind;
 
     fn item(name: &str) -> FileItem {
-        FileItem {
-            name: name.to_string(),
-            kind: EntryKind::File,
-            size: 0,
-            modified: String::new(),
-            content_hash: None,
-            content_hash_algorithm: None,
-            thumbnail_url: None,
-        }
+        FileItem::for_test(name, EntryKind::File, Some(0), None, None)
     }
 
     fn names_of(items: &[FileItem]) -> Vec<&str> {

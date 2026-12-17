@@ -325,6 +325,8 @@ impl ActionCounts {
                 SyncAction::Delete { .. } => counts.deleted += 1,
                 SyncAction::Skip { .. } => counts.skipped += 1,
                 SyncAction::CreateDir { .. } | SyncAction::Conflict { .. } => {}
+                // 变体标了 non_exhaustive，跨 crate 匹配要留兜底。
+                _ => {}
             }
         }
         counts
@@ -405,7 +407,7 @@ async fn generate_plan(
     let cloud_dir = def.cloud_dir.clone();
     let plan: SyncPlan = state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.plan_sync(request))
+            tokio::runtime::Handle::current().block_on(client.personal().plan_sync(request))
         })
         .await?
         .map_err(ApiError::from)
@@ -488,7 +490,7 @@ pub async fn build_preview(
     let cloud_dir = task.def.cloud_dir.clone();
     let plan: SyncPlan = state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.plan_sync(request))
+            tokio::runtime::Handle::current().block_on(client.personal().plan_sync(request))
         })
         .await?
         .map_err(ApiError::from)

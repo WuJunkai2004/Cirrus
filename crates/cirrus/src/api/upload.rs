@@ -266,6 +266,7 @@ async fn run_upload(
     options.force = force;
     for item in items.iter() {
         client
+            .personal()
             .upload_with_options(&item.temp, &remote_dir, options)
             .await?;
     }
@@ -299,6 +300,7 @@ async fn run_local_upload(
     let mut options = UploadOptions::default();
     options.force = force;
     client
+        .personal()
         .upload_with_options(&local, &remote_dir, options)
         .await?;
     // 解除目标目录的墓碑：目录上传不知道会创建哪些名字，解除整棵树
