@@ -78,6 +78,42 @@ addFile('/音乐/无损.flac', 40 * 1024 * 1024, 6)
 // /视频
 addFile('/视频/演示.mp4', 120 * 1024 * 1024, 1.1)
 
+// 富数据（仅 CIRRUS_MOCK_RICH=1 时生效）：/相册 多月份媒体，让图片页有多个月份分节可看。
+// 不设该变量时种子树与基础形态完全一致（冒烟脚本依赖）。
+if (process.env.CIRRUS_MOCK_RICH === '1') {
+  addDir('/相册', 0.4)
+  addDir('/相册/2025 夏', 0.5)
+  /** 与 file() 相同，但直接指定 modified（贴近真实后端的 `YYYY-MM-DD HH:MM:SS` 格式） */
+  const fileAt = (name, size, modified) => ({ name, kind: 'file', size, modified, content_hash: `hash-${name}` })
+  const addFileAt = (path, size, modified) => {
+    ensureDir(parentOf(path)).set(baseName(path), fileAt(baseName(path), size, modified))
+  }
+  // 7 个月份分节：2026-12 最多，往前到 2025-07；共 84 项、其中视频 10 个
+  const plan = [
+    { month: '2026-12', count: 30, videos: 3 },
+    { month: '2026-11', count: 14, videos: 2 },
+    { month: '2026-10', count: 10, videos: 1 },
+    { month: '2026-09', count: 8, videos: 1 },
+    { month: '2026-08', count: 7, videos: 1 },
+    { month: '2026-07', count: 6, videos: 1 },
+    { month: '2025-07', count: 9, videos: 1, dir: '/相册/2025 夏' },
+  ]
+  const exts = ['jpg', 'png', 'jpg', 'heic', 'jpg', 'gif', 'png', 'jpg', 'heic', 'jpg']
+  let seq = 0
+  for (const p of plan) {
+    for (let i = 0; i < p.count; i++) {
+      seq += 1
+      const isVideo = i < p.videos
+      const ext = isVideo ? 'mp4' : exts[seq % exts.length]
+      const name = isVideo ? `视频_${String(seq).padStart(2, '0')}.mp4` : `照片_${String(seq).padStart(2, '0')}.${ext}`
+      const at = (n) => String(n).padStart(2, '0')
+      const day = at(((i * 3) % 28) + 1)
+      const modified = `${p.month}-${day} ${at(8 + (seq % 12))}:${at((seq * 7) % 60)}:00`
+      addFileAt(`${p.dir ?? '/相册'}/${name}`, (1.2 + (seq % 7)) * 1024 * 1024, modified)
+    }
+  }
+}
+
 let loggedIn = true
 const account = 'mock_user@139.com'
 
@@ -241,6 +277,28 @@ function tinyPng(r, g, b) {
     chunk('IDAT', deflateSync(raw)),
     chunk('IEND', Buffer.alloc(0)),
   ])
+}
+
+// 缩略图占位：按 path 哈希出确定色相的 SVG 渐变（同一 path 每次结果一样），看得出网格效果
+function hashHue(path) {
+  let h = 5381
+  for (let i = 0; i < path.length; i++) h = ((h * 33) ^ path.charCodeAt(i)) >>> 0
+  return h % 360
+}
+function thumbSvg(path) {
+  const hue = hashHue(path)
+  const hue2 = (hue + 26) % 360
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">` +
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+    `<stop offset="0" stop-color="hsl(${hue} 60% 68%)"/>` +
+    `<stop offset="1" stop-color="hsl(${hue2} 55% 46%)"/>` +
+    `</linearGradient></defs>` +
+    `<rect width="300" height="300" fill="url(#g)"/>` +
+    // 柔和高光
+    `<ellipse cx="86" cy="64" rx="190" ry="120" fill="hsl(${hue} 85% 94%)" opacity="0.3"/>` +
+    `</svg>`
+  )
 }
 
 // ---------- HTTP ----------
@@ -569,7 +627,7 @@ const server = createServer(async (req, res) => {
       const items = []
       for (const [dir, list] of dirs) {
         if (root !== '/' && dir !== root && !dir.startsWith(root === '/' ? '/' : `${root}/`)) continue
-        for (const it of list) {
+        for (const it of list.values()) {
           if (it.kind === 'dir') continue
           const media = mediaOf(it.name)
           if (media) items.push({ path: `${dir === '/' ? '' : dir}/${it.name}`, parent: dir, name: it.name, size: it.size, modified: it.modified, media })
@@ -663,10 +721,17 @@ const server = createServer(async (req, res) => {
       if (typeof body.password === 'string' && body.password) webdav.password_set = true
       return ok(res, webdavStatus())
     }
-    if (p === '/api/thumb' || p === '/api/preview') {
+    // ---------- 缩略图 / 预览 ----------
+    // 缩略图：按 path 哈希色相的 SVG 占位（预览接口行为保持不变）
+    if (p === '/api/thumb') {
+      const path = q.get('path') || ''
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' })
+      return res.end(thumbSvg(path))
+    }
+    if (p === '/api/preview') {
       const path = q.get('path') || ''
       const isText = /\.(txt|md|csv)$/i.test(path)
-      if (isText && p === '/api/preview') {
+      if (isText) {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
         return res.end(`Cirrus mock 预览内容：${path}\n这是一个用于验证文本预览的示例文件。\n`.repeat(8))
       }

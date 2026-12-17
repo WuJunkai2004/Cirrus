@@ -11,6 +11,9 @@ export interface GalleryMonth {
   items: GalleryItem[]
 }
 
+/** 页头分段筛选 */
+export type GalleryFilter = 'all' | 'image' | 'video'
+
 /** 60 秒内不重复请求（stale-while-revalidate 由刷新按钮强制） */
 const TTL = 60 * 1000
 
@@ -23,13 +26,20 @@ export const useGalleryStore = defineStore('gallery', {
     truncated: false,
     /** 最近一次成功加载的时间戳；0 = 从未加载 */
     loadedAt: 0,
+    /** 分段筛选；切到别的视图再回来时保留（仅会话内） */
+    filter: 'all' as GalleryFilter,
   }),
   getters: {
+    /** 当前筛选下的条目：月份分组、数量胶囊、预览翻页都基于它 */
+    filtered(state): GalleryItem[] {
+      if (state.filter === 'all') return state.items
+      return state.items.filter((it) => it.media === state.filter)
+    },
     /** 按月份分组：`modified` 形如 `YYYY-MM-DD HH:MM:SS`，前 7 位即月份 */
-    months(state): GalleryMonth[] {
+    months(): GalleryMonth[] {
       const out: GalleryMonth[] = []
       const byKey = new Map<string, GalleryMonth>()
-      for (const it of state.items) {
+      for (const it of this.filtered) {
         const key = it.modified.slice(0, 7)
         let m = byKey.get(key)
         if (!m) {
@@ -41,10 +51,10 @@ export const useGalleryStore = defineStore('gallery', {
       }
       return out
     },
-    /** path → 全表下标（预览翻页用） */
-    indexOf(state): Record<string, number> {
+    /** path → 筛选结果下标（预览翻页用，只在当前筛选内翻） */
+    indexOf(): Record<string, number> {
       const map: Record<string, number> = {}
-      state.items.forEach((it, i) => {
+      this.filtered.forEach((it, i) => {
         if (!(it.path in map)) map[it.path] = i
       })
       return map

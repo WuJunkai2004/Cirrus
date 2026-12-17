@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RefreshCw, Trash2, Undo2 } from 'lucide-vue-next'
 import { recycleApi } from '../../api/recycle'
 import type { RecycleItem } from '../../api/types'
@@ -68,6 +68,25 @@ async function loadMore() {
   }
 }
 
+// ---------- 展示辅助 ----------
+/** 是否显示吸顶列头：有内容，或首次加载中（骨架行与列头共用同一套列模板） */
+const showHead = computed(() => items.value.length > 0 || (loading.value && !items.value.length))
+
+/** 剩余天数胶囊的分档样式：>7 灰、1~7 警示、0 今天（红） */
+function remainingClass(days: number): string {
+  if (days <= 0) return 'bg-error/10 text-error'
+  if (days <= 7) return 'bg-warning/12 text-warning'
+  return 'bg-base-content/6 text-dim'
+}
+
+/** 剩余天数胶囊文案；0 天当天到期 */
+function remainingText(days: number): string {
+  return days <= 0 ? '今天' : `${days} 天`
+}
+
+/** 骨架行名称条的宽度，按行循环取用（避免 8 条齐刷刷） */
+const skeletonWidths = ['42%', '58%', '36%', '50%', '44%', '62%', '38%', '54%']
+
 // ---------- 选择 ----------
 function onItemClick(e: MouseEvent, it: RecycleItem, idx: number) {
   if (e.shiftKey && anchor.value >= 0) {
@@ -88,6 +107,14 @@ function onItemClick(e: MouseEvent, it: RecycleItem, idx: number) {
 function onBlankClick() {
   selection.value = []
   anchor.value = -1
+}
+
+/** 点列表空白处（行列表内边距 / 滚动容器空区）清空选区；行、按钮、列头除外 */
+function onListClick(e: MouseEvent) {
+  const el = e.target
+  if (!(el instanceof Element)) return
+  if (el.closest('[data-recycle-row], [data-recycle-head], button')) return
+  onBlankClick()
 }
 
 function selectAll() {
@@ -178,103 +205,136 @@ function onKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <div
-    class="h-full overflow-auto p-4 outline-none"
-    tabindex="0"
-    @keydown="onKeydown"
-    @click.self="onBlankClick"
-  >
-    <!-- 顶栏：标题 + 数量 + 动作 -->
-    <div class="flex items-center gap-2 pb-3">
-      <h2 class="flex items-center gap-2 text-sm font-semibold">
-        <Trash2 :size="16" class="text-primary" />
-        回收站
-      </h2>
-      <span v-if="items.length" class="text-sm tabular-nums text-dim">{{ items.length }} 项</span>
-      <div class="flex-1" />
-      <button
-        class="btn btn-ghost btn-sm rounded-[0.625rem]"
-        :disabled="!selection.length"
-        @click="restoreSelection"
-      >
-        <Undo2 :size="14" />
-        还原
-      </button>
-      <button
-        class="btn btn-ghost btn-sm rounded-[0.625rem] text-error"
-        :disabled="!selection.length"
-        @click="confirmDeleteSelection"
-      >
-        <Trash2 :size="14" />
-        彻底删除
-      </button>
-      <button class="icon-btn" title="刷新" @click="reload">
-        <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
-      </button>
-    </div>
-
-    <!-- 加载中 -->
-    <div
-      v-if="loading && !items.length"
-      class="flex h-64 flex-col items-center justify-center gap-3 text-dim"
-    >
-      <RefreshCw :size="22" class="recycle-spinning opacity-60" />
-      <span class="text-sm">加载中…</span>
-    </div>
-
-    <!-- 加载失败 -->
-    <div
-      v-else-if="error && !items.length"
-      class="flex h-64 items-center justify-center text-dim"
-    >
-      <span class="text-sm">加载失败</span>
-    </div>
-
-    <!-- 空状态 -->
-    <div
-      v-else-if="!items.length"
-      class="flex h-64 flex-col items-center justify-center gap-3 text-dim"
-    >
-      <Trash2 :size="28" class="opacity-40" :stroke-width="1.5" />
-      <span class="text-sm">回收站是空的</span>
-    </div>
-
-    <!-- 条目列表 -->
-    <template v-else>
-      <div
-        v-for="(it, idx) in items"
-        :key="it.id"
-        class="file-item grid cursor-default select-none grid-cols-[minmax(0,1fr)_96px_150px_64px] items-center gap-2 rounded-md px-2 py-1 text-sm"
-        :class="{ selected: selection.includes(it.id) }"
-        :title="it.name"
-        @click="onItemClick($event, it, idx)"
-        @contextmenu="onItemMenu($event, it)"
-      >
+  <div class="h-full p-2 pt-0">
+    <section class="cirrus-glass flex h-full flex-col overflow-hidden rounded-2xl">
+      <!-- 页头：标题 + 数量 + 动作 -->
+      <header class="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-base-border px-5">
         <div class="flex min-w-0 items-center gap-2">
-          <KindIcon :name="it.name" :kind="it.is_dir ? 'dir' : 'file'" :size="17" />
-          <span class="truncate">{{ it.name }}</span>
+          <Trash2 :size="17" class="shrink-0 text-primary" />
+          <h2 class="text-sm font-semibold">回收站</h2>
+          <span v-if="items.length" class="rounded-full bg-base-content/5 px-2 py-0.5 text-xs text-dim tabular-nums">
+            {{ items.length }} 项
+          </span>
+          <span v-if="selection.length" class="rounded-full bg-primary/12 px-2 py-0.5 text-xs text-primary tabular-nums">
+            已选 {{ selection.length }} 项
+          </span>
         </div>
-        <div class="text-right text-xs text-dim">
-          <span v-if="!it.is_dir" class="tabular-nums">{{ formatBytes(it.size) }}</span>
-          <span v-else>—</span>
+        <div class="flex shrink-0 items-center gap-1">
+          <button
+            class="btn btn-ghost btn-sm rounded-[0.625rem]"
+            :disabled="!selection.length"
+            @click="restoreSelection"
+          >
+            <Undo2 :size="14" />
+            还原
+          </button>
+          <button
+            class="btn btn-ghost btn-sm rounded-[0.625rem] text-error"
+            :disabled="!selection.length"
+            @click="confirmDeleteSelection"
+          >
+            <Trash2 :size="14" />
+            彻底删除
+          </button>
+          <button class="icon-btn" title="刷新" @click="reload">
+            <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
+          </button>
         </div>
-        <div class="truncate text-xs text-dim" :title="it.trashed_at">{{ formatShortTime(it.trashed_at) }}</div>
-        <div v-if="it.remaining_days != null" class="text-right text-xs tabular-nums text-dim">
-          {{ it.remaining_days }} 天
-        </div>
-      </div>
+      </header>
 
-      <!-- 游标翻页 -->
-      <div v-if="nextCursor" class="flex justify-center pt-2">
-        <button
-          class="btn btn-ghost btn-sm rounded-[0.625rem]"
-          :disabled="loadingMore"
-          @click="loadMore"
-        >
-          加载更多
-        </button>
+      <!-- 列表区：列头吸顶，行列表上下各留 8px -->
+      <div
+        class="min-h-0 flex-1 overflow-y-auto outline-none"
+        tabindex="0"
+        @keydown="onKeydown"
+        @click="onListClick"
+      >
+        <!-- 吸顶列头（有内容或首次加载中才显示） -->
+        <div v-if="showHead" data-recycle-head class="recycle-head border-b border-base-border">
+          <div class="recycle-grid mx-3 h-9 items-center px-2 text-xs text-faint">
+            <span class="truncate">名称</span>
+            <span class="text-right">大小</span>
+            <span class="truncate">删除时间</span>
+            <span class="text-right">剩余</span>
+          </div>
+        </div>
+
+        <!-- 首次加载：骨架行 + 扫光 -->
+        <div v-if="loading && !items.length" class="py-2">
+          <div v-for="i in 8" :key="i" class="recycle-grid mx-3 h-9 items-center px-2">
+            <div class="recycle-skel h-2.5 rounded-full" :style="{ width: skeletonWidths[(i - 1) % skeletonWidths.length] }" />
+            <div class="recycle-skel ml-auto h-2.5 w-10 rounded-full" />
+            <div class="recycle-skel h-2.5 w-24 rounded-full" />
+            <div class="recycle-skel ml-auto h-2.5 w-9 rounded-full" />
+          </div>
+        </div>
+
+        <!-- 加载失败 -->
+        <div v-else-if="error && !items.length" class="flex h-full flex-col items-center justify-center gap-3">
+          <div class="flex size-14 items-center justify-center rounded-full bg-error/10 text-error">
+            <Trash2 :size="26" :stroke-width="1.5" />
+          </div>
+          <span class="text-sm font-medium">加载失败</span>
+          <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="reload">重试</button>
+        </div>
+
+        <!-- 空状态 -->
+        <div v-else-if="!items.length" class="flex h-full flex-col items-center justify-center gap-3">
+          <div class="flex size-14 items-center justify-center rounded-full bg-base-content/6 text-dim">
+            <Trash2 :size="26" :stroke-width="1.5" />
+          </div>
+          <span class="text-sm font-medium">回收站是空的</span>
+        </div>
+
+        <!-- 条目列表 -->
+        <template v-else>
+          <div class="py-2">
+            <div
+              v-for="(it, idx) in items"
+              :key="it.id"
+              data-recycle-row
+              class="recycle-grid file-item mx-3 h-9 cursor-default select-none items-center px-2 text-sm"
+              :class="{ selected: selection.includes(it.id) }"
+              :title="it.name"
+              @click="onItemClick($event, it, idx)"
+              @contextmenu="onItemMenu($event, it)"
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <KindIcon :name="it.name" :kind="it.is_dir ? 'dir' : 'file'" :size="17" />
+                <span class="truncate">{{ it.name }}</span>
+              </div>
+              <div class="text-right text-xs text-dim tabular-nums">
+                <span v-if="!it.is_dir">{{ formatBytes(it.size) }}</span>
+                <span v-else>—</span>
+              </div>
+              <div class="truncate text-xs text-dim" :title="it.trashed_at">{{ formatShortTime(it.trashed_at) }}</div>
+              <div class="flex justify-end">
+                <span
+                  v-if="it.remaining_days != null"
+                  class="flex h-[18px] items-center rounded-full px-2 text-[11px] tabular-nums"
+                  :class="remainingClass(it.remaining_days)"
+                >
+                  {{ remainingText(it.remaining_days) }}
+                </span>
+                <span v-else class="text-xs text-faint">—</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 游标翻页 -->
+          <div v-if="nextCursor" class="my-3 flex justify-center">
+            <button
+              class="btn btn-ghost btn-sm rounded-[0.625rem]"
+              :disabled="loadingMore"
+              @click="loadMore"
+            >
+              <span v-if="loadingMore" class="loading loading-spinner loading-xs" />
+              <template v-else>加载更多</template>
+            </button>
+          </div>
+        </template>
       </div>
-    </template>
+    </section>
   </div>
 </template>
 
@@ -285,6 +345,48 @@ function onKeydown(e: KeyboardEvent) {
 @keyframes recycle-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* 表格列模板：列头 / 行 / 骨架共用同一套，保证四列左右边缘对齐。
+   列间距 16px：「大小」右对齐、「删除时间」左对齐，两个列头之间才不至于挤成一句 */
+.recycle-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 150px 72px;
+  gap: 1rem;
+}
+
+/* 列头吸顶：浮层级的不透明底 + 模糊，盖住滚过的行 */
+.recycle-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--color-base-100) var(--app-glass-strong-alpha, 88%), transparent);
+  backdrop-filter: blur(var(--app-blur));
+}
+
+/* 骨架条与扫光 */
+.recycle-skel {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-base-content) 6%, transparent);
+}
+.recycle-skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--color-base-content) 10%, transparent),
+    transparent
+  );
+  animation: recycle-shimmer 1.4s linear infinite;
+}
+@keyframes recycle-shimmer {
+  to {
+    transform: translateX(100%);
   }
 }
 </style>
