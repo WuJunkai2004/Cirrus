@@ -4,8 +4,11 @@
 // 配合 vite dev：CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
 import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
+import { join } from 'node:path'
 
 const PORT = Number(process.env.CIRRUS_MOCK_PORT) || 13901
+// 真实后端的数据目录在 %LOCALAPPDATA%\cirrus；这里按本机环境拼，不写死某个用户名
+const LOCAL_DATA = join(process.env.LOCALAPPDATA ?? process.env.HOME ?? '.', 'cirrus')
 
 // ---------- 内存文件树 ----------
 // dirs: Map<dirPath, Map<name, item>>
@@ -532,11 +535,11 @@ const server = createServer(async (req, res) => {
       return ok(res, {
         version: '0.1.0-mock',
         port: PORT,
-        cache_dir: 'C:\\Users\\user\\AppData\\Local\\cirrus\\cache',
+        cache_dir: join(LOCAL_DATA, 'cache'),
         logged_in: loggedIn,
         tray: process.platform === 'win32',
         app_installed: false,
-        log_path: 'C:\\Users\\user\\AppData\\Local\\cirrus\\logs\\cirrus.log',
+        log_path: join(LOCAL_DATA, 'logs', 'cirrus.log'),
       })
     }
     if (p === '/api/system/clear-cache' && req.method === 'POST') return ok(res)

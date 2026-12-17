@@ -19,11 +19,13 @@ import { fileURLToPath } from 'node:url'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC = path.resolve(HERE, '../public') // frontend/public
 const TRAY_DIR = path.resolve(HERE, '../../crates/cirrus/assets') // 托盘图标 / ICO
-const REF_PNG = 'C:/Users/user/AppData/Local/Temp/opencode/logo/a-2.png' // 参考图（只读）
+const CHECK16_DIR = path.resolve(HERE, '../../logo') // 对照图输出（仓库 logo/ 目录，整个目录已被 gitignore）
+const CHECK_DIR = CHECK16_DIR
+// 参考图（只读）：设计 logo 时给的原稿，放在 logo/a-2.png；不存在就跳过全尺寸对照图
+const REF_PNG = path.join(CHECK16_DIR, 'a-2.png')
 const REF_NATIVE = 2048 // 参考图原始边长（对照图缩放用）
-const CHECK_DIR = 'C:/Users/user/AppData/Local/Temp/opencode/logo' // 对照图输出
-const CHECK16_DIR = path.resolve(HERE, '../../logo') // 16px 小尺寸对照图（仓库 logo/ 目录）
-const BUILD_DIR = 'C:/Users/user/AppData/Local/Temp/opencode/icons-build' // 中间 PNG
+// 中间 PNG 落在系统临时目录：不进仓库，也不依赖某个用户名
+const BUILD_DIR = path.join(tmpdir(), 'cirrus-icons-build')
 const COMPARE_DIR = path.join(tmpdir(), 'cirrus-icon-optical') // 光学摆位对照（--compare，不写仓库）
 
 // ---------- 找本机 Chrome / Edge（写法同 diag-ui.mjs）----------
@@ -327,6 +329,9 @@ async function main() {
   const argv = process.argv.slice(2)
   mkdirSync(BUILD_DIR, { recursive: true })
   mkdirSync(CHECK_DIR, { recursive: true })
+  // logo/ 靠目录自带的 .gitignore 排除（内容只有 *，本身不进仓库）；全新克隆里没有它，补上
+  const logoIgnore = path.join(CHECK_DIR, '.gitignore')
+  if (!existsSync(logoIgnore)) writeFileSync(logoIgnore, '*\n')
   mkdirSync(COMPARE_DIR, { recursive: true })
   const profile = mkdtempSync(path.join(tmpdir(), 'cirrus-icons-profile-'))
   const browser = await puppeteer.launch({

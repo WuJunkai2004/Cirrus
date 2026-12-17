@@ -9,12 +9,17 @@
 // - 每节各开一个独立的隐身上下文（createBrowserContext）：预置的 localStorage 与
 //   请求拦截都只活在各自上下文里，节末随上下文一起销毁，不会漏进其他节或下一遍运行；
 // - 本模块新产生的截图一律落在临时目录，不进 frontend/verify-*.png。
-import { resolve } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 const BASE = 'http://127.0.0.1:5173'
-// 临时截图目录：只在排查失败时看，不进仓库
-const TMP_SHOT_DIR = 'C:/Users/user/AppData/Local/Temp/opencode'
-const tmpShot = (name) => resolve(TMP_SHOT_DIR, name)
+// 临时截图目录：只在排查失败时看，不进仓库（系统临时目录，不依赖用户名）
+const TMP_SHOT_DIR = join(tmpdir(), 'cirrus-verify')
+const tmpShot = (name) => {
+  mkdirSync(TMP_SHOT_DIR, { recursive: true })
+  return resolve(TMP_SHOT_DIR, name)
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // 两节共用的假目录树。刻意让「与父目录同名」的嵌套路径（如 /手机图片/手机图片、
