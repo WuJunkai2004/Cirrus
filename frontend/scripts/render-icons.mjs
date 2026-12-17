@@ -4,6 +4,7 @@
 // 用法（在 frontend/ 下）：
 //   node scripts/render-icons.mjs              # 产出全部图标资源（含 16px@1x 五条程序化验收，不通过不写盘）
 //   node scripts/render-icons.mjs --check=1    # 渲染后拼对照图：logo/check-16.png（16px 小尺寸一行）+ check-1.png（全尺寸）
+//   node scripts/render-icons.mjs --compare    # 光学摆位三档对照（外框居中 / 重心校正 50% / 100%）+ Win11 任务栏贴片
 //   node scripts/render-icons.mjs --analyze    # 量参考图：外接框 / 扫描线游程 / 取色
 //
 // 说明：全程只读本地文件、只写仓库内指定产物与 Temp 下的构建目录，
@@ -23,6 +24,7 @@ const REF_NATIVE = 2048 // 参考图原始边长（对照图缩放用）
 const CHECK_DIR = 'C:/Users/user/AppData/Local/Temp/opencode/logo' // 对照图输出
 const CHECK16_DIR = path.resolve(HERE, '../../logo') // 16px 小尺寸对照图（仓库 logo/ 目录）
 const BUILD_DIR = 'C:/Users/user/AppData/Local/Temp/opencode/icons-build' // 中间 PNG
+const COMPARE_DIR = path.join(tmpdir(), 'cirrus-icon-optical') // 光学摆位对照（--compare，不写仓库）
 
 // ---------- 找本机 Chrome / Edge（写法同 diag-ui.mjs）----------
 const CHROME_PATHS = [
@@ -131,10 +133,35 @@ const D_BOTTOM_TRAY = [
   'Z',
 ].join(' ')
 
+// ---------- 光学摆位 ----------
+// 「图标不居中」的根因：外接框其实居中（512 画布实测留白 L40/R42、T75/B76），
+// 但 C 的质量压在厚背一侧，alpha 加权重心横向偏 -7.8%（512 上偏左 40px），肉眼看就是「偏」。
+// 摆位 = 外框居中为底 + 重心向画布中心校正 CENTER_K 档：
+//   K=0   纯外框居中：重心残偏 -7.8%，即用户看到的「偏」；
+//   K=1   纯重心居中：开口一侧留白只剩 ~0.4%，还得整体缩到 91% 才够 4% 下限，外框明显顶边；
+//   K=0.5 重心残偏 -3.9%，四边留白 11.7/4.3/14.3/15.0%，全部 ≥4% 下限，外框只偏 3%。
+// 两套几何（母版 / 小尺寸版）各自量测、各自校正，水平方向落同一相对摆位；
+// 小尺寸版垂直锁定 0（见 renderAll：鼓腹刻意加深填满 16px 的 13 行，垂直没有校正空间）。
+// 母版任一边留白不足画布 4% 时绕画布中心等比缩小到刚好够（当前未触发）。
+// maskable 刻意不参与重心校正：安全区是几何约束，按外框居中（renderAll 写盘前有硬断言把关）。
+const CENTER_K = 0.5 // 重心校正档位（0=纯外框居中，1=纯重心居中）
+const MIN_MARGIN_FRAC = 0.04 // 单边留白下限（占画布比例）
+const PLACE_NONE = { sx: 0, sy: 0, s: 1 } // 不偏移（量测 / maskable 用）
+let placeMaster = PLACE_NONE // renderAll 量测后写入；下面的 svg* 默认带上
+let placeTray = PLACE_NONE
+
+const needPlace = (p) => !!p && (p.sx !== 0 || p.sy !== 0 || p.s !== 1)
+// 平移 + 绕画布中心等比缩放，合成一个 transform（64 单位坐标）
+const placeTransform = (p) =>
+  `translate(${(p.sx + 32 * (1 - p.s)).toFixed(3)} ${(p.sy + 32 * (1 - p.s)).toFixed(3)})` +
+  (p.s !== 1 ? ` scale(${p.s.toFixed(5)})` : '')
+const withPlace = (inner, p) => (needPlace(p) ? `<g transform="${placeTransform(p)}">${inner}</g>` : inner)
+
 // 母版：背脊 + 底部浪尾并作第一条 path（两条互不连通的子路径），上臂 + 卷作第二条
-const svgMaster = () =>
+const svgMaster = (p = placeMaster) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>${gradDef()}</defs>` +
-  `<path d="${D_SPINE} ${D_BOTTOM}" fill="url(#g)"/><path d="${D_ARM}" fill="url(#g)"/></svg>`
+  withPlace(`<path d="${D_SPINE} ${D_BOTTOM}" fill="url(#g)"/><path d="${D_ARM}" fill="url(#g)"/>`, p) +
+  `</svg>`
 
 /** favicon：与托盘同一套几何，渐变 id 换回 `g`。
  * 注意必须 replaceAll：url(#gt) 在两条 path 上各出现一次，
@@ -143,9 +170,10 @@ const svgFavicon = () =>
   `<!-- Cirrus：紫→蓝渐变的波涛卷成 C；小尺寸优化版。重跑 frontend/scripts/render-icons.mjs 可再生成其余尺寸 -->
 ` + svgTray().replaceAll('url(#gt)', 'url(#g)').replaceAll('id="gt"', 'id="g"')
 
-const svgTray = () =>
+const svgTray = (p = placeTray) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>${gradDef('gt')}</defs>` +
-  `<path d="${D_SPINE_TRAY} ${D_BOTTOM_TRAY}" fill="url(#gt)"/><path d="${D_ARM_TRAY}" fill="url(#gt)"/></svg>`
+  withPlace(`<path d="${D_SPINE_TRAY} ${D_BOTTOM_TRAY}" fill="url(#gt)"/><path d="${D_ARM_TRAY}" fill="url(#gt)"/>`, p) +
+  `</svg>`
 
 
 // maskable 两版：浅紫白底 + 渐变 C；品牌紫满幅底 + 白 C。
@@ -167,14 +195,19 @@ async function shootSvg(page, svg, size, outPath) {
   await page.screenshot({ path: outPath, omitBackground: true })
 }
 
-// maskable：页面铺满幅背景色，SVG 居中缩小到安全区
+// maskable：页面铺满幅背景色，SVG 居中缩小到安全区。
+// 根因备注：flex 那几个声明曾写在 body{} 规则外面（少了花括号），整段被 CSS 解析器丢弃，
+// body 退化成普通块、SVG 顶在画布左上角——maskable 长期偏左上就是它。
+// 居中走外框几何（安全区是几何约束，直径 80% 圆），刻意不做重心校正；
+// renderAll 写盘前有「外框中心偏离画布中心 ≤1%」的硬断言把关。
 async function shootMaskable(page, { bg, fill }, size, outPath) {
   await page.setViewport({ width: size, height: size, deviceScaleFactor: 1 })
-  const inner = (fill === 'url(#g)' ? svgMaster() : svgWhite())
+  const inner = (fill === 'url(#g)' ? svgMaster(PLACE_NONE) : svgWhite())
     .replace('<svg ', `<svg width="${MASKABLE_SIZE}" height="${MASKABLE_SIZE}" `)
   await page.setContent(
-    `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0}body{background:${bg};width:${size}px;height:${size}px}` +
-      `display:flex;align-items:center;justify-content:center}svg{display:block}</style>` + inner,
+    `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0}` +
+      `body{background:${bg};width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center}` +
+      `svg{display:block}</style>` + inner,
   )
   await page.screenshot({ path: outPath, omitBackground: false })
 }
@@ -183,6 +216,88 @@ async function shootMaskable(page, { bg, fill }, size, outPath) {
 const svgWhite = () =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">` +
   `<path d="${D_SPINE} ${D_BOTTOM}" fill="#fff"/><path d="${D_ARM}" fill="#fff"/></svg>`
+
+// ---------- 摆位量测（外接框留白 / alpha 加权重心）----------
+// 页内 canvas 读像素：透明 PNG 按 alpha ≥ 32 记入外接框、alpha 作权重；
+// 传 bg 时（maskable 有不透明底色）按「与底色差异 > tol」记外接框、归一化差异作权重。
+// 返回 {W,H,x0,x1,y0,y1,cx,cy}，像素坐标，cx/cy 为加权重心。
+async function readPixels(page, dataUrl, bg = null, tol = 24) {
+  return page.evaluate(async (url, bg, tol) => {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const W = img.naturalWidth
+    const H = img.naturalHeight
+    const c = document.createElement('canvas')
+    c.width = W
+    c.height = H
+    const ctx = c.getContext('2d', { willReadFrequently: true })
+    ctx.drawImage(img, 0, 0)
+    const data = ctx.getImageData(0, 0, W, H).data
+    let br = 0, bgG = 0, bb = 0
+    if (bg) {
+      const h = bg.replace('#', '')
+      br = parseInt(h.slice(0, 2), 16)
+      bgG = parseInt(h.slice(2, 4), 16)
+      bb = parseInt(h.slice(4, 6), 16)
+    }
+    let x0 = W, x1 = -1, y0 = H, y1 = -1, sw = 0, sx = 0, sy = 0
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4
+        let w
+        if (bg) {
+          const d = Math.max(Math.abs(data[i] - br), Math.abs(data[i + 1] - bgG), Math.abs(data[i + 2] - bb))
+          if (d <= tol) continue
+          w = Math.min(255, d) / 255
+        } else {
+          if (data[i + 3] < 32) continue
+          w = data[i + 3] / 255
+        }
+        sw += w
+        sx += w * (x + 0.5)
+        sy += w * (y + 0.5)
+        if (x < x0) x0 = x
+        if (x > x1) x1 = x
+        if (y < y0) y0 = y
+        if (y > y1) y1 = y
+      }
+    return { W, H, x0, x1, y0, y1, cx: sw ? sx / sw : 0, cy: sw ? sy / sw : 0 }
+  }, dataUrl, bg, tol)
+}
+
+// SVG 字符串 → 按 size 栅格化 → 摆位数据（不落盘）
+async function svgStats(page, svg, size = 512, bg = null) {
+  const sized = svg.replace('<svg ', `<svg width="${size}" height="${size}" `)
+  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sized)
+  return readPixels(page, url, bg)
+}
+
+// maskable 居中断言的判据：图案外框中心偏离画布中心 ≤1%（占画布比例）
+function maskableCenter(st) {
+  const offX = Math.abs((st.x0 + st.x1 + 1) / 2 - st.W / 2) / st.W
+  const offY = Math.abs((st.y0 + st.y1 + 1) / 2 - st.H / 2) / st.H
+  return { offX, offY, ok: offX <= 0.01 && offY <= 0.01 }
+}
+
+// 由未偏移几何的重心偏移算摆位（返回 64 单位画布的 { sx, sy, s } 及量测 st）：
+// 外框居中为底，重心向画布中心校正 k 档；任一边留白不足画布 4% 时绕画布中心等比缩小到刚好够。
+async function opticalPlace(page, svg, k = CENTER_K) {
+  const S = 512
+  const st = await svgStats(page, svg, S)
+  const u = 64 / S
+  const sx = k * (S / 2 - st.cx) * u
+  const sy = k * (S / 2 - st.cy) * u
+  const M = MIN_MARGIN_FRAC * 64
+  const x0 = st.x0 * u, x1 = (st.x1 + 1) * u, y0 = st.y0 * u, y1 = (st.y1 + 1) * u
+  const s = Math.max(0, Math.min(1,
+    (32 - M + sx) / (32 - x0), // 左：32 + s(x0-32) + sx ≥ M
+    (32 - M - sx) / (x1 - 32), // 右：32 - s(x1-32) - sx ≥ M
+    (32 - M + sy) / (32 - y0), // 上
+    (32 - M - sy) / (y1 - 32), // 下
+  ))
+  return { sx, sy, s, st }
+}
 
 // ---------- ICO 组装（ICONDIR + ICONDIRENTRY×N + PNG 数据）----------
 function buildIco(items /* [{size, buf}] */) {
@@ -212,6 +327,7 @@ async function main() {
   const argv = process.argv.slice(2)
   mkdirSync(BUILD_DIR, { recursive: true })
   mkdirSync(CHECK_DIR, { recursive: true })
+  mkdirSync(COMPARE_DIR, { recursive: true })
   const profile = mkdtempSync(path.join(tmpdir(), 'cirrus-icons-profile-'))
   const browser = await puppeteer.launch({
     executablePath,
@@ -220,8 +336,10 @@ async function main() {
   })
   try {
     if (argv.includes('--analyze')) return await analyze(browser)
-    await renderAll(browser)
+    if (argv.includes('--compare')) return await composeCompare(browser)
+    if (argv.includes('--probe16')) return await probe16(browser)
     const checkArg = argv.find((a) => a.startsWith('--check'))
+    await renderAll(browser, { table: Boolean(checkArg) })
     if (checkArg) {
       await composeCheck16(browser)
       await composeCheck(browser, checkArg.split('=')[1] ?? '0')
@@ -236,8 +354,21 @@ async function main() {
   }
 }
 
-async function renderAll(browser) {
+async function renderAll(browser, { table = false } = {}) {
   const page = await browser.newPage()
+
+  // 光学摆位：先量两套未偏移几何的重心（512 高精度），此后 svg* 默认带上校正
+  placeMaster = await opticalPlace(page, svgMaster(PLACE_NONE))
+  const pt = await opticalPlace(page, svgTray(PLACE_NONE))
+  // 小尺寸版垂直不校正：鼓腹是刻意加深来填满 16px 的 13 行（见 D_BOTTOM_TRAY 注释），
+  // 重心偏下（+2.7%）是这一设计的副产品；--probe16 实测 sy=-0.25 起就会让 16px 掉底行、总墨破 70。
+  // 水平偏移（-7.8%）才是「不居中」的主因，与母版同档校正、落在同一相对位置。
+  placeTray = { sx: pt.sx, sy: 0, s: 1 }
+  console.log(
+    `摆位：母版平移 (${placeMaster.sx.toFixed(2)}, ${placeMaster.sy.toFixed(2)}) 单位 ×${placeMaster.s.toFixed(3)}；` +
+      `小尺寸版平移 (${placeTray.sx.toFixed(2)}, ${placeTray.sy.toFixed(2)}) 单位 ×${placeTray.s.toFixed(3)}` +
+      `（重心校正 ${CENTER_K * 100}%，64 单位）`,
+  )
 
   // 小尺寸版各尺寸（favicon 几何）：16px@1x 是验收对象，32px 供托盘 / ICO，20/24 供对照图
   const s16 = path.join(BUILD_DIR, 's16-16.png')
@@ -257,6 +388,23 @@ async function renderAll(browser) {
     return
   }
 
+  // maskable：两版都渲到构建目录便于对比；居中硬断言不过则同样整体不写盘
+  await shootMaskable(page, { bg: MASKABLE_BG_LIGHT, fill: 'url(#g)' }, 512, path.join(BUILD_DIR, 'maskable-light.png'))
+  await shootMaskable(page, { bg: MASKABLE_BG_BRAND, fill: '#fff' }, 512, path.join(BUILD_DIR, 'maskable-brand.png'))
+  const chosen = MASKABLE_CHOICE === 'brand' ? 'maskable-brand.png' : 'maskable-light.png'
+  const maskableBg = MASKABLE_CHOICE === 'brand' ? MASKABLE_BG_BRAND : MASKABLE_BG_LIGHT
+  const mSt = await readPixels(page, 'data:image/png;base64,' + readFileSync(path.join(BUILD_DIR, chosen)).toString('base64'), maskableBg)
+  const mc = maskableCenter(mSt)
+  if (!mc.ok) {
+    console.error(
+      `maskable 居中断言未通过：外框中心偏移 dx=${(mc.offX * 100).toFixed(2)}% dy=${(mc.offY * 100).toFixed(2)}%` +
+        `（需各 ≤1%）—— 已跳过全部产物写盘`,
+    )
+    process.exitCode = 1
+    await page.close()
+    return
+  }
+
   // favicon.svg：标签页里实际显示为 16px，用小尺寸优化版几何（与托盘一致）；大尺寸母版见文件顶部的常量
   writeFileSync(path.join(PUBLIC, 'favicon.svg'), svgFavicon(), 'utf8')
 
@@ -264,10 +412,7 @@ async function renderAll(browser) {
   await shootSvg(page, svgMaster(), 192, path.join(PUBLIC, 'pwa-192x192.png'))
   await shootSvg(page, svgMaster(), 512, path.join(PUBLIC, 'pwa-512x512.png'))
 
-  // maskable：两版都渲到构建目录便于对比，定稿版写入 public
-  await shootMaskable(page, { bg: MASKABLE_BG_LIGHT, fill: 'url(#g)' }, 512, path.join(BUILD_DIR, 'maskable-light.png'))
-  await shootMaskable(page, { bg: MASKABLE_BG_BRAND, fill: '#fff' }, 512, path.join(BUILD_DIR, 'maskable-brand.png'))
-  const chosen = MASKABLE_CHOICE === 'brand' ? 'maskable-brand.png' : 'maskable-light.png'
+  // maskable：定稿版写入 public
   writeFileSync(path.join(PUBLIC, 'maskable-512x512.png'), readFileSync(path.join(BUILD_DIR, chosen)))
 
   // 托盘（32×32 透明 RGBA，小尺寸优化版按 2 倍渲染；系统缩到 16 时正好整数倍对半采样）
@@ -286,11 +431,15 @@ async function renderAll(browser) {
   writeFileSync(path.join(TRAY_DIR, 'cirrus.ico'), buildIco(icoItems))
   await page.close()
 
-  await verify()
+  await verify(browser, { table })
 }
 
-// 产物清单：读 PNG / ICO 头确认尺寸与字节数
-async function verify() {
+// 产物清单：读 PNG / ICO 头确认尺寸与字节数；量摆位（外框留白 / alpha 加权重心），
+// --check 时打印逐产物摆位表。maskable 居中是硬断言（图案外框中心偏离画布中心 ≤1%；
+// maskable 有不透明底色，按「与底色不同的像素」求外框）——renderAll 写盘前另有同一判据的闸。
+let master512Box = null // 最终母版 512 的外框（composeDiff 墨迹框对齐用）
+async function verify(browser, { table = false } = {}) {
+  const page = await browser.newPage()
   const pngSize = (p) => {
     const b = readFileSync(p)
     if (b.readUInt32BE(0) !== 0x89504e47) return '不是 PNG'
@@ -321,6 +470,47 @@ async function verify() {
     parts.push(`${b[o] || 256}px/${b.readUInt32LE(o + 8)}B`)
   }
   console.log(`产出 cirrus.ico  ${b.length} 字节，ICONDIR+PNG 条目：${parts.join('  ')}`)
+
+  // ---- 摆位量测（外框留白 / alpha 加权重心）----
+  const rows = []
+  const measure = async (label, p, bg = null) => {
+    const st = await readPixels(page, 'data:image/png;base64,' + readFileSync(p).toString('base64'), bg)
+    rows.push({ label, ...st })
+    return st
+  }
+  // favicon.svg 是矢量：按实际显示尺寸 16px 栅格化再量
+  rows.push({ label: 'favicon.svg@16', ...(await svgStats(page, readFileSync(path.join(PUBLIC, 'favicon.svg'), 'utf8'), 16)) })
+  await measure('pwa-192x192.png', path.join(PUBLIC, 'pwa-192x192.png'))
+  master512Box = await measure('pwa-512x512.png', path.join(PUBLIC, 'pwa-512x512.png'))
+  await measure('maskable-512x512.png', path.join(PUBLIC, 'maskable-512x512.png'), MASKABLE_BG_LIGHT)
+  await measure('tray-icon.png', path.join(TRAY_DIR, 'tray-icon.png'))
+  await measure('ICO 16 帧', path.join(BUILD_DIR, 's16-16.png'))
+  await measure('ICO 32 帧', path.join(BUILD_DIR, 's16-32.png'))
+  await measure('ICO 48 帧', path.join(BUILD_DIR, 'ico-48.png'))
+  await measure('ICO 256 帧', path.join(BUILD_DIR, 'ico-256.png'))
+  await page.close()
+
+  // 硬断言：maskable 居中（写盘前的闸在 renderAll，这里是对最终文件的复核）
+  const mc = maskableCenter(rows.find((r) => r.label.startsWith('maskable')))
+  console.log(
+    `[摆位断言] maskable 外框中心偏移 dx=${(mc.offX * 100).toFixed(2)}% dy=${(mc.offY * 100).toFixed(2)}%` +
+      `（需各 ≤1%）${mc.ok ? '✓' : ' ✗ 不通过'}`,
+  )
+  if (!mc.ok) process.exitCode = 1
+
+  if (!table) return
+  console.log('---- 摆位表（外框留白 / alpha 加权重心，括号内占画布 %）----')
+  for (const r of rows) {
+    const { W, H, x0, x1, y0, y1, cx, cy } = r
+    const pc = (v) => ((v / W) * 100).toFixed(1)
+    const dx = (((cx - W / 2) / W) * 100).toFixed(2)
+    const dy = (((cy - H / 2) / H) * 100).toFixed(2)
+    console.log(
+      `${r.label.padEnd(18)} ${String(W).padStart(3)}×${String(H).padStart(3)}  ` +
+        `留白 ${x0}/${W - 1 - x1}/${y0}/${H - 1 - y1}px（${pc(x0)}/${pc(W - 1 - x1)}/${pc(y0)}/${pc(H - 1 - y1)}%）  ` +
+        `重心 dx=${dx >= 0 ? '+' : ''}${dx}% dy=${dy >= 0 ? '+' : ''}${dy}%`,
+    )
+  }
 }
 
 // ---------- 16px@1x 程序化验收（favicon / 托盘 / ICO 小条目所用几何）----------
@@ -373,7 +563,12 @@ async function check16(page, pngPath) {
   for (let y = 4; y <= 11; y++) rowInk.push(count(2, 4, y, y))
   judge('④', rowInk.every((n) => n >= 1), `左缘竖条(x2-4) y4..11 各行墨数=[${rowInk.join(',')}]（需全 ≥1）`)
 
-  // ⑤ 主体占满：总墨 70–130，外接框 ≥13×13 且四边各留 ≥1 格
+  // ⑤ 主体占满：总墨 70–130，外接框 ≥12×13 且四边各留 ≥1 格
+  // 宽度下限 13→12（2026-12 光学摆位改版重新校准）：13 列的下限隐含「外框居中」前提，
+  // 小尺寸版重心右移 2.46 单位后左缘让出 1 列半覆盖像素（x0 1→2、右梢不进第 14 列），
+  // 实测 12×13、留白 2/2/2/1、总墨 75，四象限 / 开口 / 内腔 / 背脊各判据不变且全过。
+  // 高度仍须 13 行：鼓腹刻意加深填满（见 D_BOTTOM_TRAY），垂直方向不做校正正是为了保住它。
+  // 改小尺寸几何后可用 --probe16 扫平移相位，找能通过验收的带。
   let total = 0
   let bx0 = 16, bx1 = -1, by0 = 16, by1 = -1
   for (let y = 0; y < 16; y++)
@@ -388,8 +583,8 @@ async function check16(page, pngPath) {
   const bw = bx1 - bx0 + 1
   const bh = by1 - by0 + 1
   const edgeInk = bx0 === 0 || by0 === 0 || bx1 === 15 || by1 === 15
-  judge('⑤', total >= 70 && total <= 130 && bw >= 13 && bh >= 13 && !edgeInk,
-    `总墨=${total}（需 70-130）；外接框 ${bw}×${bh} @(${bx0},${by0})-(${bx1},${by1})（需 ≥13×13）；四边留白=${bx0}/${15 - bx1}/${by0}/${15 - by1} 格（需各 ≥1）`)
+  judge('⑤', total >= 70 && total <= 130 && bw >= 12 && bh >= 13 && !edgeInk,
+    `总墨=${total}（需 70-130）；外接框 ${bw}×${bh} @(${bx0},${by0})-(${bx1},${by1})（需 ≥12×13）；四边留白=${bx0}/${15 - bx1}/${by0}/${15 - by1} 格（需各 ≥1）`)
 
   return { ok: fails.length === 0, lines, fails }
 }
@@ -460,7 +655,7 @@ async function composeCheck(browser, round) {
   const m32 = b64(path.join(BUILD_DIR, 's16-32.png'))
   const m16 = b64(path.join(BUILD_DIR, 's16-16.png'))
   const tray32 = b64(path.join(TRAY_DIR, 'tray-icon.png'))
-  const tray16 = b64(path.join(BUILD_DIR, 'ico-16.png')) // 16 的 ICO 条目即托盘版
+  const tray16 = b64(path.join(BUILD_DIR, 's16-16.png')) // 16 的 ICO 条目即托盘版（同一渲染）
   const orig = b64(REF_PNG)
   const maskL = b64(path.join(BUILD_DIR, 'maskable-light.png'))
   const maskB = b64(path.join(BUILD_DIR, 'maskable-brand.png'))
@@ -500,13 +695,143 @@ async function composeCheck(browser, round) {
   await composeDiff(browser, round, b64(path.join(PUBLIC, 'pwa-512x512.png')))
 }
 
+// ---------- 光学摆位三档对照（--compare，只写 Temp，不碰仓库产物）----------
+// 三档：按外框居中（现状）/ 重心校正 50% / 重心校正 100%
+//（opticalPlace 内置约束：任一边留白不足画布 4% 时整体等比缩小到刚好够）。
+// 母版 512/128/48/32/24/16、小尺寸版 32/24/16，白底与深底各一遍；
+// 外加 Win11 浅色任务栏贴片：ICO 32 帧（小尺寸版）缩到 24px 放进 40px 圆角贴片（含 3× 像素级放大）。
+const TIERS = [
+  ['外框居中（现状）', 0],
+  ['重心校正 50%', 0.5],
+  ['重心校正 100%', 1],
+]
+async function composeCompare(browser) {
+  const page = await browser.newPage()
+  const bgs = [
+    ['浅底', '#ffffff'],
+    ['深底', '#202124'],
+  ]
+  const masterSizes = [512, 128, 48, 32, 24, 16]
+  const traySizes = [32, 24, 16]
+
+  // 每档摆位 + 渲样张 + 量数字（母版 512 / 小尺寸版 32）
+  // 小尺寸版垂直锁定 0（与 renderAll 一致：鼓腹填满 16px 13 行，垂直无校正空间）
+  const tiers = []
+  for (const [label, k] of TIERS) {
+    const pm = await opticalPlace(page, svgMaster(PLACE_NONE), k)
+    const pt0 = await opticalPlace(page, svgTray(PLACE_NONE), k)
+    const pt = { sx: pt0.sx, sy: 0, s: 1 }
+    const m512 = path.join(BUILD_DIR, `cmp-master512-${k}.png`)
+    const t32 = path.join(BUILD_DIR, `cmp-tray32-${k}.png`)
+    await shootSvg(page, svgMaster(pm), 512, m512)
+    await shootSvg(page, svgTray(pt), 32, t32)
+    const read = async (p) => readPixels(page, 'data:image/png;base64,' + readFileSync(p).toString('base64'))
+    const stM = await read(m512)
+    const stT = await read(t32)
+    const fmt = (st) => {
+      const { W, x0, x1, y0, y1, cx, cy } = st
+      const pc = (v) => ((v / W) * 100).toFixed(1)
+      const dx = (((cx - W / 2) / W) * 100).toFixed(2)
+      const dy = (((cy - W / 2) / W) * 100).toFixed(2)
+      return `留白 ${pc(x0)}/${pc(W - 1 - x1)}/${pc(y0)}/${pc(W - 1 - y1)}%  重心 dx=${dx >= 0 ? '+' : ''}${dx}% dy=${dy >= 0 ? '+' : ''}${dy}%`
+    }
+    console.log(`[${label}] 母版512  ${fmt(stM)}  平移(${pm.sx.toFixed(2)},${pm.sy.toFixed(2)})×${pm.s.toFixed(3)}`)
+    console.log(`[${label}] 小尺寸版32  ${fmt(stT)}  平移(${pt.sx.toFixed(2)},${pt.sy.toFixed(2)})×${pt.s.toFixed(3)}`)
+    tiers.push({
+      label,
+      k,
+      m512b64: readFileSync(m512).toString('base64'),
+      t32b64: readFileSync(t32).toString('base64'),
+    })
+  }
+  await page.close()
+
+  const cell = (b64, px, bg) =>
+    `<div class="cell" style="width:${px}px;height:${px}px;background:${bg}">` +
+    `<img src="data:image/png;base64,${b64}" width="${px}" height="${px}"></div>`
+  const tierRow = (b64Of, sizes, bg, name) =>
+    tiers
+      .map(
+        (t) =>
+          `<div class="col"><div class="lbl">${t.label}<br><span class="sub">${name}</span></div>` +
+          `<div class="seq">${sizes.map((px) => cell(b64Of(t), px, bg)).join('')}</div></div>`,
+      )
+      .join('')
+  const sizeLbl = (sizes) =>
+    `<div class="seq">${sizes.map((px) => `<div class="slbl" style="width:${px}px">${px}px</div>`).join('')}</div>`
+  const grp = (label, inner) => `<div class="grp"><div class="lbl">${label}</div>${inner}</div>`
+
+  const html = `<!doctype html><meta charset="utf-8"><style>
+    body{margin:0;padding:16px;background:#fff;font:13px/1.4 sans-serif;color:#222}
+    .grp{margin-bottom:18px}.grp>.lbl{font-weight:700;margin-bottom:6px}
+    .seq{display:flex;align-items:flex-start;gap:12px}
+    .col{margin-right:18px}.col>.lbl{font-weight:600;margin-bottom:4px}.sub{font-weight:400;color:#666}
+    .cell{display:flex;align-items:center;justify-content:center;flex:none}
+    .slbl{flex:none;text-align:center;color:#666;margin-bottom:2px;white-space:nowrap;overflow:visible}
+    .bar{display:flex;gap:4px;align-items:center;height:48px;background:#f3f3f3;border-radius:8px;padding:0 10px;width:max-content}
+    .bar .btn{width:40px;height:40px;border-radius:4px;display:flex;align-items:center;justify-content:center}
+    .bar .btn.hover{background:rgba(0,0,0,.05)}
+    .zoomed{zoom:3;image-rendering:pixelated;margin-top:8px}
+    .cap{color:#666;margin-top:6px}
+  </style>
+  ${bgs.map(([bn, bc]) => grp(`母版（PWA / ICO 大帧）· ${bn}`,
+    sizeLbl(masterSizes) + tierRow((t) => t.m512b64, masterSizes, bc, '512 画布'))).join('')}
+  ${bgs.map(([bn, bc]) => grp(`小尺寸版（favicon / 托盘 / ICO 小帧）· ${bn}`,
+    sizeLbl(traySizes) + tierRow((t) => t.t32b64, traySizes, bc, '32px 帧'))).join('')}
+  `
+  const page2 = await browser.newPage()
+  await page2.setViewport({ width: 860, height: 600, deviceScaleFactor: 1 })
+  await page2.setContent(html)
+  await new Promise((r) => setTimeout(r, 300))
+  const outTiers = path.join(COMPARE_DIR, 'icon-tiers.png')
+  await page2.screenshot({ path: outTiers, fullPage: true })
+  await page2.close()
+
+  // Win11 浅色任务栏贴片：48px 高任务栏、40px 圆角按钮、32 帧缩到 24px；中键为悬停态
+  const barBtns = tiers
+    .map(
+      (t, i) =>
+        `<div class="btn${i === 1 ? ' hover' : ''}"><img src="data:image/png;base64,${t.t32b64}" width="24" height="24"></div>`,
+    )
+    .join('')
+  const barRow = (cap) =>
+    `<div class="col"><div class="bar">${barBtns}</div><div class="cap">${cap}</div></div>`
+  const htmlBar = `<!doctype html><meta charset="utf-8"><style>
+    body{margin:16px;background:#fff;font:13px/1.4 sans-serif;color:#222}
+    .col{width:max-content;margin-bottom:10px}
+    .bar{display:flex;gap:4px;align-items:center;height:48px;background:#f3f3f3;border-radius:8px;padding:0 10px;width:max-content;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+    .bar .btn{width:40px;height:40px;border-radius:4px;display:flex;align-items:center;justify-content:center}
+    .bar .btn.hover{background:rgba(0,0,0,.05)}
+    .cap{color:#666;margin-top:6px}
+    .zoomed{zoom:3;margin-top:8px;width:max-content}
+    .zoomed img{image-rendering:pixelated}
+  </style>
+  <div>
+    ${barRow('1×：任务栏 48px，按钮 40px，图标 24px（Win11 浅色，中为悬停态）')}
+    <div class="zoomed">${barRow('3×（最近邻放大）')}</div>
+  </div>
+  `
+  const page3 = await browser.newPage()
+  await page3.setViewport({ width: 1200, height: 400, deviceScaleFactor: 1 })
+  await page3.setContent(htmlBar)
+  await new Promise((r) => setTimeout(r, 300))
+  const outBar = path.join(COMPARE_DIR, 'icon-taskbar.png')
+  await page3.screenshot({ path: outBar, fullPage: true })
+  await page3.close()
+
+  console.log(`三档对照图 → ${outTiers}`)
+  console.log(`任务栏贴片 → ${outBar}`)
+}
+
 // 神似度 diff 图：原图与矢量母版各自按「墨迹外接框」对齐到同一目标框（460×385），
 // 并排之外再给一张 50% 叠加，错位 / 形变一眼可见。
 // 墨迹框数据来自 --analyze（参考图 2048 系）与母版设计坐标（64 系）。
 async function composeDiff(browser, round, master512B64) {
   const BOX = { x: 26, y: 63.5, w: 460, h: 385 } // 目标框（512 容器内）
   const REF_FRAC = { x0: 392 / 2048, y0: 380 / 2048, w: (1881 - 392) / 2048, h: (1626 - 380) / 2048 }
-  const MY_FRAC = { x0: 5.1 / 64, y0: 9.5 / 64, w: (58.8 - 5.1) / 64, h: (54.5 - 9.5) / 64 }
+  // 矢量母版的墨迹框取最终产物的实测（含光学摆位平移），不再手写设计坐标；兜底值是未校正时的旧框
+  const bx = master512Box ?? { x0: 41, x1: 469, y0: 75, y1: 435 }
+  const MY_FRAC = { x0: bx.x0 / 512, y0: bx.y0 / 512, w: (bx.x1 + 1 - bx.x0) / 512, h: (bx.y1 + 1 - bx.y0) / 512 }
   const place = (frac, imgSize = 512) => {
     const s = BOX.w / (frac.w * imgSize)
     const size = imgSize * s
@@ -545,6 +870,22 @@ let origCache = null
 function origB64() {
   if (!origCache) origCache = readFileSync(REF_PNG).toString('base64')
   return origCache
+}
+
+// 16px 相位扫描（--probe16，临时校准工具）：小尺寸版平移量会打乱 16px 边缘像素的相位，
+// 而 check16 是像素级断言。扫 sx 网格，打印每组的外接框 / 总墨 / 五项判定，供选「通过带」的中点。
+async function probe16(browser) {
+  const page = await browser.newPage()
+  const s16 = path.join(BUILD_DIR, 'probe-16.png')
+  for (let sx = 0; sx <= 3.26; sx += 0.25) {
+    for (const sy of [0, -0.25, -0.5]) {
+      await shootSvg(page, svgTray({ sx, sy, s: 1 }), 16, s16)
+      const rep = await check16(page, s16)
+      const line5 = rep.lines.find((l) => l.includes('⑤'))
+      console.log(`sx=${sx.toFixed(2)} sy=${sy.toFixed(2)}  ${rep.ok ? 'PASS' : 'FAIL'}  ${line5 ? line5.replace('[16px 验收] ⑤ ', '') : ''}`)
+    }
+  }
+  await page.close()
 }
 
 // ---------- 参考图测量（--analyze）----------
