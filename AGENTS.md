@@ -31,17 +31,19 @@ cargo clippy --all-targets           # 当前零警告，保持
 (cd frontend && npx vue-tsc -b)      # 只做类型检查，不产出 dist
 ```
 
-debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改完前端只需 `npm run build` 再刷新页面，不必重编 Rust；release 则在编译期嵌入。
+debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改完前端只需 `npm run build`，不必重编 Rust；release 则在编译期嵌入。已打开的窗口会自己换到新版本（见「前端约定」的自更新）：下次获得焦点 / 重新可见 / 每 15 分钟检查一次，安全时自动重载，不用再提醒重开窗口。只有还跑着旧版前端（没有自更新逻辑）的窗口例外，重开一次即可。
 
 ## 验证与测试
 
 - 无 CI、无 git hook：Rust 单元测试都是模块内 `#[cfg(test)]` 的脱网测试（纯函数或只碰本机临时目录），覆盖 `guard.rs`（请求来源校验 `verify_origin`）、`webdav/`（认证、根目录保护、云盘适配的换算）、`api/webdav.rs`（设置校验）、`api/sync_tasks/`（任务校验与同步护栏）、`api/downloads.rs`（覆盖回滚）、`list_cache.rs`（墓碑）、`api/gallery.rs`、`desktop/`、`main.rs` 等。Rust 改动的门槛是 `cargo clippy --all-targets`（当前零警告，保持）；前端的门槛是 `vue-tsc`（开了 `noUnusedLocals` / `noUnusedParameters`）。
 - **不要顺手整体 `cargo fmt`**：现有代码按 2021 风格排序 import，多行调用 / let-chain 的排版也是手写的，在当前工具链（rustfmt 1.92）下 `cargo fmt --check` 几乎每个源文件都有 diff。整体格式化会制造触及所有文件的无关 diff；新代码跟随周围风格。
-- 前端冒烟：先起 mock（13901）和指向它的 dev（`CIRRUS_API_TARGET=http://127.0.0.1:13901`，5173），再 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，找不到时设 `CHROME_PATH`；约 1 分钟，任何一项失败退出码非 0）。除基本界面外，末尾三节是回归（`scripts/verify-regressions.mjs`，各跑在独立的隐身上下文里，拦截接口成假数据 / 可控延迟）：云端文件夹选择器、侧栏固定项高亮、传输进度显示。写这类用例的两个坑：真实的双击必须是两次按下 / 松开（第二次 `clickCount: 2`），puppeteer 的 `click({ clickCount: 2 })` 不产生 `dblclick`；断言「不出现 0%」要匹配独立的 0%（`100%` 含子串 `0%`）。截图落在 `frontend/verify-*.png`，未被 gitignore，提交时别带上。**UI 改版后要跑一遍**——第 8 节的探针文案曾因改版失效，一直没人发现。
+- 前端冒烟：先起 mock（13901）和指向它的 dev（`CIRRUS_API_TARGET=http://127.0.0.1:13901`，5173），再 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，找不到时设 `CHROME_PATH`；约 1 分钟，任何一项失败退出码非 0）。除基本界面外，末尾四节是回归（`scripts/verify-regressions.mjs`，各跑在独立的隐身上下文里，拦截接口成假数据 / 可控延迟）：云端文件夹选择器、侧栏固定项高亮、传输进度显示、叠放弹窗的 Esc 与底层快捷键。写这类用例的两个坑：真实的双击必须是两次按下 / 松开（第二次 `clickCount: 2`），puppeteer 的 `click({ clickCount: 2 })` 不产生 `dblclick`；断言「不出现 0%」要匹配独立的 0%（`100%` 含子串 `0%`）。截图落在 `frontend/verify-*.png`，未被 gitignore，提交时别带上。**UI 改版后要跑一遍**——第 8 节的探针文案曾因改版失效，一直没人发现。
 - 真实后端需要已登录的 139 账号：凭据在 `%APPDATA%\cirrus\credentials.toml`（首次要在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。同目录 `config.toml` 默认 `auto_open = true`，每次启动都会弹浏览器，后台运行前改成 `false`。日志级别用 `RUST_LOG`（默认 `info,cloud139=warn`）；缓存目录是 `%LOCALAPPDATA%\cirrus\`。
 - `frontend/scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试。**对接真实账号的脚本绝不能发「预期会被拒绝」的破坏性请求**（如 `DELETE /`）：服务端一旦没拒绝就是真删。这类断言只写成脱网单测；脚本的写操作只能落在自己新建的临时目录里。`frontend/scripts/diag-webdav.mjs` 是这一原则的范例。
 - 三个新 diag 脚本：`diag-sync-tasks.mjs`（同步任务全链路：校验 / 手动 / 预览 / 护栏 / 监控 / 定时；写操作只落在自建的云端与本机临时目录）；`diag-local.mjs`（下载落盘 + 系统选择器；云端只读，写落本机临时目录）；`diag-desktop.mjs`（托盘 / 自启 / 单实例 / 退出）——它会 `--quit` 停掉服务、会改写 `config.toml`、`open` 会拉起窗口，**必须放在所有验收之后跑**，跑完把 `config.toml` 恢复原样。
 - `diag-recycle.mjs`（回收站全链路：只读列出 / 参数校验 / 还原回原位 / 彻底删除）：写操作只落在自建的 `/cirrus-recycle-<随机>/`；对回收站的 restore / delete 只针对脚本自己创建、按完整名字找到的那个条目。
+- `diag-update.mjs`（前端自更新，只读）：给 `frontend/dist/sw.js` 追加注释制造「新版本」（开始时备份、结束后逐字节恢复，不用重新构建），在无头 Chrome 里验证各种状态下是否重载——空闲时自动重载且只一次；弹窗开着 / 刚按过键 / 焦点在输入框 / 请求在途 / 后台且有请求在途时不重载，条件解除后才重载。改 `useAppUpdate.ts` 的重载判定后跑一遍。
+- `diag-local.mjs` / `diag-clip.mjs` / `diag-webdav.mjs` 都假定 `/手机图片` 下有直属文件可以当样本（挑最小的下载 / 复制），该目录没有直属文件时会在挑样本处崩（`Cannot read properties of undefined (reading 'name')`）——这是脚本对账号内容的旧假设，不是后端回归；先确认样本目录，或临时改脚本的样本路径再跑。
 - **diag 脚本删临时目录会进用户回收站**：`diag-sync-tasks` / `diag-webdav` / `diag-clip` 清理自己的云端临时目录时，条目进用户的回收站（30 天后云端自动清除）。要么在脚本的 `finally` 里用 `/api/recycle` 按「id + 名字前缀」双重匹配把自己的条目彻底删掉（参考 `diag-recycle.mjs` 的兜底清理），要么至少在汇报里说明留下了多少条——**绝不能**为了省事去清空回收站或按模糊匹配批删。
 - **会弹系统对话框 / 原生窗口的测试必须显式开启且有人在电脑前**（对话框直接弹到用户桌面，曾有两个「选择文件夹」框弹给正在用电脑的用户）：`diag-local.mjs` 的选择器段默认跳过，`CIRRUS_DIALOG_TEST=1` 且有人在场才跑。`diag-webdav.mjs` / `diag-desktop.mjs` 会改写用户的 `config.toml`，跑完要恢复。
 - **脱网测试测不出云端行为问题**：上传同步的云端目标目录不存在（库在扫描阶段才报「文件不存在」，生成计划前要先建好目标）、删除成功后父目录列表间歇性滞后（旧列表被缓存 5 分钟、把已删条目重新显示出来）这两个 bug 都是单测全绿、真机才抓到的。同步 / 删除类改动只过单测不算数。
@@ -54,6 +56,7 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - **列表墓碑**（`list_cache.rs` 的 `hide` / `unhide` / `unhide_tree`，60 秒 TTL）：删除 / 移走条目成功后 `hide(父目录, 名字)`；任何会在某目录下创建名字的写操作（mkdir、rename 的新名、move / copy 的目标、上传）要 `unhide`，整目录上传用 `unhide_tree`。原因：云端「移入回收站」成功后父目录列表偶尔滞后，旧列表会被缓存 5 分钟、把已删条目重新显示出来。新加写操作路径照此处理。
 - **传输任务**（上传 / 下载 / 同步）固定套路：`register_transfer` → `tokio::spawn` → `attach_handle` → `complete(...)` → `emit_transfer(force = true)`。临时目录用 `register_cleanup` 登记——`Transfer::abort` 不会执行任务体内的清理。进度经 `progress_client` 桥接，SSE 每 250ms 节流。**进度总量的不变量**：`state.rs::make_progress` 按工厂给的文件大小累计任务总量，`progress.rs::FileProgress::new` 必须以同一个大小作为 `expected` 的初值——库随后调 `set_length` 报相同大小时差值才是 0；从 0 起步会让总量翻倍、任务完成后进度条停在 50%（真机抓到过）。成功但有细节的收尾用 `Transfer::set_note()`（快照带 `note` 字段，如「N 项已存在，已跳过」），失败才用 `error`——别把「部分成功」报成失败。
 - `POST /api/upload` 把 multipart 落到临时盘就返回 `{task_id}`，真正的云端上传在后台任务里进行，进度走 SSE。
+- 静态资源的缓存头在 `api/mod.rs::cache_control_for`：`sw.js` / `manifest.webmanifest` / `index.html` 这类不带哈希的入口文件必须 `no-cache`（Service Worker 的更新检查靠它——曾经是 `max-age=3600`，浏览器一小时内发现不了新版本），带哈希的 `assets/*` 与 workbox 运行时 `workbox-*.js` 是一年 `immutable`，其余一小时。新增不带哈希的入口文件要加进这个函数，有单测锁定。
 - 错误统一用 `ApiError`（`{code, message}` + HTTP 状态码），handler 返回 `ApiResult<T>`。
 - 安全边界不能破：**主服务**只监听 `127.0.0.1`；token 绝不写进日志 / 响应；`/api/upload/local` 直读任意本地路径是刻意的（单用户可信模型），前端必须显式确认。唯一能对外的是 WebDAV 监听（见下节），它和主服务是两个端口，上面没有网页、没有 `/api`。
 - **请求来源校验**（`guard.rs`）挂在全部路由上（`api/mod.rs::router`），新加路由自动受保护。判定是纯函数 `verify_origin`：`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求 403。改规则要同步补单测。vite dev 代理靠 `configure` 钩子改写 `origin` 才能通过校验，别删。
@@ -62,10 +65,11 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - `state.settings` 是 `RwLock<AppSettings>`：改设置一律走 `state.replace_settings()`（先落盘再更新内存），只改内存会与 `config.toml` 脱节。**读锁的克隆必须先绑定成局部变量再传进去**：把 `settings.read()` 写进它的实参，守卫会活到语句结束、与内部写锁自锁，之后所有读设置的请求全部挂起（真机上开一次 WebDAV 就把整个服务锁死过）。
 - 系统选择器（`api/dialog.rs`）：`POST /api/dialog/pick` 弹的是模态系统对话框、**出现在用户桌面上**，请求挂起直到选择或取消；全进程同一时刻只允许一个（第二个请求 409），取消返回 `{paths: []}`。
 - 下载落盘（`api/downloads.rs::local`）：`POST /api/downloads/local {paths, local_dir, overwrite?}` → `{task_id}`。同名默认跳过并以备注收尾；覆盖 = 旧目标改名挪开（`.cirrus-old-*`）→ 下载 → 就位 → 删旧副本，失败回滚改回原名；恢复失败会留下 `.cirrus-old-*`（有 warn 日志）。
-- 回收站（`api/recycle.rs`）：`GET /api/recycle?cursor=&limit=`（默认 100、**上限 100**——云端限制每页 1~100 条，超出直接报错）、`POST /api/recycle/restore {ids}`（还原到删除前原位置）、`POST /api/recycle/delete {ids}`（彻底删除，不可恢复）；`ids` 非空且 ≤ 100。回收站条目只有名字，**不带路径、没有开头的斜杠**，还原 / 删除都按 `id`。没有「清空回收站」接口（调研只找到官方前端一个来源，刻意不做）。
+- 回收站（`api/recycle.rs`）：`GET /api/recycle?cursor=&limit=`（默认 100、**上限 100**——云端限制每页 1~100 条，超出直接报错——真机实测 `pageSize=101` 返回业务码 04000002「分页显示数量最小限制1，最大限制 100」）、`POST /api/recycle/restore {ids}`（还原到删除前原位置）、`POST /api/recycle/delete {ids}`（彻底删除，不可恢复）；`ids` 非空且 ≤ 100。回收站条目只有名字，**不带路径、没有开头的斜杠**，还原 / 删除都按 `id`。没有「清空回收站」接口（调研只找到官方前端一个来源，刻意不做）。
 - **同步任务护栏**（`api/sync_tasks/`，脱网单测锁定，不可破）：自动执行（定时 / 文件夹监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手（整次 skipped）；保存时拒绝「镜像删除 + 云端根目录 / 盘符根」；文件夹监控只支持上传方向；上传方向生成计划前先确保云端目标目录存在（`run.rs::ensure_cloud_target`）；每次同步运行结束整体 `list_cache.clear()`。
 - 桌面集成（`desktop.rs`）：单实例——首选端口被占时探测 `/api/system/info`，应答是 Cirrus 就通知它打开窗口后本进程退出（**换新 exe 前必须先杀旧进程**，否则新进程静默退出）；release 无控制台（`windows_subsystem = "windows"`）；日志在 `<cache_dir>/logs/cirrus.log`（每次启动截断）；CLI `--open` / `--hidden` / `--quit`；`POST /api/system/open` 优先启动 PWA 快捷方式（系统会聚焦已有窗口），找不到才开浏览器；托盘 / 自启等 Windows 能力失败只降级，不影响主服务。退出：`/api/events` 的 SSE 流在收到退出请求时主动结束（无限流不断开，优雅关闭会一直等它、进程退不出去），`shutdown_signal` 另有 5 秒看门狗线程兜底强退。
 - **托盘左键一次手势（单击 / 双击 / 连点）只打开一次**（`desktop/tray.rs::ClickGesture`，脱网单测锁定）：托盘库 tray-icon 0.24 的窗口类没注册 `CS_DBLCLKS`，Windows 根本不发 `WM_LBUTTONDBLCLK`，双击在事件层就是两组 `Click{Down}` / `Click{Up}`，与两次单击无法靠事件序列区分——只能按系统双击时长（`GetDoubleClickTime`）做时间窗口：距上一次左键松开不足窗口的按下算同一次手势。打开窗口 / URL 拉起的 `cmd` 必须带 `CREATE_NO_WINDOW`：主程序没有控制台，否则每次单击托盘都会闪一个黑框。
+- **PWA 检测只认真正的 PWA 启动快捷方式**（`desktop/shortcut.rs`，两层判定从严）：路径上排除任何 `Startup` 目录（「开机自启」的快捷方式也叫 `Cirrus.lnk`、落在开始菜单 `Programs\Startup\` 下，而搜索根就是 `Programs`——曾把它当成 PWA，双击托盘启动的是又一个 cirrus.exe，调试版闪控制台，新实例再请旧实例开窗口，循环拉起、窗口永远开不出来）；再用 COM（`IShellLinkW`）读目标：必须存在、不能是本程序自己的 exe、得是浏览器应用模式启动器（`chrome_proxy.exe` / `msedge_proxy.exe` / 带 `--app-id=`、`--app=` / `explorer.exe shell:AppsFolder\…`）。拿不准一律当「没装」——`open_window` 回退到浏览器，`app_installed` 为 false。新增会拉起本程序的快捷方式时别放进搜索根，或同步更新判定。
 
 ## WebDAV 服务（`crates/cirrus/src/webdav/`）
 
@@ -84,7 +88,7 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 ## 前端约定（frontend/src）
 
 - 没有 vue-router：整页视图由 `stores/ui.ts` 的 `view` 切换，只有 files / gallery / transfer / sync / recycle / settings（「主页」已去掉）；标签页 / 分屏是 `stores/tabs.ts` 里的 `PaneTree`（二叉树，leaf = 一个 `FileView`），URL 始终不变。打开即进「个人云」，并按 localStorage 的 `cirrus.session_tabs` 恢复上次标签页位置（每个标签只还原第一窗格的路径，分屏结构不恢复）。弹窗和右键菜单都通过 store 打开（`stores/dialogs.ts`、`stores/context.ts`），由 `App.vue` 全局挂载的 `DialogHost` / `ContextMenu` 渲染。
-- API 封装在 `api/*.ts`，统一走 `api/client.ts` 的 `http`：非 2xx 自动弹 toast，409 冲突不弹、交给调用方处理。传输进度只来自 SSE `/api/events`（`stores/transfer.ts`）；同步任务的运行也出现在这份普通任务列表里（不再有单独的 `syncState`），任务快照的 `note` 是「成功但有细节」的备注，界面已展示（`TransferView.vue` / `TransferDock.vue`），SSE 归一化（`api/sse.ts::normalizeEvent`）也映射了它。
+- API 封装在 `api/*.ts`，统一走 `api/client.ts` 的 `http`：非 2xx 自动弹 toast，409 冲突不弹、交给调用方处理。传输进度只来自 SSE `/api/events`（`stores/transfer.ts`）；同步任务的运行也出现在这份普通任务列表里（不再有单独的 `syncState`），任务快照的 `note` 是「成功但有细节」的备注，界面已展示（`TransferView.vue` / `TransferDock.vue`），SSE 归一化（`api/sse.ts::normalizeEvent`）也映射了它。业务请求一律经 `http`：它维护在途计数（`apiInFlight()`），前端自更新靠它判断「有请求没跑完，先别重载」——绕开它直接 `fetch` 的请求不计入（目前只有 `PreviewModal.vue` 的文本预览，而弹窗开着时本来就不重载）。
 - 任务行的进度显示统一走 `stores/transfer.ts::transferProgress`（传输页与传输坞共用）：已成功结束的一律按 100%；终态且 `total <= 0`（如整次没有内容需要传输的同步——刷新后 `GET /api/transfers` 里就是 `0 / 0`）不画条、不显示百分比和字节数，**绝不能显示成 0%**。
 - 同步页（`SyncView.vue`）：任务列表与运行态在 `stores/syncTasks.ts`（进行中的运行按视图的 `run_task_id` 映射 SSE 进度），卡片 / 编辑器 / 计划预览是 `components/sync/` 的展示组件。
 - 图片页（`GalleryView.vue`）：`stores/gallery.ts` 一次拉全量媒体、按修改时间倒序分组月份（60 秒去重，刷新按钮强制重拉）；月份分节用 `content-visibility: auto` 跳过视口外渲染，缩略图复用 `ThumbImg`。
@@ -96,7 +100,7 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - 缩略图经后端代理 `/api/thumb?path=&v=<size>-<modified>`（`ThumbImg.vue`），版本参数用于在文件变化时击穿浏览器缓存。
 - 样式：主题与组件类都在 `assets/styles/main.css`（daisyUI 自定义 light / dark 主题 + Tailwind `@theme` / `@utility`）。玻璃卡面用 `.cirrus-glass` / `.cirrus-glass-strong`，**不要用 `.glass`**（与 daisyUI 自带类同名冲突，`frontend/README.md` 里的 `.glass` 是旧名）；复用 `.icon-btn`、`.menu-item`、`.nav-item`、`.file-item` 等现有类。视觉 token 见 `DESIGN.md`「前端设计规范」。
 - **改接口要三处同步**：Rust handler → `api/types.ts` → `scripts/mock-server.mjs`。mock 是手写的，已与真实后端有偏差（例：`POST /api/upload` 真实返回 `{task_id}`，mock 返回 `{received}`）。以 Rust handler 为准。
-- **外壳**（Edge / Win11 式）：`App.vue` 左右两栏。侧栏通到窗口顶部，其顶部 `titlebarHeight` 高度是拖拽区（放侧栏开关和应用名）。files 视图下右侧是一张连续玻璃卡（`TitleBar` + `FilesWorkspace`），激活标签靠 `.tab-pill.active` 的 `z-index: 1` 盖住标签条底部的 1px 分隔线、与内容连成一体；其他视图的标题条是独立玻璃卡。
+- **外壳**（Edge / Win11 式）：`App.vue` 左右两栏。侧栏通到窗口顶部，其顶部 `titlebarHeight` 高度是拖拽区（放侧栏开关和应用名）。侧栏是一条**固定的图标列**（`.nav-icon` 槽，中心距侧栏左缘 28px；缩起态栏宽 56 = 2×28，正好是展开态左缘那一条）：展开 / 缩起只决定是否露出文字，图标横竖都不位移；展开态「缩起」按钮在标题行右端（logo 对齐图标列、应用名对齐标签列），标签列（导航 / 固定 / 「已固定」/ 底部账号）左缘统一；缩起态在「已固定」的位置留一行高并画分隔线。新加侧栏条目必须把图标放进 `.nav-icon` 槽、文字对齐标签列，否则两态又会对不齐。files 视图下右侧是一张连续玻璃卡（`TitleBar` + `FilesWorkspace`），激活标签靠 `.tab-pill.active` 的 `z-index: 1` 盖住标签条底部的 1px 分隔线、与内容连成一体；其他视图的标题条是独立玻璃卡。
 - `useTitlebarArea().controlsInset` 是标签条右侧给原生窗口按钮预留的宽度。**只有 `navigator.windowControlsOverlay.visible` 为真才采信 `getTitlebarAreaRect()`**——普通标签页里它返回全零矩形而不是 null（曾把标签条挤成 0 宽）。另有 40% 窗宽上限兜底。
 - 每个 `FileView` 是三行头部：地址行（导航按钮 + `Breadcrumb.vue` 地址栏，点击空白或 Ctrl+L 可直接输入路径，同时也是拖放落点）+ 命令栏（`CommandBar.vue` 只接 props / 发 emit，动作全部在 `FileView.vue` 里执行）。新的窗格操作放进命令栏，不要退回「一行图标堆」。
 - 命令栏的所有操作默认平铺，没有固定的「更多」菜单。宽度不够时先只留图标（容器查询 ≥ 63rem 才显示文字，即全部按钮带文字的实测宽度加余量），仍放不下才从右往左收进「更多」。判定在 `CommandBar.vue::relayout`：按实测宽度算，项的显隐直接写 `hidden` 属性（不走响应式），带子菜单的项标了 `data-cb-keep`、永远留在栏上。新加按钮要带 `data-cb-item`，并在「更多」里加对应的 `v-if` 项。「更多」必须和项列表是并列的弹性子项——排在项列表末尾的话，极窄时它自己会被挤出可视区。
@@ -106,6 +110,8 @@ debug 构建（`cargo run`）在运行时从磁盘读取 `frontend/dist`：改�
 - 窗格快捷键只在 `FileView` 根节点（`tabindex="0"`）有焦点时生效。从 FileView 子树之外（如侧栏固定项）触发导航后要把焦点移回目标窗格，否则 Ctrl+C / Delete 无效。
 - 玻璃的模糊度 / 透明度是设置页的两个旋钮：`settings.apply()` 写 `--app-blur`、`--app-glass-alpha`、`--app-glass-strong-alpha`、`--app-glass-split`。`.cirrus-glass*` 一律用变量，不要写死百分比。
 - 账号状态由 `auth.refresh(true)` 静默刷新（10 分钟一次 / 回到窗口 / 进设置页），token 自动续期后界面上的到期时间才会更新。
+- **弹窗栈**（`components/common/modalStack.ts`）：`GlassModal` 打开时入栈、关闭即出栈，Esc 只关栈顶那一层（每个弹窗各自监听 window 的 keydown，同一次按键全都会收到，靠栈判定谁在最上面）。弹窗开着时底下的视图要让出快捷键：`FileView`（keydown 与系统粘贴入口）、`RecycleView` 的键盘入口开头都有 `hasOpenModal()` 守卫——双击文件行打开预览后焦点仍在窗格根，不守卫的话 Esc 会顺手清空选区、Delete / Ctrl+C / Ctrl+V 照常生效。`TitleBar` 的标签页快捷键**刻意不守卫**：提前返回而不 `preventDefault`，Ctrl+W 会漏给浏览器关掉整个窗口。
+- **前端自更新**（`composables/useAppUpdate.ts`，`App.vue` 挂载）：注册走 `virtual:pwa-register`（`vite.config.ts` 里 `injectRegister: null`、`registerType: 'autoUpdate'`），加载时 / 每 15 分钟 / 重新可见与获得焦点时 `registration.update()`；新 SW 激活（`onNeedReload`，不提供这个回调时插件默认无条件 `location.reload()`）后只在安全时机重载：没有弹窗与右键菜单、焦点不在输入控件、没有进行中的传输、没有在途 API 请求，且距最近一次 keydown / pointerdown / pointerup / paste 满 3 秒（点「确定」之后才发出的请求、回车提交的重命名不能被打断）；页面在后台时只要没有浏览器端上传和在途请求就直接重载。不安全就挂起，由 store 变化、可见性 / 焦点变化和一次性定时器补判断，不做高频轮询；重载前在 sessionStorage 留标记，30 秒冷却防重载循环。dev 下 `devOptions.enabled` 为 false，没有 SW。改完前端不用再提醒用户重开窗口。
 
 ## 界面文案原则（用户明确要求）
 
