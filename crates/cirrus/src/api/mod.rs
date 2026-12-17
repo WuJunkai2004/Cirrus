@@ -110,20 +110,19 @@ async fn fallback(req: Request) -> Response {
 }
 
 /// 静态资源的缓存策略：
-/// - `sw.js` / `registerSW.js` / `manifest.webmanifest` / `index.html` 不带哈希、内容会随每次
-///   前端构建变化，必须 `no-cache`——Service Worker 的更新检查与页面入口要立即看到新版本；
+/// - 不带哈希的文件一律 `no-cache`：`index.html`、`sw.js`、`registerSW.js`、
+///   `manifest.webmanifest` 这些入口随每次前端构建变化而文件名不变，Service Worker 的
+///   更新检查与页面入口要立即看到新版本；`favicon.svg`、`pwa-*.png`、`maskable-*.png`
+///   这些图标同理——浏览器为 PWA 安装 / 更新下载清单图标走的是 HTTP 缓存而不是 SW，
+///   曾经的一小时缓存意味着改完图标后一小时内重装 PWA 还会拿到旧图；
 /// - 带哈希的文件名（`assets/*`、workbox 运行时 `workbox-*.js`）内容一变文件名就变，
-///   可长缓存 + `immutable`；
-/// - 其余文件（图标等）保持原来的 `max-age=3600`。
+///   可长缓存 + `immutable`。
 fn cache_control_for(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if name == "sw.js" || name == "registerSW.js" || name == "manifest.webmanifest" || name == "index.html" {
-        return "no-cache";
-    }
     if path.starts_with("assets/") || (name.starts_with("workbox-") && name.ends_with(".js")) {
         return "public, max-age=31536000, immutable";
     }
-    "public, max-age=3600"
+    "no-cache"
 }
 
 fn static_file(data: Cow<'static, [u8]>, path: &str, cache_control: &'static str) -> Response {
@@ -172,6 +171,16 @@ mod tests {
         assert_eq!(cache_control_for("index.html"), "no-cache");
     }
 
+    /// 图标不带哈希，而浏览器为 PWA 安装 / 更新下载清单图标时走的是 HTTP 缓存：
+    /// 一小时缓存意味着改完图标后一小时内重装 PWA 还会拿到旧图
+    #[test]
+    fn no_cache_for_icons() {
+        assert_eq!(cache_control_for("favicon.svg"), "no-cache");
+        assert_eq!(cache_control_for("pwa-192x192.png"), "no-cache");
+        assert_eq!(cache_control_for("pwa-512x512.png"), "no-cache");
+        assert_eq!(cache_control_for("maskable-512x512.png"), "no-cache");
+    }
+
     #[test]
     fn long_cache_for_hashed_file_names() {
         assert_eq!(
@@ -187,12 +196,5 @@ mod tests {
             cache_control_for("workbox-9c191d2f.js"),
             "public, max-age=31536000, immutable"
         );
-    }
-
-    #[test]
-    fn unchanged_policy_for_other_files() {
-        assert_eq!(cache_control_for("favicon.svg"), "public, max-age=3600");
-        assert_eq!(cache_control_for("pwa-512x512.png"), "public, max-age=3600");
-        assert_eq!(cache_control_for("maskable-512x512.png"), "public, max-age=3600");
     }
 }
