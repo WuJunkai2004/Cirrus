@@ -1,83 +1,77 @@
 # NEXT — 下一轮要做的事
 
-> 最后更新：2026-12-18。这一份只写**下一轮**：做完、提交之后，整份重写成再下一轮的内容，不留历史。全部计划见根目录 `todo.md`，项目约定见根目录 `AGENTS.md`。
+> 最后更新：2026-12-19。这一份只写**下一轮**：做完、提交之后，整份重写成再下一轮的内容，不留历史。全部计划见根目录 `todo.md`，项目约定见根目录 `AGENTS.md`。
 
-## 第 1 轮：网络与 WebDAV
+## 第 2 轮：设置页重做
 
-目标：主服务只监听一个端口；「谁能从外面连」只有一份白名单，网页和 WebDAV 共用。
+目标：从「标签在上、控件在下」的六张堆叠卡片，改成「分组小标题在卡片外，卡片里一行一项：左边名字、右边控件」，动作用行尾图标按钮。回答三个问题——**谁能连**（网络）、**连进来能干什么**（WebDAV / 账号）、**程序自身怎么跑**（常规 / 外观 / 139 账号 / 系统）。
 
 ### 已定下的决定（用户拍板，不再问）
 
-- WebDAV 挂到主服务的 `/dav`，取消独立端口 13980；`[webdav]` 只剩 `enabled` + `users`。
-- 白名单（IP + 域名）网页与 WebDAV 共用；「允许远程连接」与「启用 WebDAV」两个开关各自独立。
-- 「允许远程连接」合成一道开关，开了就是监听 `0.0.0.0`；`[remote]` 去掉 `listen`。
-- 设置页把「远程访问」挪到 WebDAV 上面——留到第 2 轮重排时一起做，本轮不动设置页布局。
+- 七个分组，顺序固定：
+
+  | 分组 | 内容 | 行尾动作 |
+  |---|---|---|
+  | 常规 | 开机自启、启动时打开窗口、任务完成通知 | 安装应用、退出 |
+  | 外观 | 主题、玻璃模糊、玻璃透明度（滑块行）、背景图 | |
+  | 139 账号 | 账号、到期时间 | 退出登录 |
+  | 网络 | 允许远程连接、白名单 IP、白名单域名、访问密码 | |
+  | WebDAV | 启用、地址（点击复制） | |
+  | 账号 | 账号列表 + 添加账号（根目录、只读） | |
+  | 系统 | 版本、端口、缓存目录、日志 | 清空缓存 |
+
+- 「网络」就是现在的「远程访问」卡，挪到 WebDAV 上面（白名单是两者共用的依赖）；账号列表从 WebDAV 卡里拿出来单独成组。
+- 沿用现有的玻璃卡（`.cirrus-glass`）与 daisyUI 控件，不新造样式。
+- 页脚「仅监听 127.0.0.1」已经不对，去掉。
+- 「能不说就不说」「不可用的功能直接隐藏」照旧：菜单、按钮、占位文字只写功能名，不加括号说明、不解释效果、不标快捷键；托盘不可用的平台不显示开机自启，远程会话隐藏本机入口等规则不变。
+- alist 式的预览设置不做；逐项勾选的权限矩阵不做。
 
 ### 任务清单
 
-**1.1 WebDAV 挂到 `/dav`**
+- [ ] 按上表重排 `SettingsView.vue`（现在的六个 `<section class="cirrus-glass rounded-2xl p-5">` + `<h2>`）。只动视图层：`api/system.ts`、`stores/settings.ts`、`useInstallPrompt` 等接口不变，后端不动
+- [ ] 行式布局：布尔项用开关，枚举用下拉或分段，数字 / 文本右对齐定宽；滑块行「标签 + 当前值」在上、滑块占满；提示条只在相关时出现在所属行下方（现在「公网访问为明文 HTTP」是整卡一条）
+- [ ] 两个待对齐的小取舍（动手前用一次选择题问清，见下「需要用户定」）
+- [ ] 冒烟探针按新结构重写：`verify-regressions.mjs` 的「WebDAV 账号管理」（W 系列 22 项）与「远程访问设置」（R 系列 7 项）现在靠 `h2` 的文字找卡；`verify.mjs` 的基础界面节、`diag-ui.mjs` 的设置页截图同理。重做后这些探针不报错、只会空转
+- [ ] 文案改动要三处同步：界面分组名 / 开关名改了，`mock-server.mjs` 的 400 文案与冒烟的按字匹配要跟着；后端文案是否改见下
 
-- [ ] 配置：`[webdav]` 去掉 `port` / `public`；旧键读入时丢弃并写回一次
-- [ ] 路由：`/dav` 与 `/dav/*` 交给 dav-server，带 `/dav` 前缀（PROPFIND 返回的 href 必须带前缀，客户端靠它拼下一层路径）；WebDAV 关闭时 `/dav` 回 404；`/dav` 不能落到网页的兜底路由
-- [ ] 规则：
-  - 连接层的白名单闸门照常，`/dav` 自动受它保护（这是合并端口的主要收益）
-  - 面向浏览器的规则（本机三规则、跨站检查、远程访问密码）不对 `/dav` 生效——`/dav` 只认账号密码
-  - `harden`、OPTIONS 一律免凭据落兜底处理器、查不到账号的非 OPTIONS 请求一律 401，三条原样保留
-- [ ] 接口：`GET / PUT /api/system/webdav` 去掉 `port` / `public` / `running` / `error`（不再有独立监听，也就没有端口冲突）；账号增删改后即时生效
-- [ ] 前端：Service Worker 不接管 `/dav`；WebDAV 地址改成 `http://<主机>:<端口>/dav/`，「允许远程连接」开启时照旧列出局域网 / Tailscale 地址；设置页 WebDAV 卡去掉「公网访问」与端口
-- [ ] 测试：`/dav` 的来源分类与拒绝路径、关闭时 404、无账号凭据 401、前缀映射；删掉独立监听的相关用例
+### 需要用户定（动手前问一次）
 
-**1.2 「允许远程连接」合成一道开关**
+1. **「保存」按钮的去留**：「网络」组的开关牵涉在线换绑（请求慢、可能 500），保留「保存」更稳；WebDAV 的「启用」和「常规」里的开关可以点了即存（常规现在就是即存）。建议：只有「网络」保留「保存」，其余即存。
+2. **后端 400 文案跟不跟界面改名**：界面分组叫「网络」、开关叫「允许远程连接」之后，后端的「开启远程访问需要先设置密码」「开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置」要不要改成「允许远程连接……」。建议改——用户看到的是界面上的词，错误提示该用同一个词。
 
-- [ ] 开启时校验：已设访问密码、白名单至少一条（IP 或域名），不满足回 400 并说明缺什么
-- [ ] 配置：`[remote]` 去掉 `listen`；旧配置按 `enabled && listen == public` 折算成开，密码和白名单原样保留
+### 现状：设置页长什么样、探针在哪
 
-**1.3 脚本与文档**
-
-- [ ] `diag-webdav.mjs`：地址改 `/dav`；「公网绑定」段换成「白名单闸门对 `/dav` 生效」
-- [ ] `diag-remote.mjs`：补 `/dav` 的用例（仍然只打回环地址；它自起的实例在 13921，两个本地代理在 13925 / 13926）
-- [ ] mock 与冒烟：`/api/system/webdav`、`/api/system/remote` 的新形态（`verify-regressions.mjs` 的 WebDAV 账号管理与远程访问两节、`verify-regressions-remote.mjs`）
-- [ ] `AGENTS.md` / `DESIGN.md` / `README.md`：WebDAV 不再是独立监听，相关的安全边界描述重写（等代码定型后再做）
-
-### 现状：独立监听散落在哪
-
-- `webdav/mod.rs`：`start()` 绑独立 `TcpListener`、`stop()`、`Instance`、`urls()`（回环 + 公网时各网卡 IPv4）、`build_router()`（按账号分发 + `harden` + `require_auth`）、`harden` / `is_root` / `destination_is_root`、`handlers_for` / `capability_handler` / `PlaceholderFs`。
-- `api/webdav.rs`：`put()` 按 `need_restart` 停 / 起监听、`autostart()`、`start_and_store()`、`persist_users()`（账号变化就重启监听）、`snapshot_json()`（`running` / `error` / `port` / `public` / `urls`）。
-- `state.rs`：`webdav_settings`、`webdav: Mutex<Option<Instance>>`、`webdav_error`；`main.rs`：启动时 `api::webdav::autostart`。
-- `webdav/auth.rs`：`AuthState` 随监听构建（账号表 + 按对端 IP 的限速表）。
-- `config.rs`：`WebdavSettings { enabled, public, port, users }`、`DEFAULT_WEBDAV_PORT`；`RemoteSettings { enabled, listen, … }`、`listen_host()`。
-- 前端：`SettingsView.vue`（`wdPort` / `wdPublic`、「监听」下拉）、`api/types.ts`（`WebdavStatus` / `WebdavSetRequest` / `RemoteStatus` / `RemoteSetRequest`）、`api/system.ts`、`vite.config.ts`（workbox）。
+- `frontend/src/components/views/SettingsView.vue`：单文件（`<script setup>` 约 310 行 + 模板），是「文档类」视图（外壳规矩见 `AGENTS.md`「前端约定」）：`h-full overflow-auto p-4` 里居中的 `max-w-2xl` 窄卡列。六个区块依次是 应用 / 外观 / 账号 / WebDAV / 远程访问 / 系统，每个是 `<section class="cirrus-glass rounded-2xl p-5">` + 带图标的 `<h2>`。
+  - 应用：通知开关（`'Notification' in window` 才显示）、开机自启、启动时打开窗口（托盘不可用的平台隐藏）、安装应用（`useInstallPrompt` 可用时）、退出；`setAppSetting` 失败回弹。
+  - 外观：背景图（选图 / 关闭）、主题三选、玻璃模糊 / 透明度两个滑块。
+  - 账号：手机号、到期时间、退出登录。
+  - WebDAV：启用 + 保存、地址列表（`urls`，点击复制）、账号区块（添加 / 编辑 / 删除）。
+  - 远程访问：启用、白名单 IP / 域名（多行框）、访问密码、开启时的明文 HTTP 提醒、错误框、保存。
+  - 系统：版本、端口、缓存目录、日志、清空缓存；页脚一行「仅监听 127.0.0.1」。
+- 探针：`verify-regressions.mjs` 的 `webdavUsersSection` / `remoteSection`（`[...s.querySelectorAll('h2')].some(h => h.textContent.trim() === 'WebDAV' / '远程访问')` 再取所在的 `.cirrus-glass`）；`diag-ui.mjs` 的设置页截图。
+- mock（`scripts/mock-server.mjs`）的设置页接口不用动：`/api/system/webdav`、`/api/system/webdav/users*`、`/api/system/remote`、`/api/system/settings`、`/api/system/info` 都已是新契约。
 
 ### 已识别的坑（动手前先看）
 
-1. **dav-server 自带前缀支持**：`DavHandler::builder().strip_prefix("/dav")`。请求路径与 `Destination` 头都按前缀解析（`DavPath::from_str_and_prefix`），PROPFIND 的 href 自动带前缀。先读它的实现，再决定用它还是自己剥前缀。
-2. **`harden` 的根目录判定按「不带前缀」的路径算**（`is_root(req.uri().path())`、`destination_is_root`）：挂到 `/dav` 后 `DELETE /dav` 不再等于 `/`。这是当初 `DELETE /` 清空云盘那条事故的防线，改路由必须一起改；`rejects_destructive_requests_targeting_root` / `rejects_copy_move_onto_root` 这类用例改成带前缀的路径后必须保留。
-3. **`guard.rs::classify` 现在不看路径**。Reject（重置）对 `/dav` 要照常生效；`origin_guard` 里 Local → `verify_origin`、Remote → 访问密码 + 跨站规则这两支要对 `/dav` 让路。WebDAV 客户端不发 `Sec-Fetch-*`、一般也不发 `Origin`，用的是 `PROPFIND` / `MKCOL` / `COPY` / `MOVE` / `LOCK` 这类方法，浏览器规则对它没有意义。分类是纯函数 + 表驱动单测，改规则必须补表。
-4. **连接层 IP 闸**（`remote.rs::ip_gate_allows`）在 accept 后就按对端 IP 重置，不看路径：远程访问没开时非回环对端到不了 `/dav`。要用用例锁住。
-5. **Basic 域现在是分开的**：网页 `realm="Cirrus"`，WebDAV `realm="Cirrus WebDAV"`。同一个端口之后必须保持不同，否则浏览器会把一方的密码缓存放给另一方用。
-6. **账号增删改的生效方式**：现在是「重启监听」（处理器表与凭据表随监听构建）。没有独立监听之后要改成不重启主服务的热替换。
-7. **「启停 WebDAV」变成「路由在不在」**：`api/mod.rs::fallback` 会把非 `/api` 的 GET 回退成 `index.html`，`/dav` 关闭时的 404 不能落到它上面。
-8. **Service Worker**：workbox 现在只配了 `navigateFallback: 'index.html'`（没有运行时缓存规则），要把 `/dav` 排除在导航兜底之外。dev 代理只转 `/api`，`/dav` 不经 vite。
-9. **旧配置迁移**：`WebdavSettings` 的自定义 `Deserialize` 现在只接住主账号三个旧键；`port` / `public` 与 `[remote]` 的 `listen` 会被 serde 静默丢弃。要让「发现旧键就写回一次」（`has_legacy_webdav_owner` 的写法）也认它们。
-10. **限速**：WebDAV 与远程访问密码的限速表按对端 IP 计数、互不相干。经反向代理时对端都是代理，限速会误伤——既有行为，本轮不处理，别顺手改。
-
-**注意**
-
-- 网页和 WebDAV 成了同一个源：两个 Basic 域不同，但浏览器可能把 WebDAV 的密码缓存给网页用。WebDAV 客户端都是独立程序，不受影响；不要在装了应用的浏览器里打开 `/dav`。
-- 主端口被占用会自动 +1，WebDAV 地址会跟着变；服务器上端口固定，不受影响。
-- 反向代理必须透传 Host 并用 HTTP/1.1（和网页的要求相同）。
+1. **探针别再靠文案找分组**。重做后分组标题可能不是 `h2`，一个卡片里也可能有多组。给每个分组加一个稳定的锚点（如 `data-settings-group="network"`），探针按锚点定位、再在组内按控件类型找；文案只用来做「显示对不对」的断言。
+2. **W / R 两节是有状态的**（会临时开关 mock 里的服务、增删账号，结束时恢复），连跑两遍确认不互相带偏；上轮的做法是每节各起一个隐身上下文、把接口拦截成假后端。
+3. **弹窗是栈**：WebDAV 的「添加账号」上会叠开「选择云端文件夹」，异步收尾要 `dialogs.close(props.req)`，这条在重做时容易随着组件拆分被弄丢。
+4. **设置卡保存被拒（400）后的回读回弹**：`setAppSetting` 与 `saveRemote` 各有一套，冒烟里有断言；重做时保留行为与断言。换绑失败（500）的前端分支至今没有自动化用例（mock 不返回 500，见 `todo.md` 候选池）。
+5. **不要为第 3 轮预留占位**：第 3 轮会在「网络」里去掉访问密码、在「账号」里加「能否登录网页」。本轮不摆置灰项（「不可用的功能直接隐藏」）。
+6. `SettingsView.vue` 是热点文件：并行时每波只归一个子智能体；要拆子组件的话在简报里划清文件归属。
+7. **UI 改版后冒烟必须实跑**：探针靠界面结构定位，改版后「不报错」不等于「在断言」。
 
 ### 验收
 
-- 脱网单测 + `diag-remote.mjs` 全过；冒烟全绿；重写后的 `diag-webdav.mjs` 完整跑一遍（会弹系统窗口的段落需要用户在场）。
-- 真机：dav-client 用 `demoUser` 账号连 `http://203.0.113.119:13900/dav/` 读写正常；13980 不再监听。
-- 用户真实配置的迁移：动手前备份 `%APPDATA%\cirrus\config.toml`，迁移后逐行对比——`[webdav]` 的 `port` / `public` 与 `[remote]` 的 `listen` 消失，账号、白名单、密码哈希原样保留。
-- 「按对端 IP 重置」至今只有脱网单测（开发机上切公网会弹 Windows 防火墙提示）。用户的实例本来就开着「允许远程连接」，真机验收时顺带确认一次：非白名单来源拿不到任何字节。
-- 收尾照 `todo.md` 的通用清单。
+- `vue-tsc` 零报错（`noUnusedLocals` / `noUnusedParameters`），冒烟全绿（两遍），W / R 两节的项数不比现在少（22 + 7），另加「七个分组都在、顺序正确、页脚那行不在」的护栏。
+- 截图验收：窄窗口与宽窗口各一张（行式布局在窄宽度下要能看）。
+- 窗口自更新后请用户亲手过一遍（用户在意一眼能看出的瑕疵）。
 
 ### 环境
 
-- 用户实例：debug 版 `target/debug/cirrus.exe`，13900（公网监听）+ 13980（WebDAV），一个 WebDAV 账号 `demoUser`。它和 `diag-remote.mjs` 测的是同一个 exe：构建前先 `taskkill //IM cirrus.exe //F`，验收完重新拉起。
-- `config.toml` 里 `auto_open = true`：后台拉起要带 `--hidden`，否则每次启动都弹浏览器。
-- 调试日志重定向到 `C:\Users\user\AppData\Local\Temp\opencode\cirrus-debug.log`。同目录的 `cirrus-baseline\`、`cirrus-server.log` 不是我们建的，不要动；`after\` 是历史截图，可删。
+- 用户实例：`target/debug/cirrus.exe`（debug，2026-12-19 的新版本），由 `powershell Start-Process ... -WindowStyle Hidden` 拉起的**独立进程**，监听 `0.0.0.0:13900`（「允许远程连接」开着）。换 exe 的流程见 `AGENTS.md`「命令」一节——先 `taskkill //IM cirrus.exe //F`，拉起别挂在后台 shell 任务下。
+- WebDAV 已挂在 `/dav`（设置里 `enabled: true`，账号 `demoUser`，根 `/共享目录/demoUser`）；13980 不再监听。远程访问白名单：IP `203.0.113.52`（dav-client），域名 `203.0.113.119` / tailnet 域名 / `desk`。
+- 用户配置已是新格式（`[webdav]` 只有 `enabled` + 账号，`[remote]` 没有 `listen`）。迁移前的备份：`%TEMP%\opencode\config.toml.before-dav-mount`（含密码哈希，确认无误后可删）。
+- 日志：`%LOCALAPPDATA%\cirrus\logs\cirrus.log`。`config.toml` 里 `auto_open = true`，后台拉起必须带 `--hidden`。
 - 冒烟用的 mock（13901）/ dev（5173、5174）当前都没在跑。
+- 第 1 轮留给用户亲手验证的（需要用户在场，自动化做不了）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；dav-client 用 `demoUser` 连 `http://203.0.113.119:13900/dav/` 读写。

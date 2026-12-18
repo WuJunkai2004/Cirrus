@@ -10,7 +10,7 @@
   - 桌面集成（托盘 / 单实例 / 打开窗口 / 开机自启）：`desktop.rs` + `desktop/`。`build.rs` 把 `assets/cirrus.ico` 连同版本信息嵌进 exe（仅 Windows；rc 脚本引号串里反斜杠是转义符，路径写双反斜杠）；托盘图标 `assets/tray-icon.png`。
   - 同步任务：`api/sync_tasks.rs` + `api/sync_tasks/`（model / store / run / schedule / watcher / handlers）。
   - `api/{dialog,downloads,gallery,recycle,system}.rs`：选择器 / 下载落盘 / 图片时间线 / 回收站 / 系统信息。
-  - 远程访问闸门 `remote.rs` + `api/remote.rs`；WebDAV `webdav/` + `api/webdav.rs`。设置页对应的两张卡：WebDAV（账号列表）、「远程访问」。
+  - 远程访问闸门 `remote.rs` + `api/remote.rs`（决定主服务监听回环还是 `0.0.0.0`、按来源重置或要访问密码）；WebDAV `webdav/` + `api/webdav.rs`（挂在主服务的 `/dav`，没有独立监听）。设置页对应的两张卡：WebDAV（账号列表）、「远程访问」。
 - `vendor/cloud139/` — 139 客户端库的 vendored 补丁版（上游 5.0，源提交 `554f4a8`），path 依赖、`exclude` 出 workspace：根目录 `cargo test` 不跑它的测试，`cargo fmt --all` 却会格式化它。补丁三处：回收站接口 `recycle_*`（上游没有，未提 PR）、`parse_personal_time` 无时区时间按东八区解析（139 返回北京墙钟，上游按 UTC 会偏 8 小时）、`FileItem::for_test`（non_exhaustive 的构造入口）。清单在其 `README.md`，改补丁时同步。
 - `frontend/` — Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa；`dist/` 由 rust-embed 嵌入。`scripts/`：`mock-server.mjs`、`verify*.mjs`（冒烟）、`diag-*.mjs`（真机诊断）、`render-icons.mjs`（图标）。
   - 图标（`public/favicon.svg`、`pwa-*.png`、`maskable-512x512.png` 与后端的托盘 PNG、ICO）全部由 `render-icons.mjs` 渲染，**改 logo 只改脚本再重跑**（`npm run icons`），不手改位图。摆位经光学校正（外框居中为底、重心向画布中心校正 50%，`CENTER_K`；小尺寸版只校正横向，maskable 只做外框居中）；写盘前两道程序化断言（16px@1x 五条硬指标、maskable 外框中心偏离画布 ≤1%），不过就不写盘、非零退出。`--check=1` 打印摆位表并把对照图写进 `logo/`（不是只读，会重渲产物）；`--compare` 的对照图只写系统临时目录。`logo/` 整个目录已 gitignore。改完图标任务栏不会自己换（资源管理器按路径缓存，要重启它；PWA 要重装或等 Chrome 更新检查）。
@@ -39,20 +39,20 @@ cargo clippy --all-targets           # 当前零警告，保持
 ```
 
 - debug 构建运行时读磁盘上的 `frontend/dist`：改前端只需 `npm run build`；release 编译期嵌入。已打开的窗口会自更新，不用提醒重开。
-- **换调试服务的 exe 前先杀旧进程**（单实例：新进程发现旧实例，会通知它开窗口然后自己退出）：`taskkill //IM cirrus.exe //F` → `cargo build -p cirrus` → 后台 `./target/debug/cirrus.exe --hidden`。
+- **换调试服务的 exe 前先杀旧进程**（单实例：新进程发现旧实例，会通知它开窗口然后自己退出）：`taskkill //IM cirrus.exe //F` → `cargo build -p cirrus` → 重新拉起。拉起用 `powershell -NoProfile -Command "Start-Process -FilePath '<仓库>\target\debug\cirrus.exe' -ArgumentList '--hidden' -WindowStyle Hidden"`：这样它是独立进程。**别把它挂在后台 shell 任务下**（OpenCode 服务器重启会连带把用户的实例杀掉，出过）。日志在 `<缓存目录>\logs\cirrus.log`。
 
 | 环境变量 | 作用 |
 |---|---|
 | `CIRRUS_CONFIG_DIR` / `CIRRUS_CACHE_DIR` / `CIRRUS_NO_TRAY` | 覆盖配置目录（默认 `%APPDATA%\cirrus`）/ 缓存目录（默认 `%LOCALAPPDATA%\cirrus`）；不建托盘。多实例、测试实例用 |
+| `CIRRUS_NO_PUBLIC_LISTEN` | 设了任意值：主服务恒只监听 `127.0.0.1`，即使「允许远程连接」开着。测试实例、自包含的诊断脚本用（要在回环上模拟远程访问，又不能触发防火墙提示） |
 | `RUST_LOG` | 日志过滤器，默认 `info,cloud139=warn` |
 | `CIRRUS_API_TARGET` / `CIRRUS_VITE_HOST` | dev 的 `/api` 代理目标（默认 `http://127.0.0.1:13900`）/ 绑定地址（默认 `127.0.0.1`；非默认时依赖缓存分到 `node_modules/.vite-<host>`） |
 | `CIRRUS_MOCK_PORT` / `CIRRUS_MOCK_RICH` | mock 端口（默认 13901）；`=1` 时追加 `/相册` 下 84 个媒体 |
 | `CIRRUS_VERIFY_BASE` / `CIRRUS_VERIFY_REMOTE_BASE` | 冒烟的前端地址（默认 `http://127.0.0.1:5173`）/「远程会话」一节的地址（不设则该节跳过） |
 | `CHROME_PATH` | puppeteer / 图标脚本用的浏览器（只自动探测 `Program Files` 下的 Chrome / Edge） |
-| `CIRRUS_API` / `CIRRUS_EXE` | diag 脚本的后端地址（默认 13900）/ `diag-desktop` 用的 exe |
+| `CIRRUS_API` / `CIRRUS_EXE` | diag 脚本的后端地址（默认 13900；`diag-webdav` 的 WebDAV 地址是它加 `/dav`）/ `diag-desktop` 用的 exe |
 | `CIRRUS_DIAG_PORT` / `CIRRUS_DIR` / `CIRRUS_SHOT_DIR` | `diag-remote` 实例端口（默认 13921，另占 +4 / +5 做代理）/ `diag-ui` 打开的目录（默认 `/手机图片`）/ 截图目录 |
-| `CIRRUS_DIALOG_TEST` / `CIRRUS_WEBDAV_PUBLIC_TEST` | `=1` 且有人在电脑前，才跑会弹系统窗口的 diag 段落 |
-| `WEBDAV_PORT` | `diag-webdav` 的 WebDAV 端口（默认 13980） |
+| `CIRRUS_DIALOG_TEST` | `=1` 且有人在电脑前，才跑会弹系统窗口的 diag 段落 |
 
 ## 工作方式（用户要求）
 
@@ -102,13 +102,13 @@ cargo clippy --all-targets           # 当前零警告，保持
   | `diag-upload-refresh` | 上传后自动刷新的时机（改 `stores/transfer.ts` 上传收尾后跑） | 自建 `/cirrus-refresh-<随机>/`，清干净 | 无 | 已登录 |
   | `diag-sync-tasks` | 同步任务全链路 | 自建 3 个临时目录；**回收站留 ≥5 条** | 在真实的 `sync-tasks.toml` 建删 5 个任务 | — |
   | `diag-update` | 自更新重载时机（改 `useAppUpdate.ts` 后跑） | 无 | **原地改写 `dist/sw.js`**（结束恢复）；期间其它窗口会重载；只对 debug 有效 | `dist` 已构建 |
-  | `diag-webdav` | WebDAV 全链路 | 自建临时账号（根 = 自建临时目录），清干净 | 反复改写 `config.toml` 的 `[webdav]`、重启 13980（结束恢复）；公网段默认跳过（`CIRRUS_WEBDAV_PUBLIC_TEST=1`） | 用户没在用 WebDAV 时 |
+  | `diag-webdav` | WebDAV 全链路（挂 `/dav` 之后：设置接口、认证、读写、只读、爬出前缀、Destination 前缀、远程白名单闸门的只读检查、限速、开关），74 项 | 自建临时账号（根 = 自建临时目录），清干净 | 反复开关**用户实例**的 WebDAV 服务、改写 `config.toml` 的 `[webdav]`（结束恢复）；限速段把 `127.0.0.1` 对 WebDAV 认证封 10 分钟，靠关 / 开服务重建认证快照解封（所以排最后）；白名单闸门段只 `GET /api/system/remote` | 用户没在用 WebDAV 时 |
   | `diag-desktop` | 系统信息 / 自启 / 打开窗口 / 单实例 / `--quit` | 无 | 改写 `config.toml`（结束恢复）、建删 `Cirrus.lnk`、**会开窗口**、**最后停掉服务** | 有托盘且装了 PWA；放在所有验收之后 |
-  | `diag-remote` | 「远程访问」57 项（改 `guard.rs` / `remote.rs` / `api/remote.rs` 后跑） | 无 | **自包含**：临时配置起回环实例（13921），只杀自己起的进程 | 不需要服务在跑；测的是 `target/debug/cirrus.exe`，构建前先停用户实例 |
+  | `diag-remote` | 「允许远程连接」+ `/dav` 闸门 79 项（改 `guard.rs` / `remote.rs` / `api/remote.rs` / `webdav/` 后跑） | 无 | **自包含**：临时配置 + `CIRRUS_NO_PUBLIC_LISTEN` 起回环实例（13921，另占 +4 / +5 做两个代理），只杀自己起的进程；有 netstat 断言盯着实例没绑 `0.0.0.0` | 不需要服务在跑；测的是 `target/debug/cirrus.exe`，构建前先停用户实例 |
 
   - **红线**：对接真实账号的脚本不发「一旦没被拒就真删」的请求（如 `DELETE /`），这类断言只写成脱网单测；写操作只落在自建临时目录，「预期 4xx」的请求只带无害载荷。
   - diag 删临时目录会进用户回收站：在 `finally` 里用 `/api/recycle` 按「id + 名字前缀」把自己的条目彻底删掉（范例：`diag-webdav` / `diag-recycle` / `diag-upload-refresh`），或至少在汇报里说明留了多少条。**绝不清空回收站或模糊批删**。
-  - **会弹系统对话框 / 原生窗口的段落默认跳过**，开关变量开了且有人在电脑前才跑。`diag-webdav` / `diag-desktop` 在 `finally` 里恢复 `config.toml`，被中途杀掉才要手工恢复。
+  - **会弹系统对话框 / 原生窗口的段落默认跳过**，开关变量开了且有人在电脑前才跑。`diag-webdav` / `diag-desktop` 在 `finally` 里恢复设置，被中途杀掉才要手工检查：`diag-webdav` 可能留下 WebDAV `enabled = false`、一个 `diag-<时间戳>` 账号和云盘根下的 `/cirrus-webdav-test-<时间戳>/`。
   - `diag-local` / `diag-clip` / `diag-dnd` / `diag-thumbs` 写死 `/手机图片`（`diag-ui` 默认它），目录下要有可当样本的直属文件 / 图片，否则在挑样本处崩——是脚本的账号内容假设，不是后端回归。
   - **浏览器实测先怀疑脚本**：无头 Chrome 没有认证处理器时把带认证的导航报成 `ERR_INVALID_AUTH_CREDENTIALS`；「没登录 139」的 401 与「访问密码的 401」靠 `WWW-Authenticate` 区分；经代理的连接重置表现为 `ERR_EMPTY_RESPONSE`；Windows 控制台里 curl 的中文参数会坏编码；临时目录里的 ESM 脚本要用 `createRequire` 指向仓库的 `package.json` 才找得到 `puppeteer-core`。
 - 真实后端要已登录的 139 账号：凭据 `%APPDATA%\cirrus\credentials.toml`（首次在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。`config.toml` 默认 `auto_open = true`，后台运行要改掉或带 `--hidden`。日志 `<缓存目录>/logs/cirrus.log`（每次启动截断），级别 `RUST_LOG`。
@@ -127,13 +127,15 @@ cargo clippy --all-targets           # 当前零警告，保持
 - `POST /api/upload` 把 multipart 落临时盘就返回 `{task_id}`，云端上传在后台任务里进行。
 - 静态资源缓存头（`api/mod.rs::cache_control_for`）：带哈希的 `assets/*`、`workbox-*.js` 一年 `immutable`，其余一律 `no-cache`——入口文件靠它做 SW 更新检查，图标（`favicon.svg`、`pwa-*.png`、`maskable-512x512.png`）走的是 HTTP 缓存而非 SW，长缓存会让重装 PWA 还拿到旧图。有单测锁定。
 - 错误统一 `ApiError`（`{code, message}` + 状态码），handler 返回 `ApiResult<T>`。
-- **安全边界不能破**：主服务默认只监听 `127.0.0.1`；能对外暴露的只有两条显式开启的路——「远程访问」（下两条）和 WebDAV 监听（下节）；token 绝不写进日志 / 响应；`/api/upload/local` 直读任意本地路径是刻意的（单用户可信模型，**仅限本机会话**），前端必须显式确认。
+- **安全边界不能破**：主服务默认只监听 `127.0.0.1`；能对外暴露的只有一条显式开启的路——「允许远程连接」（下三条）。WebDAV 没有独立监听，挂在主服务的 `/dav`，同一道闸门管它。token 绝不写进日志 / 响应；`/api/upload/local` 直读任意本地路径是刻意的（单用户可信模型，**仅限本机会话**），前端必须显式确认。
+- **配置文件损坏时先备份再重置**（`config.rs::load_or_create_settings`）：`config.toml` 解析失败 → 改名成 `config.toml.broken` 再写默认设置；备份失败就只在本次用默认设置、不覆盖原文件。里面有账号哈希和白名单，直接覆盖等于全抹掉。给配置加迁移时同理：旧键的值不认识（甚至类型不对）只能告警后按默认处理，**不能让解析失败**。
 - **请求来源分类**（`guard.rs::classify`，纯函数 + 表驱动单测）挂在全部路由上，新加路由自动受保护：
   - **本机直连** = 对端回环 + Host 是 `127.0.0.1:端口` / `localhost:端口` / `[::1]:端口` + HTTP/1.1 及以上 + **没有任何转发头**（`X-Forwarded-For` / `X-Forwarded-Host` / `X-Real-IP` / `Forwarded` / `Via`）。走 `verify_origin` 三条规则（Host 校验防 DNS 重绑定、非幂等方法带 `Origin` 必须同源、`Sec-Fetch-Site: cross-site` 且非 navigate 的 403），一字不改。「带转发头或 HTTP/1.0 不算本机」是刻意的：nginx 默认改写 Host、用 HTTP/1.0 回源，否则远程请求会伪装成本机而免密。
   - **拒绝 → 连接重置，不回任何 HTTP 字节**（远程访问没开、对端 IP 不在白名单、Host 不在域名白名单）。重置只能做在连接层（`remote.rs`）：对端 IP 不合格的在 accept 后、读任何字节前 RST；读完请求头才判出的经每连接的重置标志让 IO 层以 `ConnectionReset` 收场（`SO_LINGER=0`）。axum 中间件做不到重置——别把 Reject 改回 403。
-  - **远程** = 其余：一律要 Basic 访问密码（页面、静态资源、`/api`、SSE 都算；用户名随意；独立的凭据缓存 / 按 IP 限速 / argon2 并发闸，与 WebDAV 的表互不相干），再套适配远程的跨站规则（`Origin` 与 Host 的主机名 + 端口一致即同源，scheme 忽略）。唯一例外：PWA 清单与图标的 GET / HEAD（`is_public_static`）免密码——浏览器抓清单不带凭据。
+  - **远程** = 其余：一律要 Basic 访问密码（页面、静态资源、`/api`、SSE 都算；用户名随意；独立的凭据缓存 / 按 IP 限速 / argon2 并发闸，与 WebDAV 的表互不相干），再套适配远程的跨站规则（`Origin` 与 Host 的主机名 + 端口一致即同源，scheme 忽略）。例外两个：PWA 清单与图标的 GET / HEAD（`is_public_static`）免密码——浏览器抓清单不带凭据；**`/dav` 对浏览器规则全部让路**（`is_dav`：本机三规则、访问密码、跨站规则都不套，只认 WebDAV 账号密码——客户端发来的 `Authorization` 是账号凭据，不能被拿去当访问密码校验）。让路排在 `Reject` 之后：来源不合格的连接照样重置，到不了 `/dav`。
   - vite dev 代理靠 `configure` 钩子改写 `origin` 才能过校验，别删。改规则要补单测并跑 `diag-remote.mjs`。
-- **远程访问**（`remote.rs` + `api/remote.rs`，`[remote]` 段默认全关）：白名单 IP（地址或 CIDR）+ 白名单域名 + 独立访问密码（argon2id）；`GET / PUT /api/system/remote`。有效监听地址 = 开启且 `listen = public` 时 `0.0.0.0`，否则 `127.0.0.1`；变化时经 `main.rs::serve_loop` 在线换绑——中止旧 serve 任务只关监听套接字，已有连接继续服务完，触发换绑的 PUT 照常拿到应答；换绑失败则留在原地址且不落盘。白名单与密码改完立即生效（`RemoteGate` 持 `Arc<RemoteSettings>` 快照，密码变更清凭据缓存）。
+- **允许远程连接**（`remote.rs` + `api/remote.rs`，`[remote]` 段默认全关，设置页的卡叫「远程访问」）：白名单 IP（地址或 CIDR）+ 白名单域名 + 独立访问密码（argon2id）；`GET / PUT /api/system/remote`，`[remote]` 只有 `enabled` / `allowed_ips` / `allowed_hosts` / `password_hash`（没有 `listen`——「启用 + 仅本机」那个中间状态已取消）。有效监听地址 = 开启时 `0.0.0.0`，否则 `127.0.0.1`，开 ↔ 关就是一次在线换绑（经 `main.rs::serve_loop`：中止旧 serve 任务只关监听套接字，已有连接继续服务完，触发换绑的 PUT 照常拿到应答；换绑失败则留在原地址且不落盘）。开启的校验先密码后白名单（都缺时报密码那条）。白名单与密码改完立即生效（`RemoteGate` 持 `Arc<RemoteSettings>` 快照，密码变更清凭据缓存）。
+  - `CIRRUS_NO_PUBLIC_LISTEN`（设了任意值）让主服务恒绑 `127.0.0.1`，即使远程访问开着（`main.rs::effective_listen_host`，启动绑定与运行时换绑两处都过它）。只收紧不放松，给测试实例和自包含诊断脚本用：它们要在回环上模拟远程访问，而开发机首次监听非回环地址会弹 Windows 防火墙提示。
   - 「白 IP」只对直接公网监听有效：经反向代理 / 穿透时对端永远是代理，**不信任 `X-Forwarded-For`**（可伪造），靠域名白名单 + 密码——访问用的域名要进白名单，代理要原样透传 Host。
   - 重置 ≠ 拒绝连接：握手会完成，扫描器看得到端口开着，只是拿不到字节；要连端口都看不见得靠服务器防火墙。经代理时对方看到的是代理的行为（nginx 回 502、frp 断开）。
 - **远程会话禁用依赖本机桌面的接口**（`is_local_only`）：`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open` → 403 `local_only`。前端用 `utils/remote.ts::isRemoteSession` 隐藏这些入口；新增这类接口时两头都加。
@@ -150,19 +152,25 @@ cargo clippy --all-targets           # 当前零警告，保持
 
 ## WebDAV 服务（`crates/cirrus/src/webdav/`）
 
-独立监听（默认 13980）+ Basic 认证，把云盘以 WebDAV 暴露出去，可选监听 `0.0.0.0`。协议交给 `dav-server`，我们只写适配：`mod.rs`（监听启停、中间件）、`auth.rs`（认证、缓存、限速）、`fs/`（云盘 → WebDAV 文件系统）；设置接口 `api/webdav.rs`。
+挂在主服务的 `/dav` 路径下 + Basic 账号认证，把云盘以 WebDAV 暴露出去；**没有独立监听、没有独立端口**（能连到主服务 `/dav` 的只有本机直连和「允许远程连接」白名单内的来源，同一道闸门）。协议交给 `dav-server`，我们只写适配：`mod.rs`（服务快照、`/dav` 入口处理、根目录保护）、`auth.rs`（认证、缓存、限速）、`fs/`（云盘 → WebDAV 文件系统）；设置接口 `api/webdav.rs`。
 
-- 这个监听上**只有 WebDAV 处理器**：没有静态资源、`/api`，不挂 `guard.rs`（Host 校验会拦掉所有 WebDAV 请求）。别往 `build_router` 加别的路由。
-- **中间件 `harden` 是防事故的，别删**：dav-server 删目录是自己递归、逐项删、出错只跳过，且对根目录没有保护（`DELETE /` 会真的清空云盘）。所以：目标是根目录（或 COPY / MOVE 的 Destination 是根目录）的非只读请求 403；所有 DELETE 改写成 `Depth: 0`，让 dav-server 只调一次 `fs.remove_dir`，整个文件夹一次进回收站（还原也是一个整体）。是否根目录用 dav-server 自己的 `DavPath::new` 判断。
+- **路由永远注册**（`api/mod.rs::router`：`/dav`、`/dav/`、`/dav/{*path}` → `webdav::serve`；带尾斜杠的 `/dav/` 通配路由接不住，必须显式注册），开关在运行时看 `state.webdav`（`RwLock<Option<Arc<DavService>>>`）：关闭 = 404 空体。`fallback` 对 `/dav` 前缀另有一道 404——`/dav` 下的请求绝不能回成 `index.html`。别在 `/dav` 下加别的路由。
+- **单条请求的顺序不能变**（`DavService::handle`）：① 路径必须落在前缀内 → 否则 404；② 认证（在读请求体之前）；③ 根目录保护；④ 按账号 id 分发。
+  - **前缀校验用 dav-server 自己的解析器**（`DavPath::new`：逐段解码、合并 `.` / `..`），规范化后等于 `/dav` 或以 `/dav/` 开头才放行。必须查：dav-server 的 `strip_prefix` 是**字节前缀匹配**，`/dav/../davx/y`（规范化后 `/davx/y`）会被 axum 的通配路由接住、再被它当成账号根下的 `x/y`。`/dav/..` 规范化成 `/`、`/dav/%2e%2e` 同理，都在入口 404。`/dav/%` 这种非法编码不算逃逸（当成账号根下名为 `%` 的条目），不用管。
+  - 认证：`OPTIONS` 免凭据；其余 Basic 账号密码，401 的 realm 是 `Cirrus WebDAV`（与主服务访问密码的 `Cirrus` 必须不同——网页和 WebDAV 现在是同一个源，浏览器可能把一方的密码缓存放给另一方）。
+  - `Destination` 不带 `/dav` 前缀（或前缀不符）时 dav-server 回 **502**（`DavError::IllegalPath` 的映射），解析发生在任何文件系统调用之前、不会创建目标。这是库的行为，别当 bug 修；`diag-webdav` 按实测断言。
+- **根目录保护 `harden` 是防事故的，别删**：dav-server 删目录是自己递归、逐项删、出错只跳过，且对根目录没有保护（`DELETE` 账号根会真的清空它的根文件夹）。所以：目标是账号根（或 COPY / MOVE 的 Destination 是账号根）的非只读请求 403；所有 DELETE 改写成 `Depth: 0`，让 dav-server 只调一次 `fs.remove_dir`，整个文件夹一次进回收站（还原也是一个整体）。「账号根」= 规范化后等于 `/dav` 或 `/dav/`（`is_account_root`，`/dav/a/..`、`/dav//` 都算），与 dav-server 判根的条件完全等价——两边不一致就是「一边放行、另一边当成根」的事故。
 - 认证：argon2id；凭据的带键摘要进 5 分钟缓存（不存明文）；同一 IP 10 分钟内失败 10 次封 10 分钟；全局最多 8 个 argon2 并发，拿到名额后复查封禁。认证必须发生在读请求体之前；日志不出现凭据。
-- **账号（没有主次之分）**：`[webdav]` 只有 `enabled` / `public` / `port`；账号全在 `[[webdav.users]]`（名字 + 密码 + 根文件夹 + 只读），`root` 为 `/` 即全盘。旧配置顶层的 `username` / `password_hash` / `read_only` 读入时折算成一条根为 `/` 的账号（凭据齐全才折算、重名跳过），文件里留着旧键就在 `load_or_create_settings` 写回一次——新配置里不许再出现这三个键。不变量「开启 ⇒ 至少一个账号」：开启且账号数为 0 时 `PUT /api/system/webdav` 400；开启时删最后一个账号 400。`AuthState` 解析出账号 id，分发层按 id 选 `DavHandler`（`handlers_for`：每个账号一个，带各自的根前缀 `fs::join_root`，只读账号用 `WEBDAV_RO`——协议层就没有写方法）；**查不到 id 的非 OPTIONS 请求一律 401，绝不回退到兜底处理器**；`harden` 对每个账号就是它自己的根。账号 id 重复 / 为空、用户名重复（大小写不敏感）、哈希损坏 → 拒绝启动。管理接口 `POST / PUT / DELETE /api/system/webdav/users[/{id}]`（名字大小写不敏感唯一、root 归一化并拒绝点段、上限 64），增删改后监听在运行就重启、没运行只落盘；`PUT /api/system/webdav` 只管 `enabled` / `public` / `port`。`state.webdav_settings` 是 `settings.webdav` 的独立副本（监听启停读它）：改 `[webdav]` 要 `replace_settings` 和 `*state.webdav_settings.write()` 两处同步。端口本身没有白名单 / 连接重置，靠密码 + 限速。
+- **账号（没有主次之分）**：`[webdav]` 只有 `enabled`；账号全在 `[[webdav.users]]`（名字 + 密码 + 根文件夹 + 只读），`root` 为 `/` 即全盘。旧配置的 `username` / `password_hash` / `read_only`（更早的主账号）读入时折算成一条根为 `/` 的账号（凭据齐全才折算、重名跳过），`public` / `port`（独立监听时代）读入即丢；文件里留着旧键就在 `load_or_create_settings` 写回一次——新配置里不许再出现这五个键。不变量「开启 ⇒ 至少一个账号」：开启且账号数为 0 时 `PUT /api/system/webdav` 400；开启时删最后一个账号 400。
+- **服务是一份可整体热替换的快照**（`DavService` = `AuthState` + 每账号一个 `DavHandler` + 兜底处理器；每个处理器都 `strip_prefix("/dav")`，所以 PROPFIND 的 href 带 `/dav`、`Destination` 也要带、文件系统看到的路径不带）。路由只在启动时建一次，生效 = 把快照放进 `state.webdav`：`PUT /api/system/webdav` 固定「先构建新快照（失败 → 400，什么都不落盘）→ 落盘 → 更新 `webdav_settings` → 替换」；账号增删改只在服务开着时才构建并替换，没开着只落盘。在途请求拿着旧快照处理完，不需要失效逻辑。`AuthState` 解析出账号 id，分发层按 id 选处理器（带各自的根前缀 `fs::join_root`，只读账号用 `WEBDAV_RO`——协议层就没有写方法）；**查不到 id 的非 OPTIONS 请求一律 401，绝不回退到兜底处理器**。账号 id 重复 / 为空、用户名重复（大小写不敏感）、哈希损坏 → 构建失败。管理接口 `POST / PUT / DELETE /api/system/webdav/users[/{id}]`（名字大小写不敏感唯一、root 归一化并拒绝点段、上限 64）；`PUT /api/system/webdav` 只管 `enabled`。`state.webdav_settings` 是 `settings.webdav` 的独立副本：改 `[webdav]` 要 `replace_settings` 和 `*state.webdav_settings.write()` 两处同步。
 - **OPTIONS 一律免凭据，全落兜底处理器**（`capability_handler`，挂占位文件系统 `PlaceholderFs`）：任何路径都报「已存在的目录」，只为让 dav-server 算出 `Allow`（根路径 `OPTIONS,PROPFIND,COPY,LOCK,UNLOCK`，其它路径再多 `MOVE,DELETE`），其余方法一律拒绝。应答与路径是否存在、与账号都无关——**别把兜底换成带真实文件系统的处理器**（等于免登录探路径），也别挂 `FakeLs` 之外的任何真实东西。
 - 云端接口的语义决定适配层的写法，改 `fs/` 前先知道：
   - 下载公开接口只有「落盘」，流式读取走上游 5.0 的 `personal().open_file_with_options(path, OpenFileOptions::range(a..=b))`；按位置开流、顺序读复用、`seek` 变位才重开。`read_bytes` 出错必须返回 `Err`，**绝不能返回空块**（dav-server 会当「文件被截断」补零发给客户端）。
   - 上传只接受本地路径、以本地文件名作云端名：PUT 先落 `uploads_dir/<uuid>/<目标名>`，`flush()` 才上传（唯一提交点，断开靠 `Drop` 清暂存；进程崩溃会留下暂存目录，设置页「清空缓存」可清）；覆盖 = 旧的先移入回收站。
   - 复制 / 移动是「按 ID 搬进目标目录」的云端任务：**名字不变**，复制是异步的。带改名的 COPY 要经本机中转，带改名的跨目录 MOVE 先改名再移动。
   - 所有删除都进回收站；没有对任意路径的「彻底删除」（只有回收站条目能按 `id` 删）；不要为临时用途建目录。
-- 公网模式是明文 HTTP + Basic（用户已知情，界面有提醒）；外网访问还要路由器端口映射。
+- 对外暴露跟着主服务走：本机直连恒可用；别的设备要先开「允许远程连接」且来源在白名单里，地址是 `http://<主机>:<端口>/dav/`（设置页的 `urls` 在远程连接开启时列出各网卡地址）。所以本机的 WebDAV 客户端也要用回环名当 Host（`127.0.0.1` / `localhost`），或者远程连接开着且所用的主机名在域名白名单里——用别的写法（如局域网 IP）会被当成非法来源重置。经反向代理 / 穿透时同样要透传 Host。明文 HTTP + Basic（「远程访问」卡上有提醒）；`OPTIONS *`（asterisk-form）进不了 `/dav` 路由（主服务回 405），HTTP/1.0 的客户端会被当成非本机。
+- 前端：Service Worker 不能接管 `/dav`——workbox 的 `navigateFallbackDenylist` 匹配的是「路径 + 查询串」，正则 `/^\/dav(?:[/?]|$)/`；写成匹配完整 URL 的形态对 `/dav/…` 永远不命中，等于没配（出过）。验证：无头 Chrome 打开首页、等 SW 控制页面后导航 `/dav/`，请求应当打到网络（401 质询）而不是被回成 `index.html`。dev 代理只转 `/api`，`/dav` 不经 vite。
 
 ## 前端约定（frontend/src）
 
