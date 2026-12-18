@@ -160,6 +160,23 @@ fn is_local_only(method: &Method, path: &str) -> bool {
         )
 }
 
+/// 远程会话免密码的静态资源：PWA 清单与图标（`GET` / `HEAD`）。
+///
+/// 浏览器抓取 PWA 清单时不带凭据（credentials 模式为 omit），Basic 密码会让远程站点
+/// 装不成应用、控制台每次加载都报「清单抓取失败」。这几样不含任何用户数据；非白名单
+/// 来源早在 [`classify`] 那一层就被重置，走不到这里。
+fn is_public_static(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+        && matches!(
+            path,
+            "/manifest.webmanifest"
+                | "/favicon.svg"
+                | "/pwa-192x192.png"
+                | "/pwa-512x512.png"
+                | "/maskable-512x512.png"
+        )
+}
+
 /// 请求分类：本机直连 → [`Source::Local`]；其余按远程对待——
 /// 远程访问未开启、对端 IP 不在白名单或 Host 不在白名单时拒绝（重置）。
 ///
@@ -260,13 +277,17 @@ pub async fn origin_guard(
 }
 
 /// 允许的远程请求：一律 Basic 访问密码 → 禁用本机桌面接口 →
-/// 适配远程的跨站规则（scheme 忽略）。
+/// 适配远程的跨站规则（scheme 忽略）。PWA 清单与图标例外（见
+/// [`is_public_static`]）：免密码，也不套跨站规则。
 async fn remote_request(
     state: &Arc<AppState>,
     conn: &crate::remote::ConnInfo,
     req: Request,
     next: Next,
 ) -> Response {
+    if is_public_static(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
     // 访问密码：认证发生在读取请求体之前。
     if let Err(response) = state
         .remote
@@ -748,5 +769,35 @@ mod tests {
         assert!(!is_local_only(&Method::GET, "/api/system/open"));
         assert!(!is_local_only(&Method::POST, "/api/upload"));
         assert!(!is_local_only(&Method::POST, "/api/system/quit"));
+    }
+
+    /// 远程会话免密码的只有 PWA 清单与图标，且仅限 GET / HEAD；接口与其余静态文件
+    /// （入口页、脚本、Service Worker）一律不在其列。
+    #[test]
+    fn public_static_is_manifest_and_icons_only() {
+        for path in [
+            "/manifest.webmanifest",
+            "/favicon.svg",
+            "/pwa-192x192.png",
+            "/pwa-512x512.png",
+            "/maskable-512x512.png",
+        ] {
+            assert!(is_public_static(&Method::GET, path), "{path}");
+            assert!(is_public_static(&Method::HEAD, path), "HEAD {path}");
+            assert!(!is_public_static(&Method::POST, path), "POST {path}");
+        }
+        for path in [
+            "/",
+            "/index.html",
+            "/sw.js",
+            "/assets/app.js",
+            "/api/system/info",
+            "/api/system/remote",
+            "/api/thumb",
+            "/manifest.webmanifest/",
+            "/pwa-192x192.png.bak",
+        ] {
+            assert!(!is_public_static(&Method::GET, path), "{path}");
+        }
     }
 }
