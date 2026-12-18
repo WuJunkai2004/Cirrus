@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use tokio::sync::{broadcast, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use uuid::Uuid;
 
-use cloud139::auth::{refresh_token_if_due, RefreshOptions};
+use cloud139::auth::{RefreshOptions, refresh_token_if_due};
 use cloud139::progress::Progress;
 use cloud139::{Cloud139, Config as CloudConfig, FileItem, ListOptions};
 
@@ -184,8 +184,10 @@ impl AppState {
         // 显式标注：1.92 对该闭包的推断不再收敛（1.88 可省略）。
         let refreshed: Option<CloudConfig> = self
             .blocking(move || {
-                tokio::runtime::Handle::current()
-                    .block_on(refresh_token_if_due(&for_refresh, RefreshOptions::default()))
+                tokio::runtime::Handle::current().block_on(refresh_token_if_due(
+                    &for_refresh,
+                    RefreshOptions::default(),
+                ))
             })
             .await??;
         match refreshed {
@@ -201,19 +203,17 @@ impl AppState {
     /// 返回共享客户端：临近过期时先续期。
     pub async fn client(&self) -> Result<Arc<Cloud139>, ApiError> {
         if let (Some(config), Some(client)) = (self.credentials(), self.shared_client())
-            && !config.is_token_refresh_due() {
-                return Ok(client);
-            }
+            && !config.is_token_refresh_due()
+        {
+            return Ok(client);
+        }
         self.fresh_config().await?;
         self.shared_client().ok_or_else(ApiError::not_logged_in)
     }
 
     /// 目录全量条目：优先 TTL 缓存；未命中时自动翻页拉全后写入缓存。
     /// 返回 (库归一化路径, 全量条目)。
-    pub async fn dir_items(
-        self: &Arc<Self>,
-        dir: &str,
-    ) -> ApiResult<(String, Arc<Vec<FileItem>>)> {
+    pub async fn dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<(String, Arc<Vec<FileItem>>)> {
         if let Some(items) = self.list_cache.get(dir) {
             // 命中路径同样要过墓碑：刚删除 / 移走的条目可能还在缓存列表里。
             let items = self.list_cache.filter_tombstones(dir, items);
@@ -235,8 +235,10 @@ impl AppState {
                             .with_page(page)
                             .with_page_size(500)
                             .with_thumbnails(cloud139::ThumbnailMode::Standard);
-                        let result =
-                            client.personal().list_with_options(&dir_owned, options).await?;
+                        let result = client
+                            .personal()
+                            .list_with_options(&dir_owned, options)
+                            .await?;
                         let path = result.path;
                         let total = result.total;
                         let fetched = result.items.len();
@@ -290,9 +292,8 @@ impl AppState {
     ) -> Result<Cloud139, ApiError> {
         let state = Arc::clone(self);
         let client = Cloud139::new(config)?;
-        Ok(client.with_progress(move |rel_path, size| {
-            state.make_progress(&transfer, rel_path, size)
-        }))
+        Ok(client
+            .with_progress(move |rel_path, size| state.make_progress(&transfer, rel_path, size)))
     }
 
     /// 进度工厂：把一个新文件的进度对象挂到任务上（累计总量）。

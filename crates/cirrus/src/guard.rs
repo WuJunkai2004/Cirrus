@@ -21,7 +21,7 @@ use std::sync::Arc;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::http::header::AsHeaderName;
-use axum::http::{header, HeaderMap, Method, Version};
+use axum::http::{HeaderMap, Method, Version, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -49,8 +49,8 @@ pub fn verify_origin(method: &Method, headers: &HeaderMap, port: u16) -> Result<
     }
 
     // 规则三：显式跨站且非导航的嵌入请求（img/script/fetch 等）直接拒绝。
-    let cross_site = header_str(headers, "sec-fetch-site")
-        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"));
+    let cross_site =
+        header_str(headers, "sec-fetch-site").is_some_and(|v| v.eq_ignore_ascii_case("cross-site"));
     let navigate =
         header_str(headers, "sec-fetch-mode").is_some_and(|v| v.eq_ignore_ascii_case("navigate"));
     if cross_site && !navigate {
@@ -61,9 +61,7 @@ pub fn verify_origin(method: &Method, headers: &HeaderMap, port: u16) -> Result<
     // 包括跨站表单 POST 的顶层导航——那是典型 CSRF）。
     let idempotent =
         *method == Method::GET || *method == Method::HEAD || *method == Method::OPTIONS;
-    if !idempotent
-        && let Some(origin) = header_str(headers, header::ORIGIN)
-    {
+    if !idempotent && let Some(origin) = header_str(headers, header::ORIGIN) {
         let same_origin = origin.eq_ignore_ascii_case(&format!("http://127.0.0.1:{port}"))
             || origin.eq_ignore_ascii_case(&format!("http://localhost:{port}"));
         if !same_origin {
@@ -85,11 +83,18 @@ pub enum Source {
 }
 
 /// 表明请求可能经过了反向代理的头：任一存在即视为「带转发头」。
-const FORWARDED_HEADERS: [&str; 5] =
-    ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "via"];
+const FORWARDED_HEADERS: [&str; 5] = [
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-real-ip",
+    "forwarded",
+    "via",
+];
 
 fn has_forwarded_headers(headers: &HeaderMap) -> bool {
-    FORWARDED_HEADERS.iter().any(|name| headers.contains_key(*name))
+    FORWARDED_HEADERS
+        .iter()
+        .any(|name| headers.contains_key(*name))
 }
 
 /// 从 Host / Origin 的 authority 部分拆出 (主机名小写, 可选端口)。
@@ -106,9 +111,7 @@ fn authority_parts(value: &str) -> Option<(String, Option<String>)> {
     }
     match value.rsplit_once(':') {
         // 冒号后全是数字才算端口，否则视为整串主机名。
-        Some((host, port))
-            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
-        {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
             Some((host.to_ascii_lowercase(), Some(port.to_string())))
         }
         _ if value.is_empty() => None,
@@ -261,18 +264,12 @@ pub async fn origin_guard(
         }
         Source::Local => {
             if let Err(reason) = verify_origin(req.method(), req.headers(), state.port) {
-                tracing::warn!(
-                    "已拒绝请求 {} {}：{reason}",
-                    req.method(),
-                    req.uri().path()
-                );
+                tracing::warn!("已拒绝请求 {} {}：{reason}", req.method(), req.uri().path());
                 return ApiError::forbidden(reason).into_response();
             }
             next.run(req).await
         }
-        Source::Remote => {
-            remote_request(&state, &conn, req, next).await
-        }
+        Source::Remote => remote_request(&state, &conn, req, next).await,
     }
 }
 
@@ -312,15 +309,12 @@ async fn remote_request(
     let navigate = header_str(req.headers(), "sec-fetch-mode")
         .is_some_and(|v| v.eq_ignore_ascii_case("navigate"));
     if cross_site && !navigate {
-        tracing::warn!(
-            "已拒绝远程跨站请求 {} {}",
-            req.method(),
-            req.uri().path()
-        );
+        tracing::warn!("已拒绝远程跨站请求 {} {}", req.method(), req.uri().path());
         return ApiError::forbidden("跨站非导航请求（Sec-Fetch-Site: cross-site）").into_response();
     }
-    let idempotent =
-        *req.method() == Method::GET || *req.method() == Method::HEAD || *req.method() == Method::OPTIONS;
+    let idempotent = *req.method() == Method::GET
+        || *req.method() == Method::HEAD
+        || *req.method() == Method::OPTIONS;
     if !idempotent && !remote_origin_allowed(req.headers()) {
         let origin = header_str(req.headers(), header::ORIGIN).unwrap_or("-");
         tracing::warn!(
@@ -335,7 +329,10 @@ async fn remote_request(
 
 /// 读取单个头并去除首尾空白。
 fn header_str(headers: &HeaderMap, name: impl AsHeaderName) -> Option<&str> {
-    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim)
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
 }
 
 #[cfg(test)]
@@ -364,7 +361,10 @@ mod tests {
     fn allows_same_origin_post() {
         verify(
             Method::POST,
-            &[("host", "127.0.0.1:13900"), ("origin", "http://127.0.0.1:13900")],
+            &[
+                ("host", "127.0.0.1:13900"),
+                ("origin", "http://127.0.0.1:13900"),
+            ],
         )
         .unwrap();
     }
@@ -374,7 +374,10 @@ mod tests {
     fn allows_localhost_host_case_insensitive() {
         verify(
             Method::POST,
-            &[("host", "LOCALHOST:13900"), ("origin", "http://localhost:13900")],
+            &[
+                ("host", "LOCALHOST:13900"),
+                ("origin", "http://localhost:13900"),
+            ],
         )
         .unwrap();
     }
@@ -403,7 +406,10 @@ mod tests {
     fn rejects_rebinding_host_even_with_valid_origin() {
         verify(
             Method::POST,
-            &[("host", "evil.com:13900"), ("origin", "http://127.0.0.1:13900")],
+            &[
+                ("host", "evil.com:13900"),
+                ("origin", "http://127.0.0.1:13900"),
+            ],
         )
         .unwrap_err();
     }
@@ -419,10 +425,7 @@ mod tests {
     fn rejects_cross_site_post_origin() {
         let err = verify(
             Method::POST,
-            &[
-                ("host", "127.0.0.1:13900"),
-                ("origin", "http://evil.com"),
-            ],
+            &[("host", "127.0.0.1:13900"), ("origin", "http://evil.com")],
         )
         .unwrap_err();
         assert!(err.contains("Origin"));
@@ -443,7 +446,10 @@ mod tests {
     fn rejects_wrong_port_origin() {
         verify(
             Method::POST,
-            &[("host", "127.0.0.1:13900"), ("origin", "http://127.0.0.1:5173")],
+            &[
+                ("host", "127.0.0.1:13900"),
+                ("origin", "http://127.0.0.1:5173"),
+            ],
         )
         .unwrap_err();
     }
@@ -498,7 +504,10 @@ mod tests {
     fn rejects_cross_site_without_mode() {
         verify(
             Method::GET,
-            &[("host", "127.0.0.1:13900"), ("sec-fetch-site", "cross-site")],
+            &[
+                ("host", "127.0.0.1:13900"),
+                ("sec-fetch-site", "cross-site"),
+            ],
         )
         .unwrap_err();
     }
@@ -574,11 +583,7 @@ mod tests {
         classify(peer, version, &headers(pairs), PORT, remote)
     }
 
-    fn remote_settings(
-        enabled: bool,
-        ips: &[&str],
-        hosts: &[&str],
-    ) -> RemoteSettings {
+    fn remote_settings(enabled: bool, ips: &[&str], hosts: &[&str]) -> RemoteSettings {
         RemoteSettings {
             enabled,
             allowed_ips: ips.iter().map(|s| s.to_string()).collect(),
@@ -595,20 +600,40 @@ mod tests {
     fn classifies_local_direct_as_local() {
         let remote = remote_settings(false, &[], &[]);
         assert_eq!(
-            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "127.0.0.1:13900")], &remote),
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_11,
+                &[("host", "127.0.0.1:13900")],
+                &remote
+            ),
             Source::Local
         );
         assert_eq!(
-            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "LOCALHOST:13900")], &remote),
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_11,
+                &[("host", "LOCALHOST:13900")],
+                &remote
+            ),
             Source::Local
         );
         assert_eq!(
-            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "[::1]:13900")], &remote),
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_11,
+                &[("host", "[::1]:13900")],
+                &remote
+            ),
             Source::Local
         );
         // HTTP/2 同样 ≥ 1.1。
         assert_eq!(
-            classify_req(LOOPBACK, Version::HTTP_2, &[("host", "127.0.0.1:13900")], &remote),
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_2,
+                &[("host", "127.0.0.1:13900")],
+                &remote
+            ),
             Source::Local
         );
     }
@@ -639,7 +664,13 @@ mod tests {
     #[test]
     fn classifies_forwarded_headers_as_not_local() {
         let disabled = remote_settings(false, &[], &[]);
-        for name in ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "via"] {
+        for name in [
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-real-ip",
+            "forwarded",
+            "via",
+        ] {
             assert_eq!(
                 classify_req(
                     LOOPBACK,
@@ -669,7 +700,12 @@ mod tests {
     fn classifies_loopback_with_allowed_host_as_remote() {
         let remote = remote_settings(true, &[], &["cirrus.example.com"]);
         assert_eq!(
-            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com")],
+                &remote
+            ),
             Source::Remote
         );
     }
@@ -681,11 +717,21 @@ mod tests {
         let inside = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 42));
         let outside = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 101, 1));
         assert_eq!(
-            classify_req(inside, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            classify_req(
+                inside,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com")],
+                &remote
+            ),
             Source::Remote
         );
         assert_eq!(
-            classify_req(outside, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            classify_req(
+                outside,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com")],
+                &remote
+            ),
             Source::Reject
         );
     }
@@ -695,19 +741,39 @@ mod tests {
     fn classifies_host_whitelist_case_and_port_insensitive() {
         let remote = remote_settings(true, &["203.0.113.0/24"], &["cirrus.example.com"]);
         assert_eq!(
-            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "CIRRUS.EXAMPLE.COM")], &remote),
+            classify_req(
+                EXTERNAL,
+                Version::HTTP_11,
+                &[("host", "CIRRUS.EXAMPLE.COM")],
+                &remote
+            ),
             Source::Remote
         );
         assert_eq!(
-            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "cirrus.example.com:8443")], &remote),
+            classify_req(
+                EXTERNAL,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com:8443")],
+                &remote
+            ),
             Source::Remote
         );
         assert_eq!(
-            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "other.example")], &remote),
+            classify_req(
+                EXTERNAL,
+                Version::HTTP_11,
+                &[("host", "other.example")],
+                &remote
+            ),
             Source::Reject
         );
         assert_eq!(
-            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "cirrus.example.com.evil")], &remote),
+            classify_req(
+                EXTERNAL,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com.evil")],
+                &remote
+            ),
             Source::Reject
         );
     }
@@ -717,11 +783,21 @@ mod tests {
     fn classifies_everything_non_local_as_reject_when_disabled() {
         let remote = remote_settings(false, &["203.0.113.0/24"], &["cirrus.example.com"]);
         assert_eq!(
-            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            classify_req(
+                EXTERNAL,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com")],
+                &remote
+            ),
             Source::Reject
         );
         assert_eq!(
-            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_11,
+                &[("host", "cirrus.example.com")],
+                &remote
+            ),
             Source::Reject
         );
     }
@@ -730,7 +806,10 @@ mod tests {
     #[test]
     fn classifies_missing_host_as_reject() {
         let remote = remote_settings(true, &["203.0.113.0/24"], &["cirrus.example.com"]);
-        assert_eq!(classify_req(EXTERNAL, Version::HTTP_11, &[], &remote), Source::Reject);
+        assert_eq!(
+            classify_req(EXTERNAL, Version::HTTP_11, &[], &remote),
+            Source::Reject
+        );
     }
 
     // ---- 远程跨站规则的辅助函数 ----
@@ -738,19 +817,34 @@ mod tests {
     #[test]
     fn remote_origin_matches_scheme_insensitive() {
         // scheme 忽略：https 经反代终结、本服务是 http。
-        let ok = headers(&[("host", "cirrus.example.com"), ("origin", "https://cirrus.example.com")]);
+        let ok = headers(&[
+            ("host", "cirrus.example.com"),
+            ("origin", "https://cirrus.example.com"),
+        ]);
         assert!(remote_origin_allowed(&ok));
         // 端口一致（非默认端口直连）。
-        let ok_port = headers(&[("host", "cirrus.example.com:13900"), ("origin", "http://cirrus.example.com:13900")]);
+        let ok_port = headers(&[
+            ("host", "cirrus.example.com:13900"),
+            ("origin", "http://cirrus.example.com:13900"),
+        ]);
         assert!(remote_origin_allowed(&ok_port));
         // 任一侧省略端口（默认端口）：只比较主机名。
-        let default_port = headers(&[("host", "cirrus.example.com:443"), ("origin", "https://cirrus.example.com")]);
+        let default_port = headers(&[
+            ("host", "cirrus.example.com:443"),
+            ("origin", "https://cirrus.example.com"),
+        ]);
         assert!(remote_origin_allowed(&default_port));
         // 端口不一致 → 不同源。
-        let bad_port = headers(&[("host", "cirrus.example.com:13900"), ("origin", "https://cirrus.example.com:8080")]);
+        let bad_port = headers(&[
+            ("host", "cirrus.example.com:13900"),
+            ("origin", "https://cirrus.example.com:8080"),
+        ]);
         assert!(!remote_origin_allowed(&bad_port));
         // 主机名不同 → 不同源。
-        let bad_host = headers(&[("host", "cirrus.example.com"), ("origin", "https://evil.com")]);
+        let bad_host = headers(&[
+            ("host", "cirrus.example.com"),
+            ("origin", "https://evil.com"),
+        ]);
         assert!(!remote_origin_allowed(&bad_host));
         // `Origin: null`（沙箱环境）→ 不同源。
         let null_origin = headers(&[("host", "cirrus.example.com"), ("origin", "null")]);

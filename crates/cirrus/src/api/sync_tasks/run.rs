@@ -14,7 +14,7 @@ use cloud139::sync::{SyncAction, SyncEndpoint, SyncOptions, SyncOutcome, SyncPla
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::api::sync::{action_to_json, StoredSyncPlan};
+use crate::api::sync::{StoredSyncPlan, action_to_json};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
@@ -34,9 +34,7 @@ pub enum TriggerError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PreCheck {
     /// 继续执行；`delete` 为本次生效的删除开关（护栏 1：仅手动运行可为 true）。
-    Proceed {
-        delete: bool,
-    },
+    Proceed { delete: bool },
     /// 整次运行记 skipped（原因），不做任何云端写操作。
     Skip(String),
     /// 整次运行记 failed（原因）。
@@ -210,11 +208,23 @@ async fn run_body(
     );
     let delete = match decision {
         PreCheck::Skip(message) => {
-            finish(&state, task_id, &transfer, trigger, RunResult::skipped(&message));
+            finish(
+                &state,
+                task_id,
+                &transfer,
+                trigger,
+                RunResult::skipped(&message),
+            );
             return;
         }
         PreCheck::Fail(message) => {
-            finish(&state, task_id, &transfer, trigger, RunResult::failed(message));
+            finish(
+                &state,
+                task_id,
+                &transfer,
+                trigger,
+                RunResult::failed(message),
+            );
             return;
         }
         PreCheck::Proceed { delete } => delete,
@@ -226,7 +236,13 @@ async fn run_body(
         None => match generate_plan(&state, &def, delete).await {
             Ok(plan) => plan,
             Err(e) => {
-                finish(&state, task_id, &transfer, trigger, RunResult::failed(e.message));
+                finish(
+                    &state,
+                    task_id,
+                    &transfer,
+                    trigger,
+                    RunResult::failed(e.message),
+                );
                 return;
             }
         },
@@ -346,7 +362,9 @@ fn finish(
     let last_error = match result.status {
         RunStatus::Ok => None,
         RunStatus::Partial | RunStatus::Failed => result.message.clone(),
-        RunStatus::Skipped => rt.and_then(|rt| rt.get_task(task_id)).and_then(|t| t.last_error),
+        RunStatus::Skipped => rt
+            .and_then(|rt| rt.get_task(task_id))
+            .and_then(|t| t.last_error),
     };
     let summary = SyncRunSummary {
         at: model::now_iso(),
@@ -362,7 +380,10 @@ fn finish(
     // skipped / partial / failed 在传输任务上统一表现为 failed + 原因（与一次性同步一致）。
     let transfer_result = match result.status {
         RunStatus::Ok => Ok(None),
-        _ => Err(summary.message.clone().unwrap_or_else(|| "同步未完成".into())),
+        _ => Err(summary
+            .message
+            .clone()
+            .unwrap_or_else(|| "同步未完成".into())),
     };
     transfer.complete(transfer_result);
     // 任务已被删除时 finish_running 返回 false，结果按约定不再记录。
@@ -468,10 +489,15 @@ async fn execute_core(
 /// 护栏 2 的来源端文件计数：upload 数本地文件（递归）；download 看云端目录首层。
 async fn source_file_count(state: &Arc<AppState>, def: &SyncTaskDef) -> Result<usize, String> {
     match def.direction {
-        SyncDirection::Upload => model::count_local_files(&def.local_dir).map_err(|e| e.to_string()),
+        SyncDirection::Upload => {
+            model::count_local_files(&def.local_dir).map_err(|e| e.to_string())
+        }
         // 云端目录为空 = 首层没有任何条目；dir_items 失败时向上返回错误，宁可不删。
         SyncDirection::Download => {
-            let (_, items) = state.dir_items(&def.cloud_dir).await.map_err(|e| e.message)?;
+            let (_, items) = state
+                .dir_items(&def.cloud_dir)
+                .await
+                .map_err(|e| e.message)?;
             Ok(items.len())
         }
     }
@@ -547,12 +573,28 @@ mod tests {
         let d = def(SyncDirection::Upload);
         for trigger in [RunTrigger::Schedule, RunTrigger::Watch] {
             assert_eq!(
-                precheck(d.direction, &d.local_dir, trigger, d.delete, true, true, Some(Ok(1))),
+                precheck(
+                    d.direction,
+                    &d.local_dir,
+                    trigger,
+                    d.delete,
+                    true,
+                    true,
+                    Some(Ok(1))
+                ),
                 PreCheck::Proceed { delete: false }
             );
         }
         assert_eq!(
-            precheck(d.direction, &d.local_dir, RunTrigger::Manual, d.delete, true, true, Some(Ok(1))),
+            precheck(
+                d.direction,
+                &d.local_dir,
+                RunTrigger::Manual,
+                d.delete,
+                true,
+                true,
+                Some(Ok(1))
+            ),
             PreCheck::Proceed { delete: true }
         );
     }
@@ -563,20 +605,52 @@ mod tests {
         let upload = def(SyncDirection::Upload);
         let download = def(SyncDirection::Download);
         assert_eq!(
-            precheck(upload.direction, &upload.local_dir, RunTrigger::Manual, true, true, true, Some(Ok(0))),
+            precheck(
+                upload.direction,
+                &upload.local_dir,
+                RunTrigger::Manual,
+                true,
+                true,
+                true,
+                Some(Ok(0))
+            ),
             PreCheck::Skip("来源目录为空，已跳过删除".into())
         );
         assert_eq!(
-            precheck(download.direction, &download.local_dir, RunTrigger::Manual, true, true, true, Some(Ok(0))),
+            precheck(
+                download.direction,
+                &download.local_dir,
+                RunTrigger::Manual,
+                true,
+                true,
+                true,
+                Some(Ok(0))
+            ),
             PreCheck::Skip("来源目录为空，已跳过删除".into())
         );
         assert!(matches!(
-            precheck(upload.direction, &upload.local_dir, RunTrigger::Manual, true, true, true, Some(Err("读取失败".into()))),
+            precheck(
+                upload.direction,
+                &upload.local_dir,
+                RunTrigger::Manual,
+                true,
+                true,
+                true,
+                Some(Err("读取失败".into()))
+            ),
             PreCheck::Fail(_)
         ));
         // 来源非空 → 正常执行（含删除）。
         assert_eq!(
-            precheck(upload.direction, &upload.local_dir, RunTrigger::Manual, true, true, true, Some(Ok(2))),
+            precheck(
+                upload.direction,
+                &upload.local_dir,
+                RunTrigger::Manual,
+                true,
+                true,
+                true,
+                Some(Ok(2))
+            ),
             PreCheck::Proceed { delete: true }
         );
     }
@@ -586,12 +660,28 @@ mod tests {
     fn missing_local_dir_fails_before_cloud_calls() {
         let upload = def(SyncDirection::Upload);
         assert!(matches!(
-            precheck(upload.direction, &upload.local_dir, RunTrigger::Manual, true, true, false, None),
+            precheck(
+                upload.direction,
+                &upload.local_dir,
+                RunTrigger::Manual,
+                true,
+                true,
+                false,
+                None
+            ),
             PreCheck::Fail(_)
         ));
         // download 方向本地目标目录不存在不是拦截条件（由库按需创建）。
         assert_eq!(
-            precheck(SyncDirection::Download, "D:/backup", RunTrigger::Manual, false, true, false, None),
+            precheck(
+                SyncDirection::Download,
+                "D:/backup",
+                RunTrigger::Manual,
+                false,
+                true,
+                false,
+                None
+            ),
             PreCheck::Proceed { delete: false }
         );
     }
@@ -600,15 +690,39 @@ mod tests {
     #[test]
     fn auto_trigger_without_login_is_skipped() {
         assert_eq!(
-            precheck(SyncDirection::Upload, "C:/data", RunTrigger::Schedule, false, false, true, None),
+            precheck(
+                SyncDirection::Upload,
+                "C:/data",
+                RunTrigger::Schedule,
+                false,
+                false,
+                true,
+                None
+            ),
             PreCheck::Skip("未登录".into())
         );
         assert_eq!(
-            precheck(SyncDirection::Upload, "C:/data", RunTrigger::Watch, false, false, true, None),
+            precheck(
+                SyncDirection::Upload,
+                "C:/data",
+                RunTrigger::Watch,
+                false,
+                false,
+                true,
+                None
+            ),
             PreCheck::Skip("未登录".into())
         );
         assert!(matches!(
-            precheck(SyncDirection::Upload, "C:/data", RunTrigger::Manual, false, false, true, None),
+            precheck(
+                SyncDirection::Upload,
+                "C:/data",
+                RunTrigger::Manual,
+                false,
+                false,
+                true,
+                None
+            ),
             PreCheck::Proceed { delete: false }
         ));
     }

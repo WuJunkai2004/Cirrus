@@ -6,9 +6,9 @@
 //! 线程干净退出。
 
 use std::path::Path;
-use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use notify::{Error as NotifyError, Event as NotifyEvent, EventKind, RecursiveMode, Watcher};
@@ -119,7 +119,10 @@ impl Debounce {
         if now.duration_since(last_event) < QUIET {
             return false;
         }
-        if self.last_fire.is_some_and(|fire| now.duration_since(fire) < MIN_INTERVAL) {
+        if self
+            .last_fire
+            .is_some_and(|fire| now.duration_since(fire) < MIN_INTERVAL)
+        {
             return false;
         }
         self.last_fire = Some(now);
@@ -137,10 +140,11 @@ impl Debounce {
             return quiet_left;
         }
         // 停歇已满：等最小间隔剩下的部分。
-        self.last_fire
-            .map_or(MIN_TICK, |fire| {
-                MIN_INTERVAL.saturating_sub(now.duration_since(fire)).max(MIN_TICK)
-            })
+        self.last_fire.map_or(MIN_TICK, |fire| {
+            MIN_INTERVAL
+                .saturating_sub(now.duration_since(fire))
+                .max(MIN_TICK)
+        })
     }
 }
 
@@ -188,7 +192,10 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(d.wait_duration(t0), IDLE_POLL);
         d.note_event(t0);
-        assert_eq!(d.wait_duration(t0 + Duration::from_secs(2)), Duration::from_secs(3));
+        assert_eq!(
+            d.wait_duration(t0 + Duration::from_secs(2)),
+            Duration::from_secs(3)
+        );
         assert!(d.take_ready(t0 + QUIET));
         d.note_event(t0 + QUIET + Duration::from_secs(1));
         // 事件后 5 秒整：停歇已满，距上次触发 6 秒 → 再等 24 秒满足最小间隔。

@@ -27,9 +27,7 @@ pub(crate) fn search_roots() -> Vec<PathBuf> {
         roots.push(appdata.join(r"Microsoft\Windows\Start Menu\Programs"));
     }
     if let Some(program_data) = std::env::var_os("ProgramData") {
-        roots.push(
-            PathBuf::from(program_data).join(r"Microsoft\Windows\Start Menu\Programs"),
-        );
+        roots.push(PathBuf::from(program_data).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
     roots
 }
@@ -141,19 +139,18 @@ pub(crate) async fn set_autostart(enable: bool) -> Result<(), String> {
 mod windows {
     use std::path::{Path, PathBuf};
 
-    use windows::core::{HSTRING, Interface};
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED, IPersistFile, STGM_READ,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize, IPersistFile, STGM_READ,
     };
-    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+    use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
+    use windows::core::{HSTRING, Interface};
 
     /// 「开机自启」快捷方式的落点：`<APPDATA>\...\Startup\Cirrus.lnk`。
     fn autostart_shortcut_path() -> Option<PathBuf> {
-        dirs::data_dir().map(|d| {
-            d.join(r"Microsoft\Windows\Start Menu\Programs\Startup\Cirrus.lnk")
-        })
+        dirs::data_dir()
+            .map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\Startup\Cirrus.lnk"))
     }
 
     /// 创建 / 删除「开机自启」快捷方式。
@@ -352,7 +349,10 @@ mod tests {
             r"shell:AppsFolder\12345App!App"
         ));
         // 本程序（自启快捷方式的形态）不算。
-        assert!(!is_pwa_target(Path::new(r"C:\tools\cirrus.exe"), "--hidden"));
+        assert!(!is_pwa_target(
+            Path::new(r"C:\tools\cirrus.exe"),
+            "--hidden"
+        ));
         // 浏览器不带应用模式参数、explorer 不带 shell:AppsFolder 不算。
         assert!(!is_pwa_target(
             Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
@@ -469,7 +469,11 @@ mod win_tests {
         make_lnk(&apps.join("Cirrus.lnk"), &proxy, "");
         let startup = root.join("Startup");
         fs::create_dir_all(&startup).unwrap();
-        make_lnk(&startup.join("Cirrus.lnk"), &std::env::current_exe().unwrap(), "--hidden");
+        make_lnk(
+            &startup.join("Cirrus.lnk"),
+            &std::env::current_exe().unwrap(),
+            "--hidden",
+        );
         let found = find_app_shortcut(std::slice::from_ref(&root)).expect("应找到 PWA 快捷方式");
         assert!(found.starts_with(&apps));
         let _ = fs::remove_dir_all(&root);

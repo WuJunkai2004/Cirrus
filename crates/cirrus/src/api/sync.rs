@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use cloud139::sync::{ChangeKind, SyncEndpoint, SyncOptions, SyncPlan, SyncRequest, SyncTarget};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
@@ -85,11 +85,7 @@ pub async fn plan(
             tokio::runtime::Handle::current().block_on(client.personal().plan_sync(request))
         })
         .await??;
-    let name = format!(
-        "同步 {} → {}",
-        dto.source.path.trim(),
-        dto.dest.path.trim()
-    );
+    let name = format!("同步 {} → {}", dto.source.path.trim(), dto.dest.path.trim());
     let actions: Vec<Value> = plan.actions().iter().map(action_to_json).collect();
     let id = Uuid::new_v4();
     state.sync_plans.lock().unwrap().insert(
@@ -113,8 +109,8 @@ pub async fn execute(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<SyncExecuteDto>,
 ) -> ApiResult<Json<Value>> {
-    let id = Uuid::parse_str(dto.plan_id.trim())
-        .map_err(|_| ApiError::not_found("无效的 plan_id"))?;
+    let id =
+        Uuid::parse_str(dto.plan_id.trim()).map_err(|_| ApiError::not_found("无效的 plan_id"))?;
     let stored = state
         .sync_plans
         .lock()

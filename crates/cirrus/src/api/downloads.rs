@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, HeaderMap};
-use axum::response::Response;
 use axum::Json;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, header};
+use axum::response::Response;
 use cloud139::{ClientError, DownloadOptions};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
@@ -41,12 +41,7 @@ pub async fn create(
     transfer.register_cleanup(dir.clone());
 
     let task_transfer = Arc::clone(&transfer);
-    let task = download_task(
-        Arc::clone(&state),
-        task_transfer,
-        path.clone(),
-        dir.clone(),
-    );
+    let task = download_task(Arc::clone(&state), task_transfer, path.clone(), dir.clone());
     let handle = tokio::spawn(task);
     transfer.attach_handle(handle);
     Ok(Json(json!({"task_id": transfer.id.to_string()})))
@@ -54,7 +49,12 @@ pub async fn create(
 
 /// 下载的后台任务体（库 future 的 Send 推断受 rustc #102472 影响，
 /// 传输链路统一放入阻塞线程 + `block_on` 执行以绕过）。
-async fn download_task(state: Arc<AppState>, transfer: Arc<Transfer>, remote: String, dir: PathBuf) {
+async fn download_task(
+    state: Arc<AppState>,
+    transfer: Arc<Transfer>,
+    remote: String,
+    dir: PathBuf,
+) {
     transfer.set_status(TransferStatus::Running, None);
     state.emit_transfer(&transfer, true);
     let result = {
@@ -193,8 +193,9 @@ async fn local_download_task(
         let state = Arc::clone(&state);
         let transfer = Arc::clone(&transfer);
         match tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(run_local_download(state, transfer, paths, local_dir, overwrite))
+            tokio::runtime::Handle::current().block_on(run_local_download(
+                state, transfer, paths, local_dir, overwrite,
+            ))
         })
         .await
         {
@@ -273,7 +274,11 @@ async fn download_one(
     // 先按单文件下载：库内先落临时文件再原子改名，失败不留半个文件；
     // 目录会得到 UnsupportedDownloadDirectory（尚无任何本地写入），再走暂存目录。
     let options = DownloadOptions::to_path(&target);
-    match client.personal().download_with_options(remote, options).await {
+    match client
+        .personal()
+        .download_with_options(remote, options)
+        .await
+    {
         Ok(()) => {
             replace.commit().await;
             Ok(true)
@@ -307,7 +312,11 @@ async fn download_directory(
     ));
     transfer.register_cleanup(staging.clone());
     let options = DownloadOptions::to_path(&staging).with_recursive();
-    match client.personal().download_with_options(remote, options).await {
+    match client
+        .personal()
+        .download_with_options(remote, options)
+        .await
+    {
         Ok(()) => {
             // 目标位已被旧目标挪开（或本就空闲）；改名失败按该项失败处理。
             if let Err(e) = tokio::fs::rename(&staging, &replace.target).await {
@@ -349,7 +358,13 @@ fn finish_of(
     first_error: Option<&str>,
 ) -> Finish {
     if failed > 0 {
-        return Finish::Failed(failure_message(total, downloaded, skipped, failed, first_error));
+        return Finish::Failed(failure_message(
+            total,
+            downloaded,
+            skipped,
+            failed,
+            first_error,
+        ));
     }
     if skipped > 0 {
         return Finish::SucceededWithNote(format!("{skipped} 项已存在，已跳过"));
@@ -442,18 +457,20 @@ impl Replacement {
     /// 只留一个 `.cirrus-old-*` 残留并记警告，可手动清理。
     async fn commit(&self) {
         if let Some(aside) = &self.aside
-            && let Err(e) = remove_any(aside).await {
-                tracing::warn!("删除旧副本 {} 失败，可手动清理：{e}", aside.display());
-            }
+            && let Err(e) = remove_any(aside).await
+        {
+            tracing::warn!("删除旧副本 {} 失败，可手动清理：{e}", aside.display());
+        }
     }
 
     /// 下载 / 就位失败或取消：把旧副本改回原名（尽力而为；改回失败时旧副本
     /// 仍留在 aside 路径，靠清理兜底或手动恢复）。
     async fn restore(&self) {
         if let Some(aside) = &self.aside
-            && let Err(e) = tokio::fs::rename(aside, &self.target).await {
-                tracing::warn!("恢复旧目标 {} 失败：{e}", aside.display());
-            }
+            && let Err(e) = tokio::fs::rename(aside, &self.target).await
+        {
+            tracing::warn!("恢复旧目标 {} 失败：{e}", aside.display());
+        }
     }
 }
 
@@ -599,10 +616,8 @@ mod tests {
 
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "cirrus-dl-test-{}-{tag}",
-                Uuid::new_v4().simple()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("cirrus-dl-test-{}-{tag}", Uuid::new_v4().simple()));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -629,10 +644,7 @@ mod tests {
     async fn replacement_ignores_absent_target() {
         let dir = TempDir::new("absent");
         let mut replace = replacement_for(&dir, "a.txt");
-        let moved = replace
-            .move_old_aside(&transfer_for_test())
-            .await
-            .unwrap();
+        let moved = replace.move_old_aside(&transfer_for_test()).await.unwrap();
         assert!(!moved);
         assert!(replace.aside.is_none());
     }

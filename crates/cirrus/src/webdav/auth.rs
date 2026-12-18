@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 
 use crate::config::WebdavSettings;
 
@@ -118,7 +118,10 @@ impl AuthState {
         }];
         for user in &settings.users {
             if PasswordHash::new(&user.password_hash).is_err() {
-                return Err(format!("子用户「{}」的密码哈希不是合法的 PHC 字符串", user.name));
+                return Err(format!(
+                    "子用户「{}」的密码哈希不是合法的 PHC 字符串",
+                    user.name
+                ));
             }
             accounts.push(Account {
                 id: user.id.clone(),
@@ -248,7 +251,9 @@ impl AuthState {
         if tables.cache.insert(digest, (now + CACHE_TTL, id)).is_none() {
             tables.cache_order.push_back(digest);
         }
-        while tables.cache_order.len() > CACHE_CAPACITY && let Some(oldest) = tables.cache_order.pop_front() {
+        while tables.cache_order.len() > CACHE_CAPACITY
+            && let Some(oldest) = tables.cache_order.pop_front()
+        {
             tables.cache.remove(&oldest);
         }
     }
@@ -354,9 +359,10 @@ fn const_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn unauthorized() -> Response {
     let mut response = StatusCode::UNAUTHORIZED.into_response();
-    response
-        .headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(WWW_AUTHENTICATE));
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static(WWW_AUTHENTICATE),
+    );
     response
 }
 
@@ -452,7 +458,10 @@ mod tests {
 
     #[test]
     fn rejects_bad_base64() {
-        assert_eq!(parse_basic(Some(&header_value("Basic !!!not-base64!!!"))), None);
+        assert_eq!(
+            parse_basic(Some(&header_value("Basic !!!not-base64!!!"))),
+            None
+        );
     }
 
     #[test]
@@ -517,12 +526,18 @@ mod tests {
         let state = test_state();
         let now = Instant::now();
         for i in 0..CACHE_CAPACITY {
-            state.cache_insert(state.digest(&format!("u{i}"), "p"), OWNER_USER_ID.into(), now);
+            state.cache_insert(
+                state.digest(&format!("u{i}"), "p"),
+                OWNER_USER_ID.into(),
+                now,
+            );
         }
         for i in 0..CACHE_CAPACITY {
-            assert!(state
-                .cache_lookup(state.digest(&format!("u{i}"), "p"), now)
-                .is_some());
+            assert!(
+                state
+                    .cache_lookup(state.digest(&format!("u{i}"), "p"), now)
+                    .is_some()
+            );
         }
         // 再插一条：最早写入的被淘汰，新条目命中。
         state.cache_insert(state.digest("new", "p"), OWNER_USER_ID.into(), now);
@@ -661,7 +676,10 @@ mod tests {
     async fn verify_rejects_unknown_username() {
         let state = test_state();
         let response = state
-            .verify_basic(Some(&basic("nobody", "secret")), IpAddr::from([127, 0, 0, 1]))
+            .verify_basic(
+                Some(&basic("nobody", "secret")),
+                IpAddr::from([127, 0, 0, 1]),
+            )
             .await
             .unwrap_err();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -726,13 +744,14 @@ mod tests {
         let state = AuthState::new(&settings).expect("AuthState");
         for name in ["Alice", "ALICE", "User"] {
             let response = state
-                .verify_basic(
-                    Some(&basic(name, "secret")),
-                    IpAddr::from([127, 0, 0, 1]),
-                )
+                .verify_basic(Some(&basic(name, "secret")), IpAddr::from([127, 0, 0, 1]))
                 .await
                 .unwrap_err();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name} 不应登录");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{name} 不应登录"
+            );
         }
     }
 

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -59,9 +59,7 @@ pub async fn login(
     // 库调用经阻塞线程桥接（见 AppState::blocking）。
     // 显式标注：1.92 对该闭包的推断不再收敛（1.88 可省略）。
     let config: cloud139::Config = state
-        .blocking(move || {
-            tokio::runtime::Handle::current().block_on(cloud139::auth::login(&token))
-        })
+        .blocking(move || tokio::runtime::Handle::current().block_on(cloud139::auth::login(&token)))
         .await??;
     state.install_credentials(config.clone()).await?;
     tracing::info!("账号 {} 登录成功", config.account);

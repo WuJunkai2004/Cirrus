@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use cloud139::{ConflictOptions, EntryKind, RemoveOptions};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -127,8 +127,11 @@ pub async fn rename(
     let new = target_name.clone();
     state
         .blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(client.personal().rename_with_options(&source, &target_name, conflict))
+            tokio::runtime::Handle::current().block_on(client.personal().rename_with_options(
+                &source,
+                &target_name,
+                conflict,
+            ))
         })
         .await??;
     state.invalidate_dirs(&[&parent]);
@@ -174,9 +177,11 @@ pub async fn move_entries(
     let sources = dto.sources;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(
-                client.personal().move_entries_with_options(&sources, &target_dir, ConflictOptions::default()),
-            )
+            tokio::runtime::Handle::current().block_on(client.personal().move_entries_with_options(
+                &sources,
+                &target_dir,
+                ConflictOptions::default(),
+            ))
         })
         .await??;
     let refs: Vec<&str> = inv.iter().map(String::as_str).collect();
@@ -226,8 +231,11 @@ pub async fn copy(
     let affected = target_dir.clone();
     state
         .blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(client.personal().copy_with_options(&sources, &target_dir, conflict))
+            tokio::runtime::Handle::current().block_on(client.personal().copy_with_options(
+                &sources,
+                &target_dir,
+                conflict,
+            ))
         })
         .await??;
     state.invalidate_dirs(&[&affected]);

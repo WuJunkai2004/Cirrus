@@ -6,10 +6,10 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::config::{AppSettings, WebdavSettings, WebdavUser};
@@ -173,7 +173,13 @@ pub async fn update_user(
     let users = current
         .users
         .iter()
-        .map(|old| if old.id == id { user.clone() } else { old.clone() })
+        .map(|old| {
+            if old.id == id {
+                user.clone()
+            } else {
+                old.clone()
+            }
+        })
         .collect();
     persist_users(&state, &current, users).await?;
     tracing::info!("WebDAV 子用户已更新：{}（{}）", user.name, user.id);
@@ -389,7 +395,9 @@ fn build_settings(
         } else {
             "密码"
         };
-        return Err(ApiError::bad_request(format!("开启服务需要先设置{missing}")));
+        return Err(ApiError::bad_request(format!(
+            "开启服务需要先设置{missing}"
+        )));
     }
     Ok(next)
 }
@@ -485,7 +493,12 @@ mod tests {
         }
     }
 
-    fn user_dto(name: Option<&str>, password: Option<&str>, root: Option<&str>, read_only: Option<bool>) -> WebdavUserDto {
+    fn user_dto(
+        name: Option<&str>,
+        password: Option<&str>,
+        root: Option<&str>,
+        read_only: Option<bool>,
+    ) -> WebdavUserDto {
         WebdavUserDto {
             name: name.map(str::to_string),
             password: password.map(str::to_string),
@@ -553,7 +566,11 @@ mod tests {
     fn rejects_enable_without_credentials() {
         // 两者都缺。
         let err = build_settings(&current(), &dto("", None), None).unwrap_err();
-        assert!(err.message.contains("用户名和密码"), "实际消息：{}", err.message);
+        assert!(
+            err.message.contains("用户名和密码"),
+            "实际消息：{}",
+            err.message
+        );
         // 只缺用户名（密码已设置过）。
         let mut cur = current();
         cur.password_hash = "$argon2id$old".to_string();
@@ -666,15 +683,23 @@ mod tests {
     fn creates_user_with_defaults() {
         // root / read_only 缺省：根为 `/`、可写。
         let cur = current_with_user();
-        let user = build_new_user(&cur, &user_dto(Some(" bob "), Some("pw"), None, None), "$argon2id$pw")
-            .expect("新建");
+        let user = build_new_user(
+            &cur,
+            &user_dto(Some(" bob "), Some("pw"), None, None),
+            "$argon2id$pw",
+        )
+        .expect("新建");
         assert_eq!(user.name, "bob");
         assert_eq!(user.root, "/");
         assert!(!user.read_only);
         assert_eq!(user.password_hash, "$argon2id$pw");
         // id 是 8 位小写字母数字，且与现有 id 不同。
         assert_eq!(user.id.len(), 8);
-        assert!(user.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(
+            user.id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        );
         assert_ne!(user.id, "subid001");
     }
 
@@ -686,8 +711,8 @@ mod tests {
                 .unwrap_err();
             assert!(err.message.contains("用户名"), "实际消息：{}", err.message);
         }
-        let err = build_new_user(&cur, &user_dto(Some("a:b"), Some("pw"), None, None), "h")
-            .unwrap_err();
+        let err =
+            build_new_user(&cur, &user_dto(Some("a:b"), Some("pw"), None, None), "h").unwrap_err();
         assert!(err.message.contains("冒号"), "实际消息：{}", err.message);
     }
 
@@ -696,9 +721,8 @@ mod tests {
         let cur = current_with_user();
         // 与子用户撞名（大小写不同也算）。
         for name in ["alice", "Alice", "ALICE"] {
-            let err =
-                build_new_user(&cur, &user_dto(Some(name), Some("pw"), None, None), "h")
-                    .unwrap_err();
+            let err = build_new_user(&cur, &user_dto(Some(name), Some("pw"), None, None), "h")
+                .unwrap_err();
             assert!(err.message.contains("已存在"), "实际消息：{}", err.message);
         }
         // 与主账号撞名。
@@ -710,9 +734,13 @@ mod tests {
     #[test]
     fn update_allows_keeping_own_name() {
         let cur = current_with_user();
-        let user =
-            apply_user_update(&cur, "subid001", &user_dto(Some("Alice"), None, None, None), None)
-                .expect("改名只与自己比较");
+        let user = apply_user_update(
+            &cur,
+            "subid001",
+            &user_dto(Some("Alice"), None, None, None),
+            None,
+        )
+        .expect("改名只与自己比较");
         assert_eq!(user.name, "Alice");
     }
 
@@ -727,8 +755,13 @@ mod tests {
             read_only: false,
         });
         // alice 想改名为 Bob → 撞名。
-        let err = apply_user_update(&cur, "subid001", &user_dto(Some("Bob"), None, None, None), None)
-            .unwrap_err();
+        let err = apply_user_update(
+            &cur,
+            "subid001",
+            &user_dto(Some("Bob"), None, None, None),
+            None,
+        )
+        .unwrap_err();
         assert!(err.message.contains("已存在"), "实际消息：{}", err.message);
     }
 
@@ -736,8 +769,13 @@ mod tests {
     fn update_partial_fields_keep_rest() {
         let cur = current_with_user();
         // 只改只读：名字 / 根目录 / 密码哈希原样保留。
-        let user = apply_user_update(&cur, "subid001", &user_dto(None, None, None, Some(true)), None)
-            .expect("更新");
+        let user = apply_user_update(
+            &cur,
+            "subid001",
+            &user_dto(None, None, None, Some(true)),
+            None,
+        )
+        .expect("更新");
         assert_eq!(user.name, "alice");
         assert_eq!(user.root, "/相册");
         assert_eq!(user.password_hash, "$argon2id$alice");
@@ -753,16 +791,26 @@ mod tests {
         assert_eq!(user.password_hash, "$argon2id$new");
         assert_eq!(user.root, "/相册");
         // 空串密码 = 不改。
-        let user = apply_user_update(&cur, "subid001", &user_dto(None, Some(""), None, None), None)
-            .expect("更新");
+        let user = apply_user_update(
+            &cur,
+            "subid001",
+            &user_dto(None, Some(""), None, None),
+            None,
+        )
+        .expect("更新");
         assert_eq!(user.password_hash, "$argon2id$alice");
     }
 
     #[test]
     fn update_rejects_unknown_id() {
         let cur = current_with_user();
-        let err = apply_user_update(&cur, "nonexist", &user_dto(Some("x"), None, None, None), None)
-            .unwrap_err();
+        let err = apply_user_update(
+            &cur,
+            "nonexist",
+            &user_dto(Some("x"), None, None, None),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
     }
 
@@ -792,9 +840,8 @@ mod tests {
                 read_only: false,
             });
         }
-        let err =
-            build_new_user(&cur, &user_dto(Some("extra"), Some("pw"), None, None), "h")
-                .unwrap_err();
+        let err = build_new_user(&cur, &user_dto(Some("extra"), Some("pw"), None, None), "h")
+            .unwrap_err();
         assert!(err.message.contains("64"), "实际消息：{}", err.message);
     }
 

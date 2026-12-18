@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -105,7 +105,11 @@ pub struct TransferDto {
 }
 
 impl Transfer {
-    pub fn new(kind: TransferKind, name: impl Into<String>, target: impl Into<String>) -> Arc<Self> {
+    pub fn new(
+        kind: TransferKind,
+        name: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             id: Uuid::new_v4(),
             kind,
@@ -227,9 +231,10 @@ impl Transfer {
         let mut last = self.last_emit.lock().unwrap();
         if !force
             && let Some(at) = *last
-                && at.elapsed() < EMIT_INTERVAL {
-                    return false;
-                }
+            && at.elapsed() < EMIT_INTERVAL
+        {
+            return false;
+        }
         *last = Some(Instant::now());
         true
     }

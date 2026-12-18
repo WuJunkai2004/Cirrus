@@ -1,8 +1,8 @@
 //! 统一 API 错误：`{code, message}` JSON + 合理的 HTTP 状态码。
 
+use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use cloud139::ClientError;
 use serde_json::json;
 
@@ -89,9 +89,7 @@ fn classify(err: &ClientError) -> (StatusCode, &'static str) {
         E::TransferStalled(_) => (StatusCode::GATEWAY_TIMEOUT, "stalled"),
         E::UploadIncomplete(_) => (StatusCode::INTERNAL_SERVER_ERROR, "partial"),
         // 用户请求的下载区间越界（HTTP 416）或区间无效：输入语义错误。
-        E::RangeNotSatisfiable { .. } | E::InvalidRange => {
-            (StatusCode::BAD_REQUEST, "bad_request")
-        }
+        E::RangeNotSatisfiable { .. } | E::InvalidRange => (StatusCode::BAD_REQUEST, "bad_request"),
         // 云端/网络侧故障
         E::Http(_) | E::Api(_) | E::ApiTransient(_) | E::Retried { .. } => {
             (StatusCode::BAD_GATEWAY, "upstream")
@@ -122,7 +120,11 @@ fn classify(err: &ClientError) -> (StatusCode, &'static str) {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status;
-        (status, Json(json!({"code": self.code, "message": self.message}))).into_response()
+        (
+            status,
+            Json(json!({"code": self.code, "message": self.message})),
+        )
+            .into_response()
     }
 }
 

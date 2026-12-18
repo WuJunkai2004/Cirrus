@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
@@ -67,7 +67,18 @@ pub fn ext_of(path: &str) -> String {
 pub fn is_image_ext(path: &str) -> bool {
     matches!(
         ext_of(path).as_str(),
-        ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".bmp" | ".avif" | ".heic" | ".heif" | ".tif" | ".tiff" | ".ico"
+        ".png"
+            | ".jpg"
+            | ".jpeg"
+            | ".gif"
+            | ".webp"
+            | ".bmp"
+            | ".avif"
+            | ".heic"
+            | ".heif"
+            | ".tif"
+            | ".tiff"
+            | ".ico"
     )
 }
 
@@ -132,11 +143,13 @@ pub async fn file_response(
         .await
         .map_err(|e| ApiError::internal(format!("读取产物失败：{e}")))?;
     let size = meta.len();
-    let (status, start, length) =
-        match range.and_then(parse_range_of).and_then(|r| resolve_range(r, size)) {
-            Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e - s + 1),
-            None => (StatusCode::OK, 0, size),
-        };
+    let (status, start, length) = match range
+        .and_then(parse_range_of)
+        .and_then(|r| resolve_range(r, size))
+    {
+        Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e - s + 1),
+        None => (StatusCode::OK, 0, size),
+    };
     let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|e| ApiError::internal(format!("打开产物失败：{e}")))?;
@@ -242,9 +255,7 @@ pub fn format_cloud_time(modified: Option<chrono::DateTime<chrono::Utc>>) -> Str
 /// 仅测试用：把 `YYYY-MM-DD HH:MM:SS` 的东八区墙钟解析为 UTC 时刻
 /// （`FileItem::for_test` 的 `modified` 入参是 `DateTime<Utc>`）。
 #[cfg(test)]
-pub(crate) fn parse_cloud_time_for_test(
-    wall_clock: &str,
-) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn parse_cloud_time_for_test(wall_clock: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let naive = chrono::NaiveDateTime::parse_from_str(wall_clock, "%Y-%m-%d %H:%M:%S").ok()?;
     let cst = chrono::FixedOffset::east_opt(8 * 3600)?;
     use chrono::TimeZone as _;

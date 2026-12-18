@@ -3,21 +3,21 @@
 //! 托盘库（tray-icon）在 Windows 上要求「创建图标的线程跑消息循环」；
 //! 进度提示 / 菜单 / 点击事件都在该线程的循环里排空，动作再派回 tokio。
 
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Handle;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, SetTimer, TranslateMessage, MSG,
+    DispatchMessageW, GetMessageW, MSG, SetTimer, TranslateMessage,
 };
 
-use super::progress::{TrayProgress, TOOLTIP_IDLE};
+use super::progress::{TOOLTIP_IDLE, TrayProgress};
 use super::{TrayCommand, mark_tray_ready, set_tray_command_tx};
 use crate::desktop;
 use crate::state::AppState;
@@ -50,11 +50,7 @@ fn run(state: Arc<AppState>, handle: Handle, cmd_rx: mpsc::Receiver<TrayCommand>
         return;
     };
 
-    let autostart_checked = state
-        .settings
-        .read()
-        .map(|s| s.autostart)
-        .unwrap_or(false);
+    let autostart_checked = state.settings.read().map(|s| s.autostart).unwrap_or(false);
     let open_item = MenuItem::with_id(MENU_OPEN, "打开 Cirrus", true, None);
     let autostart_item =
         CheckMenuItem::with_id(MENU_AUTOSTART, "开机自启", true, autostart_checked, None);
@@ -134,9 +130,11 @@ fn release_com(initialized: bool) {
 /// 解码内嵌的 PWA 图标并缩到 32×32 RGBA（托盘图标的标准尺寸）。
 fn load_icon() -> Option<tray_icon::Icon> {
     let png = include_bytes!("../../assets/tray-icon.png");
-    let img = image::load_from_memory(png)
-        .ok()?
-        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3);
+    let img = image::load_from_memory(png).ok()?.resize_exact(
+        32,
+        32,
+        image::imageops::FilterType::Lanczos3,
+    );
     let rgba = img.to_rgba8().into_raw();
     tray_icon::Icon::from_rgba(rgba, 32, 32).ok()
 }
@@ -330,7 +328,12 @@ mod tests {
     #[test]
     fn double_click_message_sequence_opens_once() {
         // 库文档声称的双击序列：Down、Up、DoubleClick、Up，只开一次。
-        let events = [(ldown(), 0), (lup(), 50), (dbl(MouseButton::Left), 120), (lup(), 160)];
+        let events = [
+            (ldown(), 0),
+            (lup(), 50),
+            (dbl(MouseButton::Left), 120),
+            (lup(), 160),
+        ];
         assert_eq!(drive(500, &events), 1);
     }
 

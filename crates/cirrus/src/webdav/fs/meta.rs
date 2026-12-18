@@ -99,17 +99,14 @@ impl DavMetaData for ItemMeta {
         {
             return Some(hash.clone());
         }
-        self.modified
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .map(|d| {
-                let t = d.as_secs() * 1_000_000 + d.subsec_nanos() as u64 / 1_000;
-                if !self.is_dir && self.size > 0 {
-                    format!("{:x}-{:x}", self.size, t)
-                } else {
-                    format!("{t:x}")
-                }
-            })
+        self.modified.duration_since(UNIX_EPOCH).ok().map(|d| {
+            let t = d.as_secs() * 1_000_000 + d.subsec_nanos() as u64 / 1_000;
+            if !self.is_dir && self.size > 0 {
+                format!("{:x}-{:x}", self.size, t)
+            } else {
+                format!("{t:x}")
+            }
+        })
     }
 }
 

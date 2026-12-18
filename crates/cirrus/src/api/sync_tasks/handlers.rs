@@ -14,7 +14,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
@@ -62,7 +62,9 @@ pub async fn create(
     };
     let id = task.id;
     rt.insert_task(task);
-    let view = rt.task_view(id).ok_or_else(|| ApiError::internal("任务创建后不可见"))?;
+    let view = rt
+        .task_view(id)
+        .ok_or_else(|| ApiError::internal("任务创建后不可见"))?;
     Ok(Json(json!({ "task": view })))
 }
 
@@ -122,7 +124,9 @@ pub async fn preview(
         .get_task(id)
         .ok_or_else(|| ApiError::not_found("任务不存在"))?;
     let (plan_id, actions) = run::build_preview(state, &task).await?;
-    Ok(Json(json!({ "plan_id": plan_id.to_string(), "actions": actions })))
+    Ok(Json(
+        json!({ "plan_id": plan_id.to_string(), "actions": actions }),
+    ))
 }
 
 #[derive(Deserialize)]

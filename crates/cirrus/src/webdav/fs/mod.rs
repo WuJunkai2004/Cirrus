@@ -13,7 +13,7 @@ mod meta;
 
 use std::sync::Arc;
 
-use cloud139::{Cloud139, ClientError, ConflictOptions, RemoveOptions};
+use cloud139::{ClientError, Cloud139, ConflictOptions, RemoveOptions};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{
     DavDirEntry, DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsStream,
@@ -82,11 +82,7 @@ impl CloudFs {
         }
         let parent = util::parent_of(remote).unwrap_or_else(|| "/".to_string());
         let name = util::basename_of(remote);
-        let (_, items) = self
-            .state
-            .dir_items(&parent)
-            .await
-            .map_err(fs_err_of_api)?;
+        let (_, items) = self.state.dir_items(&parent).await.map_err(fs_err_of_api)?;
         items
             .iter()
             .find(|item| item.name == name)
@@ -107,8 +103,11 @@ impl CloudFs {
         // 删除留痕：出了事能从日志查出 WebDAV 什么时候删了什么。
         tracing::info!("WebDAV 删除：{path_arg}");
         cloud_call(&self.state, move |client| {
-            tokio::runtime::Handle::current()
-                .block_on(client.personal().remove_with_options(&path_arg, RemoveOptions::recursive()))
+            tokio::runtime::Handle::current().block_on(
+                client
+                    .personal()
+                    .remove_with_options(&path_arg, RemoveOptions::recursive()),
+            )
         })
         .await?;
         // 照 api/files.rs::delete：父目录与条目自身都要失效。
@@ -144,9 +143,11 @@ impl CloudFs {
         let src = source.to_string();
         let new_name = plan.first_name.clone();
         cloud_call(&self.state, move |client| {
-            tokio::runtime::Handle::current().block_on(
-                client.personal().rename_with_options(&src, &new_name, ConflictOptions::allow_file_conflict()),
-            )
+            tokio::runtime::Handle::current().block_on(client.personal().rename_with_options(
+                &src,
+                &new_name,
+                ConflictOptions::allow_file_conflict(),
+            ))
         })
         .await?;
 
@@ -154,13 +155,11 @@ impl CloudFs {
         let moved_src = util::join_remote(from_parent, &plan.first_name);
         let dest = to_parent.to_string();
         if let Err(e) = cloud_call(&self.state, move |client| {
-            tokio::runtime::Handle::current().block_on(
-                client.personal().move_entries_with_options(
-                    &[moved_src],
-                    &dest,
-                    ConflictOptions::allow_file_conflict(),
-                ),
-            )
+            tokio::runtime::Handle::current().block_on(client.personal().move_entries_with_options(
+                &[moved_src],
+                &dest,
+                ConflictOptions::allow_file_conflict(),
+            ))
         })
         .await
         {
@@ -208,8 +207,13 @@ impl CloudFs {
                 let path = in_target.clone();
                 let name = final_owned.clone();
                 match cloud_call(&self.state, move |client| {
-                    tokio::runtime::Handle::current()
-                        .block_on(client.personal().rename_with_options(&path, &name, ConflictOptions::allow_file_conflict()))
+                    tokio::runtime::Handle::current().block_on(
+                        client.personal().rename_with_options(
+                            &path,
+                            &name,
+                            ConflictOptions::allow_file_conflict(),
+                        ),
+                    )
                 })
                 .await
                 {
@@ -293,7 +297,11 @@ fn fs_err_of(err: ClientError) -> FsError {
 
 /// `FsError` 只有枚举值不带错误信息，映射前先记下真实错误。
 fn fs_err_of_api(err: ApiError) -> FsError {
-    tracing::warn!("WebDAV 云端操作失败：{} {}", err.status.as_u16(), err.message);
+    tracing::warn!(
+        "WebDAV 云端操作失败：{} {}",
+        err.status.as_u16(),
+        err.message
+    );
     match err.status.as_u16() {
         404 => FsError::NotFound,
         409 => FsError::Exists,
@@ -328,16 +336,14 @@ impl DavFileSystem for CloudFs {
         Box::pin(async move {
             let remote = self.remote_of(path);
             // 无符号链接，Data 与 DataSymlink 语义相同，元数据直接随条目给出。
-            let (_, items) = self
-                .state
-                .dir_items(&remote)
-                .await
-                .map_err(fs_err_of_api)?;
+            let (_, items) = self.state.dir_items(&remote).await.map_err(fs_err_of_api)?;
             let entries: Vec<meta::CloudDirEntry> =
                 items.iter().map(meta::CloudDirEntry::of).collect();
-            let stream = futures::stream::iter(entries.into_iter().map(|entry| {
-                Ok(Box::new(entry) as Box<dyn DavDirEntry>)
-            }));
+            let stream = futures::stream::iter(
+                entries
+                    .into_iter()
+                    .map(|entry| Ok(Box::new(entry) as Box<dyn DavDirEntry>)),
+            );
             Ok(Box::pin(stream) as FsStream<Box<dyn DavDirEntry>>)
         })
     }
@@ -407,7 +413,11 @@ impl DavFileSystem for CloudFs {
                 let src = source.clone();
                 cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current().block_on(
-                        client.personal().rename_with_options(&src, &name, ConflictOptions::allow_file_conflict()),
+                        client.personal().rename_with_options(
+                            &src,
+                            &name,
+                            ConflictOptions::allow_file_conflict(),
+                        ),
                     )
                 })
                 .await?;
@@ -471,13 +481,11 @@ impl DavFileSystem for CloudFs {
                 let dest = to_parent.clone();
                 let src = source.clone();
                 cloud_call(&self.state, move |client| {
-                    tokio::runtime::Handle::current().block_on(
-                        client.personal().copy_with_options(
-                            &[src],
-                            &dest,
-                            ConflictOptions::allow_file_conflict(),
-                        ),
-                    )
+                    tokio::runtime::Handle::current().block_on(client.personal().copy_with_options(
+                        &[src],
+                        &dest,
+                        ConflictOptions::allow_file_conflict(),
+                    ))
                 })
                 .await?;
             }
@@ -527,8 +535,10 @@ fn plan_cross_dir_rename(existing: &[&str], final_name: &str) -> RenamePlan {
 /// 追加短随机后缀，并复查不与现有条目撞名。
 fn unique_name(existing: &[&str], for_name: &str) -> String {
     loop {
-        let candidate =
-            format!("{for_name}.webdav-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let candidate = format!(
+            "{for_name}.webdav-{}",
+            &Uuid::new_v4().simple().to_string()[..8]
+        );
         if !existing.contains(&candidate.as_str()) {
             return candidate;
         }
@@ -615,7 +625,11 @@ mod tests {
         assert!(DavPath::new("/a/../..").is_err());
         // 解码后再判定：`/%2e%2e` 与 `..` 同罪，爬回根直接拒绝。
         assert!(DavPath::new("/%2e%2e").is_err());
-        for raw in ["/", "/a/..", "/%E6%97%85%E8%A1%8C/../%E6%97%85%E8%A1%8C/a.txt"] {
+        for raw in [
+            "/",
+            "/a/..",
+            "/%E6%97%85%E8%A1%8C/../%E6%97%85%E8%A1%8C/a.txt",
+        ] {
             let dav = DavPath::new(raw).expect("DavPath");
             let joined = join_root("/相册", &remote_path_of(&dav));
             assert!(
@@ -629,7 +643,10 @@ mod tests {
         assert_eq!(join_root("/相册", &remote_path_of(&dav)), "/相册");
         let dav = DavPath::new("/%E6%97%85%E8%A1%8C/a.txt").expect("DavPath");
         assert_eq!(remote_path_of(&dav), "/旅行/a.txt");
-        assert_eq!(join_root("/相册", &remote_path_of(&dav)), "/相册/旅行/a.txt");
+        assert_eq!(
+            join_root("/相册", &remote_path_of(&dav)),
+            "/相册/旅行/a.txt"
+        );
     }
 
     #[test]

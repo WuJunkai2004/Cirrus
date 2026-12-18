@@ -5,12 +5,12 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use cloud139::{EntryKind, FileItem};
 use futures::StreamExt;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::ApiResult;
 use crate::state::AppState;
@@ -92,7 +92,11 @@ fn collect_media(dir: &str, items: &[FileItem]) -> Vec<GalleryEntry> {
 /// `modified` 是 `format_cloud_time` 产出的 `YYYY-MM-DD HH:MM:SS` 定宽
 /// 东八区墙钟串，字符串比较即时序。
 fn sort_by_newest(items: &mut [GalleryEntry]) {
-    items.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    items.sort_unstable_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
 }
 
 /// [`walk`] 的汇总结果。
@@ -177,13 +181,10 @@ pub async fn gallery(
     state.client().await?;
     let root = q.path.unwrap_or_else(|| "/".to_string());
     let state = Arc::clone(&state);
-    let mut walked = walk(
-        &root,
-        move |dir: String| {
-            let state = Arc::clone(&state);
-            async move { state.dir_items(&dir).await.map_err(|e| e.message) }
-        },
-    )
+    let mut walked = walk(&root, move |dir: String| {
+        let state = Arc::clone(&state);
+        async move { state.dir_items(&dir).await.map_err(|e| e.message) }
+    })
     .await;
     sort_by_newest(&mut walked.items);
     let items: Vec<Value> = walked
@@ -239,10 +240,14 @@ mod tests {
     /// 扩展名分类：图片 / 视频 / 其他。
     #[test]
     fn classifies_media_extensions() {
-        for name in ["a.jpg", "b.jpeg", "c.PNG", "d.gif", "e.webp", "f.heic", "g.bmp", "h.avif"] {
+        for name in [
+            "a.jpg", "b.jpeg", "c.PNG", "d.gif", "e.webp", "f.heic", "g.bmp", "h.avif",
+        ] {
             assert_eq!(media_of(name), Some(Media::Image), "{name} 应为图片");
         }
-        for name in ["a.mp4", "b.MOV", "c.mkv", "d.webm", "e.avi", "f.m4v", "g.3gp"] {
+        for name in [
+            "a.mp4", "b.MOV", "c.mkv", "d.webm", "e.avi", "f.m4v", "g.3gp",
+        ] {
             assert_eq!(media_of(name), Some(Media::Video), "{name} 应为视频");
         }
         for name in ["说明.txt", "无扩展名", "假图.jpg.txt", ".hidden", ""] {
@@ -365,7 +370,11 @@ mod tests {
             root.push(item(&name, EntryKind::Folder, ""));
             tree.insert(
                 format!("/{name}"),
-                vec![item(&format!("{i}.jpg"), EntryKind::File, "2024-05-02 10:00:00")],
+                vec![item(
+                    &format!("{i}.jpg"),
+                    EntryKind::File,
+                    "2024-05-02 10:00:00",
+                )],
             );
         }
         tree.insert("/".to_string(), root);
@@ -386,7 +395,11 @@ mod tests {
             root.push(item(&name, EntryKind::Folder, ""));
             tree.insert(
                 format!("/{name}"),
-                vec![item(&format!("{i}.jpg"), EntryKind::File, "2024-05-02 10:00:00")],
+                vec![item(
+                    &format!("{i}.jpg"),
+                    EntryKind::File,
+                    "2024-05-02 10:00:00",
+                )],
             );
         }
         tree.insert("/".to_string(), root);

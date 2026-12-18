@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -61,8 +61,11 @@ pub async fn list(
     let cursor = q.cursor.filter(|cursor| !cursor.is_empty());
     let page = state
         .blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(client.personal().recycle_list_page(cursor.as_deref(), limit))
+            tokio::runtime::Handle::current().block_on(
+                client
+                    .personal()
+                    .recycle_list_page(cursor.as_deref(), limit),
+            )
         })
         .await??;
     let items: Vec<Value> = page

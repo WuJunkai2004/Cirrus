@@ -15,12 +15,12 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::Router;
 use dav_server::davpath::DavPath;
 use dav_server::fakels::FakeLs;
 use dav_server::{DavHandler, DavMethodSet};
@@ -96,7 +96,9 @@ pub async fn start(state: Arc<AppState>, settings: &WebdavSettings) -> Result<In
 
 /// 停止监听：通知退出后最多等待 10 秒让进行中的请求收尾，超时强制断开。
 pub async fn stop(instance: Instance) {
-    let Instance { token, addr, task, .. } = instance;
+    let Instance {
+        token, addr, task, ..
+    } = instance;
     tracing::info!("正在停止 WebDAV 服务（{addr}）");
     token.cancel();
     let Some(task) = task else {
@@ -219,7 +221,10 @@ fn build_router(auth: Arc<auth::AuthState>, handlers: UserHandlers) -> Router {
             async move {
                 // 认证层解析出的用户 id → 该用户的处理器。查不到时给最小权限：
                 // 只有免凭据的 OPTIONS 落到主账号的兜底处理器上，其余一律 401。
-                let id = req.extensions().get::<auth::AuthedUser>().map(|u| u.id.as_str());
+                let id = req
+                    .extensions()
+                    .get::<auth::AuthedUser>()
+                    .map(|u| u.id.as_str());
                 let dav = match id.and_then(|id| handlers.map.get(id)) {
                     Some(dav) => dav,
                     None if req.method() == Method::OPTIONS => &handlers.fallback,
@@ -229,7 +234,10 @@ fn build_router(auth: Arc<auth::AuthState>, handlers: UserHandlers) -> Router {
             }
         }))
         .layer(middleware::from_fn(harden))
-        .layer(axum::middleware::from_fn_with_state(auth, auth::require_auth))
+        .layer(axum::middleware::from_fn_with_state(
+            auth,
+            auth::require_auth,
+        ))
 }
 
 /// 破坏性请求的根目录保护，以及「目录整体删除」。
@@ -273,7 +281,10 @@ fn is_root(path: &str) -> bool {
 fn climbs_to_root(path: &str) -> bool {
     let mut depth: i64 = 0;
     for segment in path.split('/') {
-        match percent_encoding::percent_decode_str(segment).decode_utf8_lossy().as_ref() {
+        match percent_encoding::percent_decode_str(segment)
+            .decode_utf8_lossy()
+            .as_ref()
+        {
             "" | "." => {}
             ".." => depth = (depth - 1).max(0),
             _ => depth += 1,
@@ -312,10 +323,10 @@ mod tests {
 
     use axum::body::Body;
     use axum::extract::ConnectInfo;
-    use axum::http::{header, HeaderValue, Request as HttpRequest, StatusCode};
+    use axum::http::{HeaderValue, Request as HttpRequest, StatusCode, header};
     use axum::response::Response;
-    use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
     use dav_server::DavMethod;
     use tower::ServiceExt;
 
@@ -400,7 +411,9 @@ mod tests {
     /// 与生产 [`build_router`] 同一条中间件链，但 dav 处理器不带文件系统
     /// （缺省时 dav-server 用 VoidFs 兜底，PROPFIND 返回错误状态但不 panic）。
     fn test_router(auth: Arc<auth::AuthState>) -> Router {
-        let dav = DavHandler::builder().locksystem(FakeLs::new()).build_handler();
+        let dav = DavHandler::builder()
+            .locksystem(FakeLs::new())
+            .build_handler();
         build_router(auth, bare_handlers(dav))
     }
 
@@ -412,14 +425,17 @@ mod tests {
             builder = builder.header(header::AUTHORIZATION, value);
         }
         let mut request = builder.body(Body::empty()).expect("构造请求");
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
-            [127, 0, 0, 1],
-            50_000,
-        ))));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
         request
     }
 
-    async fn send(auth: Arc<auth::AuthState>, method: &'static str, authorization: Option<&str>) -> Response {
+    async fn send(
+        auth: Arc<auth::AuthState>,
+        method: &'static str,
+        authorization: Option<&str>,
+    ) -> Response {
         test_router(auth)
             .oneshot(request(method, authorization))
             .await
@@ -486,7 +502,12 @@ mod tests {
     #[test]
     fn read_only_method_set_only_allows_reads() {
         let methods = method_set(true);
-        for allowed in [DavMethod::Get, DavMethod::Head, DavMethod::Options, DavMethod::PropFind] {
+        for allowed in [
+            DavMethod::Get,
+            DavMethod::Head,
+            DavMethod::Options,
+            DavMethod::PropFind,
+        ] {
             assert!(methods.contains(allowed), "应放行 {allowed:?}");
         }
         for denied in [
@@ -507,7 +528,12 @@ mod tests {
     #[test]
     fn read_write_method_set_allows_all() {
         let methods = method_set(false);
-        for method in [DavMethod::Put, DavMethod::Delete, DavMethod::MkCol, DavMethod::Lock] {
+        for method in [
+            DavMethod::Put,
+            DavMethod::Delete,
+            DavMethod::MkCol,
+            DavMethod::Lock,
+        ] {
             assert!(methods.contains(method), "读写模式应放行 {method:?}");
         }
     }
@@ -608,7 +634,10 @@ mod tests {
             &'a self,
             path: &'a DavPath,
             _meta: dav_server::fs::ReadDirMeta,
-        ) -> dav_server::fs::FsFuture<'a, dav_server::fs::FsStream<Box<dyn dav_server::fs::DavDirEntry>>> {
+        ) -> dav_server::fs::FsFuture<
+            'a,
+            dav_server::fs::FsStream<Box<dyn dav_server::fs::DavDirEntry>>,
+        > {
             self.note(format!("read_dir {}", path.as_pathbuf().display()));
             Box::pin(async move {
                 let empty: dav_server::fs::FsStream<Box<dyn dav_server::fs::DavDirEntry>> =
@@ -616,10 +645,16 @@ mod tests {
                 Ok(empty)
             })
         }
-        fn metadata<'a>(&'a self, _path: &'a DavPath) -> dav_server::fs::FsFuture<'a, Box<dyn dav_server::fs::DavMetaData>> {
+        fn metadata<'a>(
+            &'a self,
+            _path: &'a DavPath,
+        ) -> dav_server::fs::FsFuture<'a, Box<dyn dav_server::fs::DavMetaData>> {
             Box::pin(async move { Ok(Box::new(DirMeta) as Box<dyn dav_server::fs::DavMetaData>) })
         }
-        fn symlink_metadata<'a>(&'a self, path: &'a DavPath) -> dav_server::fs::FsFuture<'a, Box<dyn dav_server::fs::DavMetaData>> {
+        fn symlink_metadata<'a>(
+            &'a self,
+            path: &'a DavPath,
+        ) -> dav_server::fs::FsFuture<'a, Box<dyn dav_server::fs::DavMetaData>> {
             dav_server::fs::DavFileSystem::metadata(self, path)
         }
         fn remove_dir<'a>(&'a self, path: &'a DavPath) -> dav_server::fs::FsFuture<'a, ()> {
@@ -639,7 +674,9 @@ mod tests {
             .header(header::AUTHORIZATION, basic("user", "secret"))
             .body(Body::empty())
             .expect("构造请求");
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
         request
     }
 
@@ -648,7 +685,9 @@ mod tests {
     async fn delete_on_collection_is_a_single_remove_dir() {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let dav = DavHandler::builder()
-            .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
+            .filesystem(Box::new(RecordingFs {
+                calls: Arc::clone(&calls),
+            }))
             .locksystem(FakeLs::new())
             .build_handler();
         let response = build_router(test_auth(), bare_handlers(dav))
@@ -665,16 +704,24 @@ mod tests {
     async fn without_harden_dav_server_walks_the_directory() {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let dav = DavHandler::builder()
-            .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
+            .filesystem(Box::new(RecordingFs {
+                calls: Arc::clone(&calls),
+            }))
             .locksystem(FakeLs::new())
             .build_handler();
         let bare = Router::new().fallback(any(move |req: Request| {
             let dav = dav.clone();
             async move { dav.handle(req).await }
         }));
-        bare.oneshot(delete_request("/a/b/")).await.expect("oneshot");
+        bare.oneshot(delete_request("/a/b/"))
+            .await
+            .expect("oneshot");
         let calls = calls.lock().unwrap().clone();
-        assert_eq!(calls.first().map(String::as_str), Some("read_dir /a/b"), "实际调用：{calls:?}");
+        assert_eq!(
+            calls.first().map(String::as_str),
+            Some("read_dir /a/b"),
+            "实际调用：{calls:?}"
+        );
     }
 
     // ---------- 根目录保护 + 目录整体删除（harden）----------
@@ -693,7 +740,11 @@ mod tests {
             .layer(middleware::from_fn(harden))
     }
 
-    async fn probe(method: &'static str, uri: &'static str, headers: &[(&'static str, String)]) -> String {
+    async fn probe(
+        method: &'static str,
+        uri: &'static str,
+        headers: &[(&'static str, String)],
+    ) -> String {
         let mut builder = HttpRequest::builder().method(method).uri(uri);
         for (name, value) in headers {
             builder = builder.header(*name, value);
@@ -726,7 +777,11 @@ mod tests {
             ("PROPPATCH", "/"),
             ("PATCH", "/"),
         ] {
-            assert_eq!(probe(method, uri, &[]).await, "403 Forbidden|", "{method} {uri}");
+            assert_eq!(
+                probe(method, uri, &[]).await,
+                "403 Forbidden|",
+                "{method} {uri}"
+            );
         }
     }
 
@@ -745,7 +800,12 @@ mod tests {
             }
         }
         // 目标不是根目录的照常放行。
-        let out = probe("MOVE", "/a.txt", &[("Destination", "http://h/b.txt".to_string())]).await;
+        let out = probe(
+            "MOVE",
+            "/a.txt",
+            &[("Destination", "http://h/b.txt".to_string())],
+        )
+        .await;
         assert_eq!(out, "200 OK|/a.txt|-");
     }
 
@@ -772,7 +832,10 @@ mod tests {
     /// 非 DELETE 请求的 Depth 头原样保留（PROPFIND 依赖它）。
     #[tokio::test]
     async fn keeps_depth_for_other_methods() {
-        assert_eq!(probe("PROPFIND", "/", &[("Depth", "1".to_string())]).await, "200 OK|/|1");
+        assert_eq!(
+            probe("PROPFIND", "/", &[("Depth", "1".to_string())]).await,
+            "200 OK|/|1"
+        );
     }
 
     /// 走完整中间件链：已认证的 `DELETE /` 也是 403，根本到不了 dav 处理器。
@@ -802,10 +865,9 @@ mod tests {
             .header(header::AUTHORIZATION, peer_basic.clone())
             .body(Body::from("hi"))
             .expect("构造请求");
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
-            [127, 0, 0, 1],
-            50_000,
-        ))));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
         let response = router.clone().oneshot(request).await.expect("oneshot");
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         // 同一请求走主账号 → 到得了处理器（VoidFs 兜底，不是 405）。
@@ -815,10 +877,9 @@ mod tests {
             .header(header::AUTHORIZATION, basic("user", "secret"))
             .body(Body::from("hi"))
             .expect("构造请求");
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
-            [127, 0, 0, 1],
-            50_000,
-        ))));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
         let response = router.oneshot(request).await.expect("oneshot");
         assert_ne!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -827,16 +888,13 @@ mod tests {
     #[tokio::test]
     async fn dispatches_sub_user_to_its_own_handler() {
         let settings = settings_with_sub_user(false);
-        let sub = DavHandler::builder().locksystem(FakeLs::new()).build_handler();
+        let sub = DavHandler::builder()
+            .locksystem(FakeLs::new())
+            .build_handler();
         let router = router_with_sub(&settings, sub);
         for (name, password) in [("alice", "sub-secret"), ("user", "secret")] {
-            let response = send_with_router(
-                &router,
-                "PROPFIND",
-                Some(&basic(name, password)),
-                "/",
-            )
-            .await;
+            let response =
+                send_with_router(&router, "PROPFIND", Some(&basic(name, password)), "/").await;
             assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
             assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
         }
@@ -849,7 +907,9 @@ mod tests {
     async fn unknown_user_never_falls_back_to_owner_handler() {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let owner = DavHandler::builder()
-            .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
+            .filesystem(Box::new(RecordingFs {
+                calls: Arc::clone(&calls),
+            }))
             .locksystem(FakeLs::new())
             .build_handler();
         let router = build_router(
@@ -861,13 +921,8 @@ mod tests {
             },
         );
         // 主账号凭据通过认证，但分发不到处理器 → 401，兜底处理器一次都没被碰。
-        let response = send_with_router(
-            &router,
-            "DELETE",
-            Some(&basic("user", "secret")),
-            "/a/b",
-        )
-        .await;
+        let response =
+            send_with_router(&router, "DELETE", Some(&basic("user", "secret")), "/a/b").await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert!(calls.lock().unwrap().is_empty());
         // 无凭据的 OPTIONS → 不是 401。
@@ -882,7 +937,9 @@ mod tests {
         let settings = settings_with_sub_user(false);
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sub = DavHandler::builder()
-            .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
+            .filesystem(Box::new(RecordingFs {
+                calls: Arc::clone(&calls),
+            }))
             .locksystem(FakeLs::new())
             .build_handler();
         let router = router_with_sub(&settings, sub);
@@ -905,15 +962,10 @@ mod tests {
                 builder = builder.header(*name, value);
             }
             let mut request = builder.body(Body::empty()).expect("构造请求");
-            request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
-                [127, 0, 0, 1],
-                50_000,
-            ))));
-            let response = router
-                .clone()
-                .oneshot(request)
-                .await
-                .expect("oneshot");
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
+            let response = router.clone().oneshot(request).await.expect("oneshot");
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
         }
         // 目录整体删除：Depth 被改写为 0，dav-server 只调一次 remove_dir。
@@ -923,10 +975,9 @@ mod tests {
             .header(header::AUTHORIZATION, creds)
             .body(Body::empty())
             .expect("构造请求");
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
-            [127, 0, 0, 1],
-            50_000,
-        ))));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
         let response = router.oneshot(request).await.expect("oneshot");
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(*calls.lock().unwrap(), vec!["remove_dir /a/b".to_string()]);
@@ -944,10 +995,9 @@ mod tests {
             builder = builder.header(header::AUTHORIZATION, value);
         }
         let mut request = builder.body(Body::empty()).expect("构造请求");
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
-            [127, 0, 0, 1],
-            50_000,
-        ))));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
         router.clone().oneshot(request).await.expect("oneshot")
     }
 }

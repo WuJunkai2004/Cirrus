@@ -5,9 +5,11 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, SecondsFormat};
+use chrono::{
+    DateTime, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, SecondsFormat,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::util;
@@ -39,12 +41,8 @@ pub struct SyncScheduleDto {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncSchedule {
     Manual,
-    Interval {
-        minutes: u32,
-    },
-    Daily {
-        time: NaiveTime,
-    },
+    Interval { minutes: u32 },
+    Daily { time: NaiveTime },
 }
 
 impl SyncSchedule {
@@ -300,7 +298,10 @@ pub fn next_run_after(schedule: &SyncSchedule, now: NaiveDateTime) -> Option<Nai
 /// 本地钟面时间 → 带时区的时刻（DST 歧义取较早解，理论上极少遇到）。
 pub fn to_local(naive: NaiveDateTime) -> DateTime<Local> {
     use chrono::TimeZone;
-    Local.from_local_datetime(&naive).earliest().unwrap_or_else(Local::now)
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .unwrap_or_else(Local::now)
 }
 
 pub fn now_naive() -> NaiveDateTime {
@@ -317,7 +318,9 @@ pub fn iso_of(t: DateTime<Local>) -> String {
 
 /// 解析 ISO 时间（`sync-tasks.toml` 里持久化的 `created_at`）。
 pub fn parse_iso(s: &str) -> Option<DateTime<Local>> {
-    DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Local))
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|t| t.with_timezone(&Local))
 }
 
 /// 统计本地目录下的文件总数（递归、忽略 exclude）。
@@ -444,7 +447,8 @@ mod tests {
         d.schedule.time = Some("08:30".into());
         assert!(validate_def(d).is_ok());
         // schedule 字段缺失时默认 manual。
-        let json = serde_json::json!({"direction": "upload", "local_dir": "C:/x", "cloud_dir": "/x"});
+        let json =
+            serde_json::json!({"direction": "upload", "local_dir": "C:/x", "cloud_dir": "/x"});
         let parsed: SyncTaskDef = serde_json::from_value(json).unwrap();
         assert_eq!(parsed.schedule.kind, "manual");
     }

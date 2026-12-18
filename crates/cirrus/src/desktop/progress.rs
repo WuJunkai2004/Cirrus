@@ -30,11 +30,7 @@ impl TrayProgress {
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
             return;
         };
-        let Some(id) = value
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        else {
+        let Some(id) = value.get("id").and_then(Value::as_str).map(str::to_string) else {
             return;
         };
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");
@@ -43,11 +39,14 @@ impl TrayProgress {
             self.active.remove(&id);
             return;
         }
-        self.active.insert(id, Active {
-            label: kind_label(value.get("kind").and_then(Value::as_str).unwrap_or("")),
-            processed: value.get("processed").and_then(Value::as_i64).unwrap_or(0),
-            total: value.get("total").and_then(Value::as_i64).unwrap_or(0),
-        });
+        self.active.insert(
+            id,
+            Active {
+                label: kind_label(value.get("kind").and_then(Value::as_str).unwrap_or("")),
+                processed: value.get("processed").and_then(Value::as_i64).unwrap_or(0),
+                total: value.get("total").and_then(Value::as_i64).unwrap_or(0),
+            },
+        );
     }
 
     /// 当前应显示的托盘提示。
@@ -67,7 +66,11 @@ impl TrayProgress {
                 None => first_label = Some(task.label),
             }
         }
-        let label = if mixed { "传输中" } else { first_label.unwrap_or("传输中") };
+        let label = if mixed {
+            "传输中"
+        } else {
+            first_label.unwrap_or("传输中")
+        };
         if total > 0 {
             let percent = (processed * 100 / total).clamp(0, 100);
             format!("{TOOLTIP_IDLE} · {label} {percent}%")

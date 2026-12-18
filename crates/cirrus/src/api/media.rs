@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap};
+use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use cloud139::{Cloud139, DownloadOptions, EntryKind, FileItem};
 use serde::Deserialize;
@@ -168,7 +168,10 @@ async fn ensure_cached(
         .blocking(move || {
             tokio::runtime::Handle::current().block_on(async move {
                 let options = DownloadOptions::to_path(&target);
-                client.personal().download_with_options(&remote, options).await
+                client
+                    .personal()
+                    .download_with_options(&remote, options)
+                    .await
             })
         })
         .await??;

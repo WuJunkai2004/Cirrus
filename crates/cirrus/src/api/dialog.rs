@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{ApiError, ApiResult};
@@ -52,12 +52,11 @@ async fn pick(
     };
     let multiple = dto.multiple;
     // 对话框是阻塞调用，移入独立线程，不占用异步运行时。
-    let paths = tokio::task::spawn_blocking(move || {
-        show_dialog(&dto.kind, multiple, dto.dir, dto.title)
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("对话框线程异常：{e}")))?
-    .unwrap_or_default();
+    let paths =
+        tokio::task::spawn_blocking(move || show_dialog(&dto.kind, multiple, dto.dir, dto.title))
+            .await
+            .map_err(|e| ApiError::internal(format!("对话框线程异常：{e}")))?
+            .unwrap_or_default();
     Ok(Json(json!({ "paths": paths })))
 }
 
@@ -144,7 +143,7 @@ impl raw_window_handle::HasDisplayHandle for WindowOwner {
 /// 按标题查找应用主窗口（PWA 窗口标题固定是「Cirrus」）。
 #[cfg(target_os = "windows")]
 fn find_main_window() -> Option<WindowOwner> {
-    use windows::core::{w, PCWSTR};
+    use windows::core::{PCWSTR, w};
     let hwnd = unsafe {
         windows::Win32::UI::WindowsAndMessaging::FindWindowW(PCWSTR::null(), w!("Cirrus"))
     }

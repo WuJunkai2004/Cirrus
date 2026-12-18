@@ -19,11 +19,11 @@ pub mod webdav;
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request};
-use axum::http::{header, Method, StatusCode};
+use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::Router;
 use rust_embed::RustEmbed;
 use tower_http::trace::TraceLayer;
 
@@ -69,7 +69,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/thumb", get(media::thumb))
         .route("/api/gallery", get(gallery::gallery))
         .route("/api/system/info", get(system::info))
-        .route("/api/system/settings", get(system::settings).put(system::update_settings))
+        .route(
+            "/api/system/settings",
+            get(system::settings).put(system::update_settings),
+        )
         .route("/api/system/open", post(system::open))
         .route("/api/system/quit", post(system::quit))
         .route("/api/system/clear-cache", post(system::clear_cache))
@@ -107,9 +110,10 @@ async fn fallback(req: Request) -> Response {
     }
     let rel = path.trim_start_matches('/');
     if !rel.is_empty()
-        && let Some(file) = Assets::get(rel) {
-            return static_file(file.data, rel, cache_control_for(rel));
-        }
+        && let Some(file) = Assets::get(rel)
+    {
+        return static_file(file.data, rel, cache_control_for(rel));
+    }
     match Assets::get("index.html") {
         Some(file) => static_file(file.data, "index.html", "no-cache"),
         None => placeholder_page(),

@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
 use axum::Json;
-use serde_json::{json, Value};
+use axum::extract::{Path, State};
+use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::error::{ApiError, ApiResult};
@@ -42,9 +42,10 @@ pub async fn cancel(
             tokio::task::spawn_blocking(move || {
                 for path in cleanups {
                     if let Err(e) = std::fs::remove_dir_all(&path)
-                        && e.kind() != std::io::ErrorKind::NotFound {
-                            warn!("清理任务目录 {} 失败：{e}", path.display());
-                        }
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        warn!("清理任务目录 {} 失败：{e}", path.display());
+                    }
                 }
             });
         }

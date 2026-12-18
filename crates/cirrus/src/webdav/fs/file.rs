@@ -22,7 +22,7 @@ use crate::state::AppState;
 use crate::util;
 
 use super::meta::{ItemMeta, resolve_seek};
-use super::{cloud_call, fs_err_of, local_io_err, CloudFs};
+use super::{CloudFs, cloud_call, fs_err_of, local_io_err};
 
 /// 云端忽略 Range 返回整文件时可接受的最大读取偏移：超过直接报错，不白拉流量。
 const SKIP_LIMIT: u64 = 16 * 1024 * 1024;
@@ -249,10 +249,7 @@ impl CloudFile {
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(fs_err_of(e)),
                 None => {
-                    tracing::warn!(
-                        "WebDAV 下载流提前结束：{remote} 位置 {} / {size}",
-                        st.pos
-                    );
+                    tracing::warn!("WebDAV 下载流提前结束：{remote} 位置 {} / {size}", st.pos);
                     return Err(FsError::GeneralFailure);
                 }
             }
@@ -305,7 +302,9 @@ async fn upload_staged_inner(
             let path = remote.to_string();
             cloud_call(&fs.state, move |client| {
                 tokio::runtime::Handle::current().block_on(
-                    client.personal().remove_with_options(&path, RemoveOptions::recursive()),
+                    client
+                        .personal()
+                        .remove_with_options(&path, RemoveOptions::recursive()),
                 )
             })
             .await?;
@@ -316,8 +315,11 @@ async fn upload_staged_inner(
     let temp = staging.temp.clone();
     let target = parent.to_string();
     cloud_call(&fs.state, move |client| {
-        tokio::runtime::Handle::current()
-            .block_on(client.personal().upload_with_options(&temp, &target, UploadOptions::default()))
+        tokio::runtime::Handle::current().block_on(client.personal().upload_with_options(
+            &temp,
+            &target,
+            UploadOptions::default(),
+        ))
     })
     .await?;
     Ok(())
@@ -352,9 +354,7 @@ pub(super) async fn download_to_staging(
     if let Some(expected) = expected
         && written != expected
     {
-        tracing::warn!(
-            "WebDAV 中转下载不完整：{remote} 预期 {expected} 字节，实得 {written}"
-        );
+        tracing::warn!("WebDAV 中转下载不完整：{remote} 预期 {expected} 字节，实得 {written}");
         return Err(FsError::GeneralFailure);
     }
     Ok(())

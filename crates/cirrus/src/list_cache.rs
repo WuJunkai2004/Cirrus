@@ -80,7 +80,13 @@ impl ListCache {
                 }
             }
         }
-        map.insert(key, CachedDir { items: Arc::new(items), stored_at: Instant::now() });
+        map.insert(
+            key,
+            CachedDir {
+                items: Arc::new(items),
+                stored_at: Instant::now(),
+            },
+        );
     }
 
     /// 失效目录及其全部后代条目。只丢缓存列表，不影响墓碑。

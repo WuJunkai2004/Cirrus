@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::AppSettings;
 use crate::desktop;
@@ -69,9 +69,7 @@ pub async fn update_settings(
         ..current.clone()
     };
     if let Err(e) = state.replace_settings(next.clone()) {
-        if autostart_changed
-            && let Err(e) = desktop::set_autostart(current.autostart).await
-        {
+        if autostart_changed && let Err(e) = desktop::set_autostart(current.autostart).await {
             tracing::warn!("回滚启动项失败：{e}");
         }
         return Err(ApiError::internal(format!("保存设置失败：{e}")));

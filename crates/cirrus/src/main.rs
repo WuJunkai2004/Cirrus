@@ -157,7 +157,9 @@ fn init_logging(cache_dir: &Path) {
                 // 的写错误传播给 tracing，tracing 转而向 stderr 上报内部
                 // 错误——stderr 若同样断开，`eprintln!` 会 panic 并杀死
                 // 正在处理请求的任务。任何写日志的请求都会中招。
-                builder.with_writer(file.and(logging_stdout::SafeStdout)).init();
+                builder
+                    .with_writer(file.and(logging_stdout::SafeStdout))
+                    .init();
             }
             #[cfg(not(debug_assertions))]
             builder.with_writer(file).init();
@@ -426,7 +428,9 @@ mod tests {
         // 不读代理环境变量：测试只打回环。
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        let first = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let first = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let old_port = first.local_addr().unwrap().port();
         let (quit_tx, quit_rx) = tokio::sync::watch::channel(false);
         let loop_task = tokio::spawn(serve_loop(
@@ -448,7 +452,9 @@ mod tests {
             200
         );
         // 预占一个新端口（绑了再放，拿到可用端口号）。
-        let second = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let second = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let new_port = second.local_addr().unwrap().port();
         drop(second);
 
@@ -502,7 +508,9 @@ mod tests {
         let app = axum::Router::new().route("/ping", axum::routing::get(|| async { "ok" }));
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        let first = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let first = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let old_port = first.local_addr().unwrap().port();
         let (quit_tx, quit_rx) = tokio::sync::watch::channel(false);
         let loop_task = tokio::spawn(serve_loop(
@@ -515,7 +523,9 @@ mod tests {
         ));
 
         // 占住另一个端口，让换绑必然失败（同端口冲突）。
-        let blocker = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let blocker = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
         let blocked_port = blocker.local_addr().unwrap().port();
 
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();

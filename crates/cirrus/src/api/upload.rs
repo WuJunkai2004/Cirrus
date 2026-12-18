@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{Multipart, State};
-use axum::Json;
 use cloud139::UploadOptions;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
@@ -178,13 +178,7 @@ pub async fn local(
 
     let force = dto.force;
     let task_transfer = Arc::clone(&transfer);
-    let task = local_upload_task(
-        Arc::clone(&state),
-        task_transfer,
-        local,
-        remote_dir,
-        force,
-    );
+    let task = local_upload_task(Arc::clone(&state), task_transfer, local, remote_dir, force);
     let handle = tokio::spawn(task);
     transfer.attach_handle(handle);
     Ok(Json(json!({"task_id": transfer.id.to_string()})))
@@ -254,10 +248,11 @@ async fn run_upload(
     let base = state.client().await?;
     for item in items.iter() {
         if let Some((parent, _)) = item.sub_path.rsplit_once('/')
-            && !parent.is_empty() {
-                let dir = util::join_remote(&remote_dir, parent);
-                util::ensure_remote_dir(Arc::clone(&base), dir).await?;
-            }
+            && !parent.is_empty()
+        {
+            let dir = util::join_remote(&remote_dir, parent);
+            util::ensure_remote_dir(Arc::clone(&base), dir).await?;
+        }
     }
     // 专属客户端：绑定进度桥接。
     let config = state.fresh_config().await?;

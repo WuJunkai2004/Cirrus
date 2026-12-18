@@ -21,13 +21,12 @@ pub async fn sse(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = state.events_tx.subscribe();
-    let hello =
-        futures::stream::once(async { Ok(SseEvent::default().comment("connected")) });
+    let hello = futures::stream::once(async { Ok(SseEvent::default().comment("connected")) });
     let updates = BroadcastStream::new(rx)
         .take_until(crate::desktop::quit_requested())
         .map(|item| match item {
-        Ok(data) => Ok(SseEvent::default().data(data)),
-        Err(_) => Ok(SseEvent::default().comment("lagged")),
-    });
+            Ok(data) => Ok(SseEvent::default().data(data)),
+            Err(_) => Ok(SseEvent::default().comment("lagged")),
+        });
     Sse::new(hello.chain(updates)).keep_alive(KeepAlive::default())
 }

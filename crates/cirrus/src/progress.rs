@@ -5,8 +5,8 @@
 //! 重试场景（分片回退、断流重下）通过 `reset`/`set_position` 扣减或
 //! 覆盖任务级计数，保证不虚报。
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cloud139::progress::TransferProgress;
 

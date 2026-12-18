@@ -3,16 +3,16 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::RebindRequest;
 use crate::config::{AppSettings, RemoteListen, RemoteSettings};
 use crate::error::{ApiError, ApiResult};
 use crate::remote;
 use crate::state::AppState;
-use crate::RebindRequest;
 
 /// 白名单条数上限：单条就够了大多数场景，64 条是防御性的宽松上限。
 const MAX_LIST_ENTRIES: usize = 64;
@@ -226,7 +226,13 @@ mod tests {
     fn builds_valid_settings_and_normalizes_entries() {
         let next = build_settings(
             &current(),
-            &dto(true, Some("public"), &[" 203.0.113.7 ", "", "198.51.100.0/24"], &[" Cirrus.Example.COM "], None),
+            &dto(
+                true,
+                Some("public"),
+                &[" 203.0.113.7 ", "", "198.51.100.0/24"],
+                &[" Cirrus.Example.COM "],
+                None,
+            ),
             None,
         )
         .unwrap();
@@ -257,7 +263,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_listen() {
-        let err = build_settings(&current(), &dto(true, Some("world"), &[], &[], None), None).unwrap_err();
+        let err = build_settings(&current(), &dto(true, Some("world"), &[], &[], None), None)
+            .unwrap_err();
         assert!(err.message.contains("listen"), "实际消息：{}", err.message);
     }
 
@@ -267,14 +274,20 @@ mod tests {
         let next = build_settings(&current(), &dto(true, None, &[], &[], Some("")), None).unwrap();
         assert_eq!(next.password_hash, "$argon2id$old");
         // 非空 = 新密码（哈希由调用方传入）。
-        let next = build_settings(&current(), &dto(true, None, &[], &[], None), Some("$argon2id$new")).unwrap();
+        let next = build_settings(
+            &current(),
+            &dto(true, None, &[], &[], None),
+            Some("$argon2id$new"),
+        )
+        .unwrap();
         assert_eq!(next.password_hash, "$argon2id$new");
     }
 
     #[test]
     fn rejects_invalid_ip_entries() {
         for bad in ["999.1.1.1", "10.0.0.0/33", "abc", "10.0.0.1/x"] {
-            let err = build_settings(&current(), &dto(true, None, &[bad], &[], None), None).unwrap_err();
+            let err =
+                build_settings(&current(), &dto(true, None, &[bad], &[], None), None).unwrap_err();
             assert!(
                 err.message.contains("IP"),
                 "条目 {bad} 应被拒绝，实际消息：{}",
@@ -285,8 +298,14 @@ mod tests {
 
     #[test]
     fn rejects_invalid_host_entries() {
-        for bad in ["https://x.example", "x.example:8443", "a b.example", "x.example/"] {
-            let err = build_settings(&current(), &dto(true, None, &[], &[bad], None), None).unwrap_err();
+        for bad in [
+            "https://x.example",
+            "x.example:8443",
+            "a b.example",
+            "x.example/",
+        ] {
+            let err =
+                build_settings(&current(), &dto(true, None, &[], &[bad], None), None).unwrap_err();
             assert!(
                 err.message.contains("主机名"),
                 "条目 {bad} 应被拒绝，实际消息：{}",
@@ -297,7 +316,9 @@ mod tests {
 
     #[test]
     fn rejects_lists_beyond_capacity() {
-        let ips: Vec<String> = (0..=MAX_LIST_ENTRIES).map(|i| format!("10.0.0.{i}")).collect();
+        let ips: Vec<String> = (0..=MAX_LIST_ENTRIES)
+            .map(|i| format!("10.0.0.{i}"))
+            .collect();
         let dto = RemoteSettingsDto {
             enabled: true,
             listen: None,
@@ -308,7 +329,9 @@ mod tests {
         let err = build_settings(&current(), &dto, None).unwrap_err();
         assert!(err.message.contains("IP"), "实际消息：{}", err.message);
 
-        let hosts: Vec<String> = (0..=MAX_LIST_ENTRIES).map(|i| format!("h{i}.example.com")).collect();
+        let hosts: Vec<String> = (0..=MAX_LIST_ENTRIES)
+            .map(|i| format!("h{i}.example.com"))
+            .collect();
         let dto = RemoteSettingsDto {
             enabled: true,
             listen: None,
@@ -330,13 +353,29 @@ mod tests {
 
     #[test]
     fn rejects_public_listen_without_whitelist() {
-        let err = build_settings(&current(), &dto(true, Some("public"), &[], &[], None), None).unwrap_err();
+        let err = build_settings(&current(), &dto(true, Some("public"), &[], &[], None), None)
+            .unwrap_err();
         assert!(err.message.contains("白名单"), "实际消息：{}", err.message);
         // 有一项 IP 或域名即可。
-        build_settings(&current(), &dto(true, Some("public"), &["10.0.0.1"], &[], None), None).unwrap();
-        build_settings(&current(), &dto(true, Some("public"), &[], &["a.example.com"], None), None).unwrap();
+        build_settings(
+            &current(),
+            &dto(true, Some("public"), &["10.0.0.1"], &[], None),
+            None,
+        )
+        .unwrap();
+        build_settings(
+            &current(),
+            &dto(true, Some("public"), &[], &["a.example.com"], None),
+            None,
+        )
+        .unwrap();
         // loopback 监听不要求白名单（本机仍可用）。
-        build_settings(&current(), &dto(true, Some("loopback"), &[], &[], None), None).unwrap();
+        build_settings(
+            &current(),
+            &dto(true, Some("loopback"), &[], &[], None),
+            None,
+        )
+        .unwrap();
     }
 
     #[test]

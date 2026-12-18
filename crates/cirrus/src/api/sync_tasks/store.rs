@@ -196,7 +196,10 @@ impl Runtime {
     pub fn save(&self) {
         let records: Vec<TaskRecord> = {
             let entries = self.entries.lock().unwrap();
-            entries.iter().map(|e| TaskRecord::from_task(&e.task)).collect()
+            entries
+                .iter()
+                .map(|e| TaskRecord::from_task(&e.task))
+                .collect()
         };
         let content = match toml::to_string_pretty(&TaskFile { tasks: records }) {
             Ok(content) => content,
@@ -211,7 +214,12 @@ impl Runtime {
     }
 
     pub fn view_list(&self) -> Vec<Value> {
-        self.entries.lock().unwrap().iter().map(TaskEntry::view).collect()
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(TaskEntry::view)
+            .collect()
     }
 
     pub fn task_view(&self, id: Uuid) -> Option<Value> {
@@ -258,8 +266,10 @@ impl Runtime {
             let mut entries = self.entries.lock().unwrap();
             let entry = entries.iter_mut().find(|e| e.task.id == id)?;
             entry.task.def = def.clone();
-            let schedule = model::parse_schedule(&def.schedule).unwrap_or(model::SyncSchedule::Manual);
-            entry.task.next_run = model::next_run_after(&schedule, model::now_naive()).map(model::to_local);
+            let schedule =
+                model::parse_schedule(&def.schedule).unwrap_or(model::SyncSchedule::Manual);
+            entry.task.next_run =
+                model::next_run_after(&schedule, model::now_naive()).map(model::to_local);
             let old_watcher = entry.watcher.take();
             entry.watcher = self.install_watcher(&entry.task);
             (entry.view(), old_watcher)

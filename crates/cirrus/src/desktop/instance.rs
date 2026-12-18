@@ -85,7 +85,9 @@ mod tests {
 
     #[test]
     fn recognizes_cirrus_info() {
-        assert!(info_is_cirrus(r#"{"name":"Cirrus","version":"0.1.0","port":13900}"#));
+        assert!(info_is_cirrus(
+            r#"{"name":"Cirrus","version":"0.1.0","port":13900}"#
+        ));
     }
 
     #[test]

@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use ipnet::IpNet;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -50,17 +50,14 @@ impl ConnInfo {
     /// 把这条连接判死：IO 层随即以 `ConnectionReset` 收场，对方看到的是
     /// 连接被重置而不是任何 HTTP 响应。
     pub fn reset_connection(&self) {
-        self.reset
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.reset.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, GatedListener>>
     for ConnInfo
 {
-    fn connect_info(
-        stream: axum::serve::IncomingStream<'_, GatedListener>,
-    ) -> Self {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, GatedListener>) -> Self {
         Self {
             peer: *stream.remote_addr(),
             reset: Arc::clone(&stream.io().reset),
@@ -444,9 +441,10 @@ fn parse_basic(value: Option<&HeaderValue>) -> Option<(String, String)> {
 
 fn unauthorized() -> Response {
     let mut response = StatusCode::UNAUTHORIZED.into_response();
-    response
-        .headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(WWW_AUTHENTICATE));
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static(WWW_AUTHENTICATE),
+    );
     response
 }
 
@@ -572,12 +570,12 @@ mod tests {
 
     #[test]
     fn parses_any_username() {
-        let value = HeaderValue::from_str(&format!(
-            "Basic {}",
-            STANDARD.encode("whatever:secret")
-        ))
-        .unwrap();
-        assert_eq!(parse_basic(Some(&value)), Some(("whatever".into(), "secret".into())));
+        let value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("whatever:secret")))
+            .unwrap();
+        assert_eq!(
+            parse_basic(Some(&value)),
+            Some(("whatever".into(), "secret".into()))
+        );
     }
 
     #[test]
@@ -585,8 +583,8 @@ mod tests {
         assert!(parse_basic(None).is_none());
         let bad = HeaderValue::from_static("Bearer xyz");
         assert!(parse_basic(Some(&bad)).is_none());
-        let no_colon = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("secret")))
-            .unwrap();
+        let no_colon =
+            HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("secret"))).unwrap();
         assert!(parse_basic(Some(&no_colon)).is_none());
     }
 
@@ -599,8 +597,11 @@ mod tests {
     }
 
     fn basic(user: &str, password: &str) -> HeaderValue {
-        HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(format!("{user}:{password}"))))
-            .expect("header")
+        HeaderValue::from_str(&format!(
+            "Basic {}",
+            STANDARD.encode(format!("{user}:{password}"))
+        ))
+        .expect("header")
     }
 
     async fn verify_with(hash: &'static str, header: Option<HeaderValue>) -> Result<(), Response> {
@@ -670,19 +671,28 @@ mod tests {
             password_hash: sample_hash().to_string(),
             ..RemoteSettings::default()
         });
-        gate.authorize(Some(&basic("alice", "secret")), IpAddr::from([203, 0, 113, 9]))
-            .await
-            .expect("首次校验通过");
+        gate.authorize(
+            Some(&basic("alice", "secret")),
+            IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect("首次校验通过");
         gate.replace(RemoteSettings {
             password_hash: hash_password("new-secret").expect("hash"),
             ..RemoteSettings::default()
         });
-        gate.authorize(Some(&basic("alice", "secret")), IpAddr::from([203, 0, 113, 9]))
-            .await
-            .expect_err("旧密码应失效");
-        gate.authorize(Some(&basic("bob", "new-secret")), IpAddr::from([203, 0, 113, 9]))
-            .await
-            .expect("新密码应通过");
+        gate.authorize(
+            Some(&basic("alice", "secret")),
+            IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect_err("旧密码应失效");
+        gate.authorize(
+            Some(&basic("bob", "new-secret")),
+            IpAddr::from([203, 0, 113, 9]),
+        )
+        .await
+        .expect("新密码应通过");
     }
 
     // ---- hash_password ----
