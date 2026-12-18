@@ -1,6 +1,6 @@
-//! 请求来源校验中间件：防 DNS 重绑定与跨站请求伪造（CSRF）。
+//! 请求来源校验中间件：防 DNS 重绑定与跨站请求伪造（CSRF），以及远程访问分类。
 //!
-//! 服务仅监听 `127.0.0.1`，但浏览器不会阻止任意网页向
+//! 服务默认只监听 `127.0.0.1`，但浏览器不会阻止任意网页向
 //! `http://127.0.0.1:{port}` 发起请求：恶意域名可把自己解析到
 //! 127.0.0.1（DNS 重绑定）后以同源身份读取接口响应；任何网页也都能
 //! 伪造针对本机接口的跨站写操作。三层防线：
@@ -9,15 +9,23 @@
 //! 3. `Sec-Fetch-Site: cross-site` 且 `Sec-Fetch-Mode` 非 navigate 的
 //!    请求直接拒绝（防其他页面用 img/script 等嵌入本机接口）；
 //!    从外部站点跳转回来的顶层导航（mode=navigate）放行。
+//!
+//! 开启远程访问（`[remote]` 设置）后，[`classify`] 先把请求分为
+//! 本机直连 / 允许的远程 / 拒绝：拒绝的连接被重置（不回任何 HTTP 字节），
+//! 远程请求一律要求 Basic 访问密码，并套用适配远程的跨站规则
+//! （`Origin` 与 `Host` 主机名一致即算同源，scheme 忽略）。
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::http::header::AsHeaderName;
-use axum::http::{header, HeaderMap, Method};
+use axum::http::{header, HeaderMap, Method, Version};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use crate::config::RemoteSettings;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -65,19 +73,241 @@ pub fn verify_origin(method: &Method, headers: &HeaderMap, port: u16) -> Result<
     Ok(())
 }
 
-/// 挂在路由最外层（TraceLayer 之内）的中间件：拒绝来源非法的请求。
+/// 请求来源分类：本机直连 / 允许的远程访问 / 拒绝（连接重置）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// 本机直连：走 [`verify_origin`] 的全部规则，一字不改。
+    Local,
+    /// 允许的远程访问：一律要求 Basic 访问密码。
+    Remote,
+    /// 拒绝：连接直接重置，不回任何 HTTP 字节（表现为端口上没有服务）。
+    Reject,
+}
+
+/// 表明请求可能经过了反向代理的头：任一存在即视为「带转发头」。
+const FORWARDED_HEADERS: [&str; 5] =
+    ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "via"];
+
+fn has_forwarded_headers(headers: &HeaderMap) -> bool {
+    FORWARDED_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
+/// 从 Host / Origin 的 authority 部分拆出 (主机名小写, 可选端口)。
+///
+/// IPv6 字面量按方括号解析；不带方括号的 IPv6 本就不是合法的 Host 形式，
+/// 按无端口整串处理即可（只会匹配不到，不会误放行）。
+fn authority_parts(value: &str) -> Option<(String, Option<String>)> {
+    let value = value.trim();
+    if let Some(rest) = value.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = rest[..end].to_ascii_lowercase();
+        let port = rest[end + 1..].strip_prefix(':').map(str::to_string);
+        return Some((host, port));
+    }
+    match value.rsplit_once(':') {
+        // 冒号后全是数字才算端口，否则视为整串主机名。
+        Some((host, port))
+            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some((host.to_ascii_lowercase(), Some(port.to_string())))
+        }
+        _ if value.is_empty() => None,
+        _ => Some((value.to_ascii_lowercase(), None)),
+    }
+}
+
+/// Host 头的主机名部分：去端口、IPv6 去方括号、转小写。
+fn host_name(value: &str) -> Option<String> {
+    authority_parts(value).map(|(host, _)| host)
+}
+
+/// 远程请求的 `Origin` 与 `Host` 是否同源：scheme 忽略（TLS 可能在反向
+/// 代理终结），比较主机名与端口；任一侧省略端口时只比较主机名
+/// （浏览器对默认端口省略端口）。
+fn remote_origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin) = header_str(headers, header::ORIGIN) else {
+        return true;
+    };
+    let Some(host) = header_str(headers, header::HOST) else {
+        return false;
+    };
+    // Origin 带 scheme（scheme://host[:port]），Host 只有 authority。
+    let origin_auth = match origin.split_once("://") {
+        Some((_, rest)) => rest,
+        None => origin,
+    };
+    if origin_auth.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    match (authority_parts(origin_auth), authority_parts(host)) {
+        (Some((origin_host, origin_port)), Some((host_host, host_port))) => {
+            origin_host == host_host
+                && match (origin_port, host_port) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// 远程会话禁用的接口（依赖本机桌面：系统选择器 / 本机路径上传 / 打开窗口）。
+fn is_local_only(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && matches!(
+            path,
+            "/api/upload/local" | "/api/downloads/local" | "/api/dialog/pick" | "/api/system/open"
+        )
+}
+
+/// 请求分类：本机直连 → [`Source::Local`]；其余按远程对待——
+/// 远程访问未开启、对端 IP 不在白名单或 Host 不在白名单时拒绝（重置）。
+///
+/// 「带转发头或 HTTP/1.0 不算本机」的原因：nginx 之类反向代理默认把 Host
+/// 改写成 `127.0.0.1:端口` 并用 HTTP/1.0 回源，远程请求会因此伪装成本机
+/// 请求而免密；这条规则把这个洞堵上——这类请求必须显式进白名单并携带
+/// 访问密码。
+///
+/// 纯函数、不依赖运行时，便于单元测试。
+pub fn classify(
+    peer: IpAddr,
+    version: Version,
+    headers: &HeaderMap,
+    port: u16,
+    remote: &RemoteSettings,
+) -> Source {
+    // 本机直连：回环对端 + 本机 Host + HTTP/1.1+ + 无转发头。
+    let local_hosts = [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ];
+    let host_ok = header_str(headers, header::HOST)
+        .is_some_and(|h| local_hosts.iter().any(|a| h.eq_ignore_ascii_case(a)));
+    if peer.is_loopback()
+        && host_ok
+        && version >= Version::HTTP_11
+        && !has_forwarded_headers(headers)
+    {
+        return Source::Local;
+    }
+
+    // 其余一律按远程对待。
+    if !remote.enabled {
+        return Source::Reject;
+    }
+    // IP 白名单：回环豁免（它没过本机判定，必然是伪装 Host / 转发头 / HTTP/1.0）。
+    if !peer.is_loopback() && !crate::remote::ip_allowed(remote, peer) {
+        return Source::Reject;
+    }
+    // Host 白名单（主机名部分，忽略端口与大小写）。
+    let Some(host) = header_str(headers, header::HOST).and_then(host_name) else {
+        return Source::Reject;
+    };
+    if remote
+        .allowed_hosts
+        .iter()
+        .any(|entry| entry.trim().eq_ignore_ascii_case(&host))
+    {
+        Source::Remote
+    } else {
+        Source::Reject
+    }
+}
+
+/// 挂在路由最外层（TraceLayer 之内）的中间件：先按来源分类，
+/// 再按分类套用各自的规则。
+///
+/// [`Source::Reject`] 不回 HTTP 响应：把每连接的重置标志置位后，
+/// IO 包装层会让这条连接以 `ConnectionReset` 收场——构造出来的 403
+/// 响应体一个字节都发不出去。
 pub async fn origin_guard(
     State(state): State<Arc<AppState>>,
+    ConnectInfo(conn): ConnectInfo<crate::remote::ConnInfo>,
     req: Request,
     next: Next,
 ) -> Response {
-    if let Err(reason) = verify_origin(req.method(), req.headers(), state.port) {
+    let snapshot = state.remote.snapshot();
+    let source = classify(
+        conn.peer.ip(),
+        req.version(),
+        req.headers(),
+        state.port,
+        &snapshot,
+    );
+    match source {
+        Source::Reject => {
+            conn.reset_connection();
+            tracing::debug!("已重置来源非法的连接（{}）", conn.peer.ip());
+            // 响应写不出去（连接已被判死），返回什么不重要。
+            ApiError::forbidden("请求来源不被允许").into_response()
+        }
+        Source::Local => {
+            if let Err(reason) = verify_origin(req.method(), req.headers(), state.port) {
+                tracing::warn!(
+                    "已拒绝请求 {} {}：{reason}",
+                    req.method(),
+                    req.uri().path()
+                );
+                return ApiError::forbidden(reason).into_response();
+            }
+            next.run(req).await
+        }
+        Source::Remote => {
+            remote_request(&state, &conn, req, next).await
+        }
+    }
+}
+
+/// 允许的远程请求：一律 Basic 访问密码 → 禁用本机桌面接口 →
+/// 适配远程的跨站规则（scheme 忽略）。
+async fn remote_request(
+    state: &Arc<AppState>,
+    conn: &crate::remote::ConnInfo,
+    req: Request,
+    next: Next,
+) -> Response {
+    // 访问密码：认证发生在读取请求体之前。
+    if let Err(response) = state
+        .remote
+        .authorize(req.headers().get(header::AUTHORIZATION), conn.peer.ip())
+        .await
+    {
+        return response;
+    }
+    // 远程会话禁用依赖本机桌面的接口。
+    if is_local_only(req.method(), req.uri().path()) {
+        return ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "local_only",
+            "仅本机可用",
+        )
+        .into_response();
+    }
+    // 跨站规则（适配远程）：Host 已在 classify 中确认命中白名单；
+    // 非幂等方法携带 Origin 时，Origin 的主机与端口须与 Host 一致（scheme 忽略）。
+    let cross_site = header_str(req.headers(), "sec-fetch-site")
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"));
+    let navigate = header_str(req.headers(), "sec-fetch-mode")
+        .is_some_and(|v| v.eq_ignore_ascii_case("navigate"));
+    if cross_site && !navigate {
         tracing::warn!(
-            "已拒绝请求 {} {}：{reason}",
+            "已拒绝远程跨站请求 {} {}",
             req.method(),
             req.uri().path()
         );
-        return ApiError::forbidden(reason).into_response();
+        return ApiError::forbidden("跨站非导航请求（Sec-Fetch-Site: cross-site）").into_response();
+    }
+    let idempotent =
+        *req.method() == Method::GET || *req.method() == Method::HEAD || *req.method() == Method::OPTIONS;
+    if !idempotent && !remote_origin_allowed(req.headers()) {
+        let origin = header_str(req.headers(), header::ORIGIN).unwrap_or("-");
+        tracing::warn!(
+            "已拒绝远程跨站写请求 {} {}（Origin: {origin}）",
+            req.method(),
+            req.uri().path()
+        );
+        return ApiError::forbidden(format!("跨站写请求（Origin: {origin}）")).into_response();
     }
     next.run(req).await
 }
@@ -308,5 +538,215 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    // ---- classify（远程访问的请求分类） ----
+
+    use crate::config::RemoteSettings;
+
+    fn classify_req(
+        peer: IpAddr,
+        version: Version,
+        pairs: &[(&str, &str)],
+        remote: &RemoteSettings,
+    ) -> Source {
+        classify(peer, version, &headers(pairs), PORT, remote)
+    }
+
+    fn remote_settings(
+        enabled: bool,
+        ips: &[&str],
+        hosts: &[&str],
+    ) -> RemoteSettings {
+        RemoteSettings {
+            enabled,
+            allowed_ips: ips.iter().map(|s| s.to_string()).collect(),
+            allowed_hosts: hosts.iter().map(|s| s.to_string()).collect(),
+            ..RemoteSettings::default()
+        }
+    }
+
+    const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1));
+    const EXTERNAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7));
+
+    /// 本机直连（回环对端 + 本机 Host + HTTP/1.1）→ Local。
+    #[test]
+    fn classifies_local_direct_as_local() {
+        let remote = remote_settings(false, &[], &[]);
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "127.0.0.1:13900")], &remote),
+            Source::Local
+        );
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "LOCALHOST:13900")], &remote),
+            Source::Local
+        );
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "[::1]:13900")], &remote),
+            Source::Local
+        );
+        // HTTP/2 同样 ≥ 1.1。
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_2, &[("host", "127.0.0.1:13900")], &remote),
+            Source::Local
+        );
+    }
+
+    /// HTTP/1.0 不算本机：未开启 → Reject；开启且 Host 命中白名单 → Remote。
+    #[test]
+    fn classifies_http10_as_not_local() {
+        let pairs = [("host", "127.0.0.1:13900")];
+        let disabled = remote_settings(false, &[], &[]);
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_10, &pairs, &disabled),
+            Source::Reject
+        );
+        let enabled = remote_settings(true, &[], &["127.0.0.1"]);
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_10, &pairs, &enabled),
+            Source::Remote
+        );
+        // 开启但 Host 不在白名单：仍然拒绝。
+        let enabled_other = remote_settings(true, &[], &["cirrus.example.com"]);
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_10, &pairs, &enabled_other),
+            Source::Reject
+        );
+    }
+
+    /// 任一转发头都让请求失去本机身份。
+    #[test]
+    fn classifies_forwarded_headers_as_not_local() {
+        let disabled = remote_settings(false, &[], &[]);
+        for name in ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "via"] {
+            assert_eq!(
+                classify_req(
+                    LOOPBACK,
+                    Version::HTTP_11,
+                    &[("host", "127.0.0.1:13900"), (name, "1.2.3.4")],
+                    &disabled
+                ),
+                Source::Reject,
+                "头 {name} 应使请求不算本机"
+            );
+        }
+        // 开启 + 白名单含本机 Host：带转发头的本机请求按远程对待（要密码）。
+        let enabled = remote_settings(true, &[], &["127.0.0.1"]);
+        assert_eq!(
+            classify_req(
+                LOOPBACK,
+                Version::HTTP_11,
+                &[("host", "127.0.0.1:13900"), ("x-forwarded-for", "1.2.3.4")],
+                &enabled
+            ),
+            Source::Remote
+        );
+    }
+
+    /// 回环对端 + Host 在白名单 → Remote（伪装 Host 的本机请求要过密码）。
+    #[test]
+    fn classifies_loopback_with_allowed_host_as_remote() {
+        let remote = remote_settings(true, &[], &["cirrus.example.com"]);
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            Source::Remote
+        );
+    }
+
+    /// 非回环对端：在 CIDR 内 → Remote，不在 → Reject。
+    #[test]
+    fn classifies_external_peer_by_ip_whitelist() {
+        let remote = remote_settings(true, &["198.51.100.0/24"], &["cirrus.example.com"]);
+        let inside = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 42));
+        let outside = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 101, 1));
+        assert_eq!(
+            classify_req(inside, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            Source::Remote
+        );
+        assert_eq!(
+            classify_req(outside, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            Source::Reject
+        );
+    }
+
+    /// Host 不在白名单 → Reject；大小写差异不算差异，端口被忽略。
+    #[test]
+    fn classifies_host_whitelist_case_and_port_insensitive() {
+        let remote = remote_settings(true, &["203.0.113.0/24"], &["cirrus.example.com"]);
+        assert_eq!(
+            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "CIRRUS.EXAMPLE.COM")], &remote),
+            Source::Remote
+        );
+        assert_eq!(
+            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "cirrus.example.com:8443")], &remote),
+            Source::Remote
+        );
+        assert_eq!(
+            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "other.example")], &remote),
+            Source::Reject
+        );
+        assert_eq!(
+            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "cirrus.example.com.evil")], &remote),
+            Source::Reject
+        );
+    }
+
+    /// 未开启时一切非本机 → Reject（含白名单里的 Host 与回环伪装）。
+    #[test]
+    fn classifies_everything_non_local_as_reject_when_disabled() {
+        let remote = remote_settings(false, &["203.0.113.0/24"], &["cirrus.example.com"]);
+        assert_eq!(
+            classify_req(EXTERNAL, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            Source::Reject
+        );
+        assert_eq!(
+            classify_req(LOOPBACK, Version::HTTP_11, &[("host", "cirrus.example.com")], &remote),
+            Source::Reject
+        );
+    }
+
+    /// 缺 Host 头 → Reject（本机判定与白名单都过不了）。
+    #[test]
+    fn classifies_missing_host_as_reject() {
+        let remote = remote_settings(true, &["203.0.113.0/24"], &["cirrus.example.com"]);
+        assert_eq!(classify_req(EXTERNAL, Version::HTTP_11, &[], &remote), Source::Reject);
+    }
+
+    // ---- 远程跨站规则的辅助函数 ----
+
+    #[test]
+    fn remote_origin_matches_scheme_insensitive() {
+        // scheme 忽略：https 经反代终结、本服务是 http。
+        let ok = headers(&[("host", "cirrus.example.com"), ("origin", "https://cirrus.example.com")]);
+        assert!(remote_origin_allowed(&ok));
+        // 端口一致（非默认端口直连）。
+        let ok_port = headers(&[("host", "cirrus.example.com:13900"), ("origin", "http://cirrus.example.com:13900")]);
+        assert!(remote_origin_allowed(&ok_port));
+        // 任一侧省略端口（默认端口）：只比较主机名。
+        let default_port = headers(&[("host", "cirrus.example.com:443"), ("origin", "https://cirrus.example.com")]);
+        assert!(remote_origin_allowed(&default_port));
+        // 端口不一致 → 不同源。
+        let bad_port = headers(&[("host", "cirrus.example.com:13900"), ("origin", "https://cirrus.example.com:8080")]);
+        assert!(!remote_origin_allowed(&bad_port));
+        // 主机名不同 → 不同源。
+        let bad_host = headers(&[("host", "cirrus.example.com"), ("origin", "https://evil.com")]);
+        assert!(!remote_origin_allowed(&bad_host));
+        // `Origin: null`（沙箱环境）→ 不同源。
+        let null_origin = headers(&[("host", "cirrus.example.com"), ("origin", "null")]);
+        assert!(!remote_origin_allowed(&null_origin));
+        // 无 Origin → 放行（同页 fetch 不一定带）。
+        let no_origin = headers(&[("host", "cirrus.example.com")]);
+        assert!(remote_origin_allowed(&no_origin));
+    }
+
+    #[test]
+    fn local_only_paths_match_post_exactly() {
+        assert!(is_local_only(&Method::POST, "/api/upload/local"));
+        assert!(is_local_only(&Method::POST, "/api/downloads/local"));
+        assert!(is_local_only(&Method::POST, "/api/dialog/pick"));
+        assert!(is_local_only(&Method::POST, "/api/system/open"));
+        assert!(!is_local_only(&Method::GET, "/api/system/open"));
+        assert!(!is_local_only(&Method::POST, "/api/upload"));
+        assert!(!is_local_only(&Method::POST, "/api/system/quit"));
     }
 }

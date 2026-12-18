@@ -8,6 +8,7 @@ pub mod files;
 pub mod gallery;
 pub mod media;
 pub mod recycle;
+pub mod remote;
 pub mod sync;
 pub mod sync_tasks;
 pub mod system;
@@ -72,6 +73,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/system/open", post(system::open))
         .route("/api/system/quit", post(system::quit))
         .route("/api/system/clear-cache", post(system::clear_cache))
+        .route("/api/system/remote", get(remote::get).put(remote::put))
         .route("/api/system/webdav", get(webdav::get).put(webdav::put))
         .route("/api/system/webdav/users", post(webdav::create_user))
         .route(

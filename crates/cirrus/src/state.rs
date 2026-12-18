@@ -62,6 +62,11 @@ pub struct AppState {
     pub webdav: Mutex<Option<crate::webdav::Instance>>,
     /// 最近一次 WebDAV 启停失败的错误；成功后清空。
     pub webdav_error: Mutex<Option<String>>,
+    /// 远程访问闸门：当前生效设置快照 + 独立认证表（设置落盘成功后刷新）。
+    /// `Arc` 便于克隆进监听与中间件。
+    pub remote: Arc<crate::remote::RemoteGate>,
+    /// 主服务监听重绑请求的发送端（接收端在 `serve_loop`）。
+    pub rebind_tx: tokio::sync::mpsc::UnboundedSender<crate::RebindRequest>,
 }
 
 impl AppState {
@@ -71,6 +76,7 @@ impl AppState {
         settings: AppSettings,
         config_dir: PathBuf,
         cache_dir: PathBuf,
+        rebind_tx: tokio::sync::mpsc::UnboundedSender<crate::RebindRequest>,
     ) -> Arc<Self> {
         let downloads_dir = cache_dir.join("downloads");
         let uploads_dir = cache_dir.join("uploads");
@@ -83,6 +89,7 @@ impl AppState {
         }
         let credentials_path = config_dir.join("credentials.toml");
         let webdav_settings = RwLock::new(settings.webdav.clone());
+        let remote = Arc::new(crate::remote::RemoteGate::new(&settings.remote));
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL);
         let state = Arc::new(Self {
             port,
@@ -105,6 +112,8 @@ impl AppState {
             webdav_settings,
             webdav: Mutex::new(None),
             webdav_error: Mutex::new(None),
+            remote,
+            rebind_tx,
         });
         // 恢复已保存的凭据。
         if let Some(config) = config::load_credentials(&credentials_path) {

@@ -26,6 +26,8 @@ pub struct AppSettings {
     pub enable_thumbs: bool,
     /// WebDAV 服务设置。
     pub webdav: WebdavSettings,
+    /// 主服务的远程访问设置（白名单 + 独立访问密码）。
+    pub remote: RemoteSettings,
 }
 
 impl Default for AppSettings {
@@ -37,6 +39,7 @@ impl Default for AppSettings {
             autostart: false,
             enable_thumbs: true,
             webdav: WebdavSettings::default(),
+            remote: RemoteSettings::default(),
         }
     }
 }
@@ -108,6 +111,67 @@ impl Default for WebdavUser {
             password_hash: String::new(),
             root: "/".to_string(),
             read_only: false,
+        }
+    }
+}
+
+/// 远程访问的监听地址形态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteListen {
+    /// 只监听 `127.0.0.1`。
+    #[default]
+    Loopback,
+    /// 监听 `0.0.0.0`（配合 IP / 域名白名单与访问密码）。
+    Public,
+}
+
+/// `config.toml` 中 `[remote]` 段：主服务的远程访问（IP / 域名白名单 + 独立访问密码）。
+///
+/// 全部默认关闭：未开启时任何非本机请求一律被连接重置，主服务表现与
+/// 只监听回环的旧版本完全一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteSettings {
+    /// 开启远程访问。关闭时一切「不像本机直连」的请求都被重置。
+    pub enabled: bool,
+    /// 有效监听地址：`enabled` 且 `public` 时为 `0.0.0.0`，否则 `127.0.0.1`。
+    pub listen: RemoteListen,
+    /// 允许的对端 IP / CIDR 白名单，如 `"203.0.113.7"`、`"198.51.100.0/24"`。
+    pub allowed_ips: Vec<String>,
+    /// 允许的 Host 主机名白名单（不带 scheme 与端口）。
+    pub allowed_hosts: Vec<String>,
+    /// 访问密码的 argon2id PHC 字符串，不是明文；为空表示尚未设置密码。
+    pub password_hash: String,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: RemoteListen::Loopback,
+            allowed_ips: Vec::new(),
+            allowed_hosts: Vec::new(),
+            password_hash: String::new(),
+        }
+    }
+}
+
+impl RemoteSettings {
+    /// 是否已设置访问密码。
+    pub fn has_password(&self) -> bool {
+        !self.password_hash.is_empty()
+    }
+
+    /// 有效监听地址：开启且 `listen = public` 时为 `0.0.0.0`，否则 `127.0.0.1`。
+    ///
+    /// 未开启时永远回环——远程访问的公网暴露必须显式开启。
+    pub fn listen_host(&self) -> std::net::IpAddr {
+        use std::net::{IpAddr, Ipv4Addr};
+        if self.enabled && self.listen == RemoteListen::Public {
+            IpAddr::from(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::from(Ipv4Addr::LOCALHOST)
         }
     }
 }

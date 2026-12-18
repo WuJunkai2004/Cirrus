@@ -350,6 +350,7 @@ dependencies = [
  "futures",
  "if-addrs",
  "image",
+ "ipnet",
  "mime_guess",
  "notify",
  "percent-encoding",
