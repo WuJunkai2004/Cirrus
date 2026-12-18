@@ -14,6 +14,10 @@
 //! 本机直连 / 允许的远程 / 拒绝：拒绝的连接被重置（不回任何 HTTP 字节），
 //! 远程请求一律要求 Basic 访问密码，并套用适配远程的跨站规则
 //! （`Origin` 与 `Host` 主机名一致即算同源，scheme 忽略）。
+//!
+//! 例外：挂载在 `/dav` 的 WebDAV（见 [`is_dav`]）对上述浏览器规则全部让路——
+//! WebDAV 客户端不是浏览器，只认自己的 Basic 账号密码（`webdav::auth`）。
+//! 来源分类照常先行：被拒绝的来源到不了 `/dav`。
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -163,6 +167,14 @@ fn is_local_only(method: &Method, path: &str) -> bool {
         )
 }
 
+/// 路径是否落在 WebDAV 的挂载前缀内：`/dav` 或以 `/dav/` 开头。
+///
+/// 用原始路径（不解码）——这个判定发生在任何解析之前，`/dav/%2e%2e` 这类
+/// 原始形态也算（它以 `/dav/` 开头，真伪由 `webdav` 模块的前缀校验负责）。
+pub fn is_dav(path: &str) -> bool {
+    path == "/dav" || path.starts_with("/dav/")
+}
+
 /// 远程会话免密码的静态资源：PWA 清单与图标（`GET` / `HEAD`）。
 ///
 /// 浏览器抓取 PWA 清单时不带凭据（credentials 模式为 omit），Basic 密码会让远程站点
@@ -256,12 +268,18 @@ pub async fn origin_guard(
         &snapshot,
     );
     match source {
+        // 连接层 IP 闸在 accept 后就重置、不看路径（classify 也不看路径）：
+        // 非白名单来源到不了 `/dav`，这正是 WebDAV 并入主服务端口的目的。
         Source::Reject => {
             conn.reset_connection();
             tracing::debug!("已重置来源非法的连接（{}）", conn.peer.ip());
             // 响应写不出去（连接已被判死），返回什么不重要。
             ApiError::forbidden("请求来源不被允许").into_response()
         }
+        // `/dav` 对浏览器规则让路：不套 verify_origin、不要访问密码、
+        // 不套远程跨站规则——WebDAV 只认自己的账号密码（客户端发来的
+        // `Authorization` 是 WebDAV 账号凭据，不能被拿去当访问密码校验）。
+        _ if is_dav(req.uri().path()) => next.run(req).await,
         Source::Local => {
             if let Err(reason) = verify_origin(req.method(), req.headers(), state.port) {
                 tracing::warn!("已拒绝请求 {} {}：{reason}", req.method(), req.uri().path());
@@ -892,6 +910,27 @@ mod tests {
             "/pwa-192x192.png.bak",
         ] {
             assert!(!is_public_static(&Method::GET, path), "{path}");
+        }
+    }
+
+    // ---- is_dav（/dav 前缀判定，原始路径不解码） ----
+
+    /// WebDAV 挂载路径的判定：`/dav` 本身与 `/dav/` 下的原始路径都算，
+    /// 字节前缀的巧合与别处的同名路径都不算。
+    #[test]
+    fn is_dav_matches_only_the_dav_prefix() {
+        for path in ["/dav", "/dav/", "/dav/a/b", "/dav/%2e%2e"] {
+            assert!(is_dav(path), "{path} 应算 /dav 路径");
+        }
+        for path in [
+            "/",
+            "/davx",
+            "/DAV/x",
+            "/%64av/x",
+            "/api/dav",
+            "/api/system/webdav",
+        ] {
+            assert!(!is_dav(path), "{path} 不应算 /dav 路径");
         }
     }
 }

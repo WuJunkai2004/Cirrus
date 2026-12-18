@@ -1848,7 +1848,8 @@ async function webdavUsersSection(browser, check, errors) {
 
     // WebDAV 卡片 + 弹窗栈状态快照。顶层弹窗 = div.z-[70] 的最后一个（Teleport 按打开顺序 append）。
     // rows 是账号列表里的等宽名字 span；locks 数带 title="只读" 的锁形 svg；
-    // pwInputs / roCheck 锁定「卡片顶部不再有主账号的密码输入框与只读勾选」。
+    // pwInputs / roCheck 锁定「卡片顶部不再有主账号的密码输入框与只读勾选」；
+    // numberInputs / publicCheck 锁定「端口输入框与公网访问勾选已删」；urlItems 是地址列表项。
     const snap = () =>
       page.evaluate(() => {
         const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
@@ -1872,6 +1873,16 @@ async function webdavUsersSection(browser, check, errors) {
                 return !!label && label.textContent.includes('只读')
               })
             : false,
+          numberInputs: card ? card.querySelectorAll('input[type="number"]').length : -1,
+          publicCheck: card
+            ? [...card.querySelectorAll('input[type="checkbox"]')].some((cb) => {
+                const label = cb.closest('label') ?? cb.parentElement
+                return !!label && label.textContent.includes('公网访问')
+              })
+            : false,
+          urlItems: card
+            ? [...card.querySelectorAll('button span.font-mono')].map((s) => s.textContent.trim())
+            : [],
           cardText: card ? card.textContent.replace(/\s+/g, '') : '',
           emptyHint: card ? card.textContent.includes('没有账号') : false,
         }
@@ -2138,6 +2149,44 @@ async function webdavUsersSection(browser, check, errors) {
       await page.keyboard.press('Escape')
       s = await waitFor(snap, (x) => !x.titles.length, '确认框取消')
       hit('W15 取消删除：行还在', !s.titles.length && s.rows.includes(alice), JSON.stringify(s))
+
+      // 护栏：卡里不应再有端口输入框与「公网访问」勾选（两道开关已合成一道）
+      s = await snap()
+      hit(
+        'W16 卡里没有端口输入框（type=number）与「公网访问」勾选',
+        s.numberInputs === 0 && !s.publicCheck,
+        JSON.stringify({ numberInputs: s.numberInputs, publicCheck: s.publicCheck }),
+      )
+
+      // 勾「启用」保存：地址列表出现（此时远程访问是关闭的：只有回环一项）
+      await page.evaluate(() => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((sc) =>
+          [...sc.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
+        )
+        card.querySelector('input[type="checkbox"]').click()
+      })
+      await cardButton('保存')
+      s = await waitFor(
+        snap,
+        (x) => x.urlItems.length >= 1 && x.urlItems.every((u) => u.endsWith('/dav/')),
+        '开启后地址列表出现',
+      )
+      hit(
+        'W17 开启服务：地址列表非空、只有回环一项、以 /dav/ 结尾',
+        s.urlItems.length === 1 && s.urlItems[0].includes('127.0.0.1'),
+        JSON.stringify(s.urlItems),
+      )
+
+      // 取消「启用」保存：地址列表消失
+      await page.evaluate(() => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((sc) =>
+          [...sc.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
+        )
+        card.querySelector('input[type="checkbox"]').click()
+      })
+      await cardButton('保存')
+      s = await waitFor(snap, (x) => x.urlItems.length === 0, '关闭后地址列表消失')
+      hit('W18 关闭服务：地址列表清空', s.urlItems.length === 0, JSON.stringify(s.urlItems))
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('webdav-user-error.png') }).catch(() => {})
@@ -2146,14 +2195,20 @@ async function webdavUsersSection(browser, check, errors) {
     }
 
     // 接口级护栏（跑在 mock 的内存态上；400 的控制台噪音已由 ignore4xx 过滤）。
-    // 前两条是新护栏：「账号数为 0 不能开启」「开启时删最后一个账号被拒」。
-    // 会临时开启服务，finally 里先恢复进入本节时的 enabled / public / port（此时至少
-    // 还有测试账号，恢复成开启也能过校验），再按前缀把测试账号删干净。
+    // 「账号数为 0 不能开启」「开启时删最后一个账号被拒」之外，再验新契约的 urls 形态
+    // 与「远程访问开启后地址多出局域网一项」的联动。会临时开启服务 / 远程访问，finally
+    // 里先恢复进入本节时的 enabled（此时至少还有测试账号，恢复成开启也能过校验），
+    // 再按前缀把测试账号删干净。
     let st0 = null
+    let remote0 = null
     try {
       st0 = await page.evaluate(async () => {
         const st = await fetch('/api/system/webdav').then((r) => r.json())
-        return { enabled: !!st.enabled, public: !!st.public, port: Number(st.port) || 13980 }
+        return { enabled: !!st.enabled }
+      })
+      remote0 = await page.evaluate(async () => {
+        const st = await fetch('/api/system/remote').then((r) => r.json())
+        return { enabled: !!st.enabled }
       })
       const nUsers = await page.evaluate(() =>
         fetch('/api/system/webdav')
@@ -2161,26 +2216,27 @@ async function webdavUsersSection(browser, check, errors) {
           .then((st) => (st.users ?? []).length),
       )
       if (nUsers !== 0) throw new Error(`前提不成立：仍有 ${nUsers} 个账号`)
-      const put0 = await page.evaluate(async (port) => {
+      const put0 = await page.evaluate(async () => {
         const res = await fetch('/api/system/webdav', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: true, public: false, port }),
+          body: JSON.stringify({ enabled: true }),
         })
         return { status: res.status, body: await res.json().catch(() => null) }
-      }, st0.port)
+      })
       const after0 = await page.evaluate(() =>
         fetch('/api/system/webdav')
           .then((r) => r.json())
-          .then((st) => ({ enabled: st.enabled, running: st.running })),
+          .then((st) => ({ enabled: st.enabled, urls: st.urls })),
       )
       hit(
-        'W16 账号数为 0 时开启被拒：回 400、服务保持关闭',
+        'W19 账号数为 0 时开启被拒：回 400、服务保持关闭、urls 为空数组',
         put0.status === 400 &&
           put0.body?.message === '开启服务需要先添加账号' &&
           after0.enabled === false &&
-          after0.running === false,
-        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled}`,
+          Array.isArray(after0.urls) &&
+          after0.urls.length === 0,
+        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled} urls=${JSON.stringify(after0.urls)}`,
       )
 
       // 建一个测试账号 → 开启成功 → 删最后一个账号被拒且账号仍在
@@ -2194,15 +2250,23 @@ async function webdavUsersSection(browser, check, errors) {
         return { status: res.status, body: await res.json().catch(() => null) }
       }, guard)
       if (made.status !== 200 || !made.body?.id) throw new Error(`建测试账号失败：${JSON.stringify(made)}`)
-      const on = await page.evaluate(async (port) => {
+      const on = await page.evaluate(async () => {
         const res = await fetch('/api/system/webdav', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: true, public: false, port }),
+          body: JSON.stringify({ enabled: true }),
         })
         return { status: res.status, body: await res.json().catch(() => null) }
-      }, st0.port)
-      hit('W17 有账号时开启成功：running=true', on.status === 200 && on.body?.running === true, JSON.stringify(on.body))
+      })
+      hit(
+        'W20 有账号时开启成功：enabled=true、urls 是以 /dav/ 结尾的回环地址',
+        on.status === 200 &&
+          on.body?.enabled === true &&
+          on.body?.urls?.length === 1 &&
+          on.body.urls[0].startsWith('http://127.0.0.1:') &&
+          on.body.urls[0].endsWith('/dav/'),
+        JSON.stringify(on.body),
+      )
       const del = await page.evaluate(async (id) => {
         const res = await fetch(`/api/system/webdav/users/${id}`, { method: 'DELETE' })
         return { status: res.status, body: await res.json().catch(() => null) }
@@ -2212,23 +2276,68 @@ async function webdavUsersSection(browser, check, errors) {
         return { n: (st.users ?? []).length, still: (st.users ?? []).some((u) => u.id === id) }
       }, made.body.id)
       hit(
-        'W18 开启时删最后一个账号被拒：回 400、账号仍在',
+        'W21 开启时删最后一个账号被拒：回 400、账号仍在',
         del.status === 400 &&
           del.body?.message === 'WebDAV 开启时至少保留一个账号' &&
           afterDel.n === 1 &&
           afterDel.still,
         `${del.status} ${del.body?.message ?? ''} | 剩 ${afterDel.n} 个`,
       )
+
+      // 远程访问联动：开启后 WebDAV 的 urls 多出局域网一项，关回后恢复回环一项
+      const remoteOn = await page.evaluate(async () => {
+        const res = await fetch('/api/system/remote', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: true,
+            allowed_ips: ['203.0.113.7'],
+            allowed_hosts: [],
+            password: 'pw-31337',
+          }),
+        })
+        return { status: res.status, body: await res.json().catch(() => null) }
+      })
+      const withLan = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
+      const remoteOff = await page.evaluate(async () => {
+        const res = await fetch('/api/system/remote', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: false, allowed_ips: [], allowed_hosts: [] }),
+        })
+        return { status: res.status }
+      })
+      const back = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
+      hit(
+        'W22 远程访问开启后 WebDAV 地址多出局域网一项，关回后恢复',
+        remoteOn.status === 200 &&
+          remoteOff.status === 200 &&
+          withLan.urls.length === 2 &&
+          withLan.urls[1].includes('192.168.') &&
+          back.urls.length === 1,
+        JSON.stringify({ withLan: withLan.urls, back: back.urls }),
+      )
     } catch (e) {
       hit('接口级护栏执行中断', false, String(e).slice(0, 300))
     } finally {
+      if (remote0 && !remote0.enabled) {
+        await page
+          .evaluate(async () => {
+            await fetch('/api/system/remote', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: false, allowed_ips: [], allowed_hosts: [] }),
+            })
+          })
+          .catch(() => {})
+      }
       if (st0) {
         await page
           .evaluate(async (s) => {
             await fetch('/api/system/webdav', {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ enabled: s.enabled, public: s.public, port: s.port }),
+              body: JSON.stringify({ enabled: s.enabled }),
             })
           }, st0)
           .catch(() => {})
@@ -2242,7 +2351,9 @@ async function webdavUsersSection(browser, check, errors) {
 
 // ---------- 第八节：远程访问设置（SettingsView 远程访问卡） ----------
 // 把页面请求里的 /api/system/remote 拦截成按契约应答的假后端，其余请求照常走 vite 代理。
-// 不直接对 mock 的原因：password_set 一旦置位无法经契约接口清除，连跑两遍时「无密码启用
+// /api/system/webdav 的 GET 一并拦截：地址列表随假后端的 remote.enabled 联动（模拟 mock
+// 的行为——真 mock 的联动依赖它自己的 remote 状态，而这节的 PUT 全被假后端吃掉，永远开不了）。
+// 不直接用真 mock 的原因：password_set 一旦置位无法经契约接口清除，连跑两遍时「无密码启用
 // 被拒」会失真；假后端随隐身上下文销毁，状态不残留（mock 实现本身另有手工核对）。
 // 浏览器的原生认证弹窗不在验证范围（假后端不返回 401）。
 
@@ -2270,14 +2381,31 @@ function validHostText(raw) {
   return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(s)
 }
 
-// 假远程后端：GET / PUT /api/system/remote，校验不通过 400 且状态不变（照契约）。
-// 返回 puts（每次 PUT 的请求体）供断言。
+// 假远程后端：GET / PUT /api/system/remote，校验不通过 400 且状态不变（照契约，开启时
+// 先查密码、再查白名单至少一项）；同时接管 GET /api/system/webdav，urls 随 remote.enabled
+// 联动（服务开着 → 回环一项，远程开启 → 追加局域网一项）。返回 puts（每次 PUT 的请求体）供断言。
 function installFakeRemote(page) {
-  const state = { enabled: false, listen: 'loopback', allowed_ips: [], allowed_hosts: [], password_set: false }
+  const state = { enabled: false, allowed_ips: [], allowed_hosts: [], password_set: false }
+  // 假 WebDAV 服务一开始就开着，地址列表才可见
+  const dav = {
+    enabled: true,
+    users: [{ id: 'fake-dav-user', name: 'dav-user', root: '/', read_only: false, password_set: true }],
+  }
+  const davUrls = () =>
+    dav.enabled
+      ? ['http://127.0.0.1:13900/dav/', ...(state.enabled ? ['http://192.168.1.10:13900/dav/'] : [])]
+      : []
   const puts = []
   page.setRequestInterception(true)
   page.on('request', (req) => {
     const url = new URL(req.url())
+    if (url.pathname === '/api/system/webdav' && req.method() === 'GET') {
+      return req.respond({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ enabled: dav.enabled, users: dav.users, urls: davUrls() }),
+      })
+    }
     if (url.pathname !== '/api/system/remote') return req.continue()
     const reply = (status, body) =>
       req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -2290,14 +2418,6 @@ function installFakeRemote(page) {
       return reply(400, { code: 400, message: '请求体无效' })
     }
     puts.push(body)
-    if (
-      body.listen !== undefined &&
-      body.listen !== null &&
-      body.listen !== 'loopback' &&
-      body.listen !== 'public'
-    ) {
-      return reply(400, { code: 400, message: '监听地址无效' })
-    }
     if (!Array.isArray(body.allowed_ips)) return reply(400, { code: 400, message: '白名单 IP 无效' })
     if (body.allowed_ips.length > 64) return reply(400, { code: 400, message: '白名单 IP 最多 64 项' })
     const ips = body.allowed_ips.map((s) => String(s).trim()).filter(Boolean)
@@ -2310,16 +2430,14 @@ function installFakeRemote(page) {
     for (const it of hosts) {
       if (!validHostText(it)) return reply(400, { code: 400, message: `白名单域名含无效项：${it}` })
     }
-    const listen = body.listen ?? state.listen
     const hasPassword = state.password_set || (typeof body.password === 'string' && body.password !== '')
     if (body.enabled && !hasPassword) {
-      return reply(400, { code: 400, message: '开启远程访问需要先设置访问密码' })
+      return reply(400, { code: 400, message: '开启远程访问需要先设置密码' })
     }
-    if (body.enabled && listen === 'public' && !ips.length && !hosts.length) {
-      return reply(400, { code: 400, message: '公网访问需要先填写白名单 IP 或域名' })
+    if (body.enabled && !ips.length && !hosts.length) {
+      return reply(400, { code: 400, message: '开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置' })
     }
     state.enabled = Boolean(body.enabled)
-    if (listen === 'loopback' || listen === 'public') state.listen = listen
     state.allowed_ips = ips
     state.allowed_hosts = hosts
     if (typeof body.password === 'string' && body.password) state.password_set = true
@@ -2343,18 +2461,21 @@ async function remoteSection(browser, check, errors) {
     wireErrors(page, '远程访问', hit, errors, { ignore4xx: true })
     const fake = installFakeRemote(page)
 
-    // 远程访问卡快照
+    // 远程访问卡快照；顺带抓 WebDAV 卡的地址列表（随假后端的 remote.enabled 联动）。
+    // 地址项是 WebDAV 卡里 button 内的等宽 span；账号行的名字 span 不在 button 里，不会混入。
     const cardOf = () =>
       page.evaluate(() => {
         const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
           [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
         )
+        const davCard = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
+        )
         if (!card) return null
         const texts = [...card.querySelectorAll('textarea')]
         return {
           enabled: card.querySelector('input[type="checkbox"]')?.checked ?? null,
-          loopback: card.querySelector('input[type="radio"][value="loopback"]')?.checked ?? null,
-          public: card.querySelector('input[type="radio"][value="public"]')?.checked ?? null,
+          radios: card.querySelectorAll('input[type="radio"]').length,
           ips: texts[0]?.value ?? null,
           hosts: texts[1]?.value ?? null,
           check: !!card.querySelector('div.relative > svg'),
@@ -2362,7 +2483,11 @@ async function remoteSection(browser, check, errors) {
             (b) => b.textContent.replace(/\s+/g, ' ').trim() === '保存',
           ),
           plainWarn: card.textContent.includes('公网访问为明文 HTTP'),
-          loopbackHint: card.textContent.includes('反向代理 / 穿透须透传 Host'),
+          proxyHint: card.textContent.includes('反向代理 / 穿透须透传 Host'),
+          davUrls: davCard
+            ? [...davCard.querySelectorAll('button span.font-mono')].map((s) => s.textContent.trim())
+            : null,
+          davLoading: davCard ? davCard.textContent.includes('读取设置') : null,
         }
       })
 
@@ -2384,8 +2509,18 @@ async function remoteSection(browser, check, errors) {
       if (!ok) throw new Error('找不到保存按钮')
     }
 
-    // 设置卡内控件：textarea 按下标配文本（null 不动），radio 指定 value 选中
-    async function fillCard({ ips = null, hosts = null, password = null, radio = null }) {
+    // 卡内启用勾选
+    async function toggleEnabled() {
+      await page.evaluate(() => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
+        )
+        card.querySelector('input[type="checkbox"]').click()
+      })
+    }
+
+    // 设置卡内控件：textarea 按下标配文本（null 不动）
+    async function fillCard({ ips = null, hosts = null, password = null }) {
       await page.evaluate((f) => {
         const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
           [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
@@ -2398,8 +2533,7 @@ async function remoteSection(browser, check, errors) {
         if (f.ips !== null) set(texts[0], f.ips)
         if (f.hosts !== null) set(texts[1], f.hosts)
         if (f.password !== null) set(card.querySelector('input[type="password"]'), f.password)
-        if (f.radio !== null) card.querySelector(`input[type="radio"][value="${f.radio}"]`).click()
-      }, { ips, hosts, password, radio })
+      }, { ips, hosts, password })
     }
 
     // 等卡里出现指定文案（错误框 / 提醒条）
@@ -2419,57 +2553,75 @@ async function remoteSection(browser, check, errors) {
     const backendState = () =>
       page.evaluate(() => fetch('/api/system/remote').then((r) => r.json()))
 
-    try {
-      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+    // 进设置页（可从其它视图切回来复用：设置页重挂载会重新拉取）。
+    // 同时等 WebDAV 卡加载完（没有「读取设置…」），避免地址列表的竞态。
+    const openSettings = async (hint) => {
       await page.evaluate(() => {
         const btn = document.querySelector('aside nav button[title="设置"]')
         if (!btn) throw new Error('找不到侧栏入口：设置')
         btn.click()
       })
-      await waitFor(cardOf, (c) => c && c.saveBtn, '远程访问卡出现')
-      let c = await cardOf()
+      await waitFor(cardOf, (c) => c && c.saveBtn && c.davLoading === false, hint)
+    }
+
+    // 切走再切回设置页：设置页重新挂载、重新拉取（WebDAV 地址列表借此随 remote 状态刷新）
+    const reopenSettings = async () => {
+      await page.evaluate(() => {
+        const btn = document.querySelector('aside nav button[title="个人云"]')
+        if (!btn) throw new Error('找不到侧栏入口：个人云')
+        btn.click()
+      })
+      await sleep(300)
+      await openSettings('重进设置页')
+    }
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await openSettings('远程访问卡出现')
+      const c1 = await cardOf()
       hit(
-        'R1 设置页有「远程访问」卡：启用、监听两选项、两个多行框、密码框、保存按钮',
-        c.enabled === false &&
-          c.loopback === true &&
-          c.public === false &&
-          c.ips === '' &&
-          c.hosts === '' &&
-          !c.check &&
-          c.saveBtn,
-        JSON.stringify(c),
+        'R1 设置页有「远程访问」卡：启用勾选、两个多行框、密码框、保存按钮；没有监听单选；WebDAV 地址只有回环一项',
+        c1.enabled === false &&
+          c1.radios === 0 &&
+          c1.ips === '' &&
+          c1.hosts === '' &&
+          !c1.check &&
+          c1.saveBtn &&
+          !c1.plainWarn &&
+          !c1.proxyHint &&
+          c1.davUrls?.length === 1 &&
+          c1.davUrls[0].endsWith('/dav/'),
+        JSON.stringify(c1),
       )
 
-      // 勾「启用」直接保存：没有密码，被拒
-      await page.evaluate(() => {
-        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
-          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
-        )
-        card.querySelector('input[type="checkbox"]').click()
-      })
+      // 勾「启用」直接保存：没有密码（契约先查密码），被拒
+      await toggleEnabled()
       await save()
-      await waitCardText('开启远程访问需要先设置访问密码', '错误框出现')
+      await waitCardText('开启远程访问需要先设置密码', '错误框出现')
       const st2 = await backendState()
       hit(
-        'R2 无密码启用被拒：错误显示在卡里、后端 enabled 仍为 false',
-        st2.enabled === false && fake.puts.length === 1,
-        JSON.stringify({ st: st2, puts: fake.puts.length }),
+        'R2 无密码启用被拒：错误显示在卡里、后端 enabled 仍为 false、请求体不带 listen',
+        st2.enabled === false && fake.puts.length === 1 && !('listen' in fake.puts[0]),
+        JSON.stringify({ st: st2, put: fake.puts[0] }),
       )
 
-      // 填密码 + 白名单域名，保持「仅本机」：保存成功
+      // 填密码 + 白名单域名：保存成功；开启后出现明文 HTTP 提醒，联动侧 WebDAV 的 urls 多出局域网一项
       await fillCard({ password: 'pw-123456', hosts: 'cirrus.example.com' })
       await save()
-      c = await waitFor(cardOf, (x) => x && x.check && x.loopbackHint, '保存成功出现对勾')
+      const c3 = await waitFor(cardOf, (x) => x && x.check && x.plainWarn, '保存成功出现对勾')
       const st4 = await backendState()
+      const dav3 = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
       hit(
-        'R3 填密码与域名保存成功：enabled=true、password_set=true、域名入白名单、对勾、淡色提醒条',
+        'R3 填密码与域名保存成功：enabled=true、password_set=true、域名入白名单、明文 HTTP 提醒、联动侧 WebDAV urls 多出局域网一项',
         st4.enabled === true &&
           st4.password_set === true &&
           st4.allowed_hosts.join() === 'cirrus.example.com' &&
-          c.check &&
-          c.loopbackHint &&
-          !c.plainWarn,
-        JSON.stringify({ st: st4, check: c.check }),
+          c3.check &&
+          c3.plainWarn &&
+          !c3.proxyHint &&
+          dav3.urls?.length === 2 &&
+          dav3.urls[1].includes('192.168.'),
+        JSON.stringify({ st: st4, davUrls: dav3.urls }),
       )
 
       // 白名单 IP 填非法值：被拒，后端白名单不变
@@ -2483,26 +2635,47 @@ async function remoteSection(browser, check, errors) {
         JSON.stringify(st5),
       )
 
-      // 切「公网」并清空两个白名单：被拒
-      await fillCard({ ips: '', hosts: '', radio: 'public' })
+      // 清空两个白名单（保持启用）：被拒，错误显示在卡里
+      await fillCard({ ips: '', hosts: '' })
       await save()
-      await waitCardText('公网访问需要先填写白名单', '空白名单错误框出现')
+      await waitCardText('开启远程访问需要至少一项 IP 或域名白名单', '空白名单错误框出现')
       const st6 = await backendState()
       hit(
-        'R5 公网且白名单全空被拒：错误显示在卡里、后端 listen 仍为 loopback',
-        st6.listen === 'loopback',
+        'R5 空白名单启用被拒：错误显示在卡里、后端 enabled 与白名单不变',
+        st6.enabled === true && st6.allowed_hosts.join() === 'cirrus.example.com',
         JSON.stringify(st6),
       )
 
-      // 填一条合法 IP：保存成功
+      // 填一条合法 IP：保存成功；远程访问开着时重进设置页，WebDAV 地址列表应显示两项
       await fillCard({ ips: '203.0.113.7' })
       await save()
-      c = await waitFor(cardOf, (x) => x && x.plainWarn, '公网保存成功')
+      const c6 = await waitFor(cardOf, (x) => x && x.plainWarn, 'IP 保存成功')
       const st7 = await backendState()
+      await reopenSettings()
+      const c6b = await cardOf()
       hit(
-        'R6 合法 IP 保存成功：listen=public、IP 入白名单、卡内出现明文 HTTP 提醒',
-        st7.listen === 'public' && st7.allowed_ips.join() === '203.0.113.7' && c.plainWarn,
-        JSON.stringify(st7),
+        'R6 合法 IP 保存成功：IP 入白名单、明文 HTTP 提醒仍在、重进设置页后 WebDAV 地址列表两项',
+        st7.allowed_ips.join() === '203.0.113.7' &&
+          c6.plainWarn &&
+          c6b.davUrls?.length === 2 &&
+          c6b.davUrls[1].includes('192.168.'),
+        JSON.stringify({ st: st7, davUrls: c6b.davUrls }),
+      )
+
+      // 取消启用：保存成功，明文提醒消失；再重进设置页，WebDAV 地址随 remote 关闭缩回一项
+      await toggleEnabled()
+      await save()
+      const c7 = await waitFor(cardOf, (x) => x && !x.plainWarn && !x.enabled, '关闭成功提醒消失')
+      const st8 = await backendState()
+      await reopenSettings()
+      const c8 = await cardOf()
+      hit(
+        'R7 关闭远程访问：enabled=false、明文提醒消失、重进设置页后 WebDAV 地址回到回环一项',
+        st8.enabled === false &&
+          !c7.plainWarn &&
+          c8.davUrls?.length === 1 &&
+          c8.davUrls[0].endsWith('/dav/'),
+        JSON.stringify({ st: st8, before: c7.davUrls, after: c8.davUrls }),
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))

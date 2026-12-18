@@ -23,7 +23,7 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{any, delete, get, post};
 use rust_embed::RustEmbed;
 use tower_http::trace::TraceLayer;
 
@@ -83,6 +83,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/system/webdav/users/{id}",
             axum::routing::put(webdav::update_user).delete(webdav::delete_user),
         )
+        // WebDAV 挂在主服务的 `/dav` 路径下：路由永远注册，开关在运行时看
+        // `state.webdav` 是否有服务快照（关闭时 `/dav` 一律 404）。
+        // （`crate::webdav` 是 WebDAV 服务模块，与上面的 `webdav` API 模块同
+        // 名不同物。）
+        // `/dav/`（带尾斜杠）通配路由不收（实测 matchit 0.8 不回溯到
+        // `{*path}`），必须显式注册，否则 OPTIONS /dav/ 这类请求会掉进
+        // fallback 回 404。
+        .route("/dav", any(crate::webdav::serve))
+        .route("/dav/", any(crate::webdav::serve))
+        .route("/dav/{*path}", any(crate::webdav::serve))
         // 各功能模块自带的状态在这里初始化（`router` 只在启动时调用一次）。
         .merge(dialog::router())
         .merge(sync_tasks::router())
@@ -98,12 +108,17 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// 非 `/api` 的 GET 请求：优先返回嵌入的静态文件，否则回退 `index.html`
-/// （SPA 前端路由）；前端未构建时返回占位页。
+/// 非 `/api`、非 `/dav` 的 GET 请求：优先返回嵌入的静态文件，否则回退
+/// `index.html`（SPA 前端路由）；前端未构建时返回占位页。
 async fn fallback(req: Request) -> Response {
     let path = req.uri().path();
     if path.starts_with("/api/") {
         return ApiError::not_found("接口不存在").into_response();
+    }
+    // 纵深防御：`/dav` 的请求不该走到 fallback（路由永远注册着，服务关闭时
+    // 由 `webdav::serve` 回 404）。这里兜住一切漏网的形态，绝不能回 `index.html`。
+    if guard::is_dav(path) {
+        return StatusCode::NOT_FOUND.into_response();
     }
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -172,7 +187,10 @@ fn placeholder_page() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::cache_control_for;
+    use super::{cache_control_for, fallback};
+
+    use axum::body::Body;
+    use axum::http::{Request as HttpRequest, StatusCode};
 
     #[test]
     fn no_cache_for_unhashed_entry_files() {
@@ -207,5 +225,28 @@ mod tests {
             cache_control_for("workbox-9c191d2f.js"),
             "public, max-age=31536000, immutable"
         );
+    }
+
+    /// 纵深防御：`/dav` 的请求经 fallback 一律 404，绝不能回 SPA 的
+    /// `index.html`（服务关闭时由 `webdav::serve` 回 404，这里兜漏网形态）。
+    #[tokio::test]
+    async fn fallback_never_serves_html_for_dav_paths() {
+        for uri in ["/dav", "/dav/", "/dav/x", "/dav/a/b", "/dav/../index.html"] {
+            let request = HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .expect("构造请求");
+            let response = fallback(request).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("读取响应体");
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(
+                !text.contains("<!doctype html>") && !text.contains("<html"),
+                "{uri} 不应回 HTML：{text}"
+            );
+        }
     }
 }

@@ -158,16 +158,12 @@ const wd = ref<WebdavStatus | null>(null)
 const wdLoading = ref(true)
 const wdSaving = ref(false)
 const wdEnabled = ref(false)
-const wdPublic = ref(false)
-const wdPort = ref(13980)
 
 async function loadWebdav() {
   wdLoading.value = true
   try {
     wd.value = await systemApi.webdav()
     wdEnabled.value = wd.value.enabled
-    wdPublic.value = wd.value.public
-    wdPort.value = wd.value.port
   } catch {
     wd.value = null
   } finally {
@@ -175,20 +171,16 @@ async function loadWebdav() {
   }
 }
 
-/** 保存会启停服务，启停失败体现在响应的 error 字段 */
+/** 保存会启停服务 */
 async function saveWebdav() {
   if (!wd.value) return
   wdSaving.value = true
   try {
     const body: WebdavSetRequest = {
       enabled: wdEnabled.value,
-      public: wdPublic.value,
-      port: wdPort.value,
     }
     wd.value = await systemApi.setWebdav(body)
-    // 设置已落盘，但服务可能没起来（端口被占用、没有账号等）：这时提示原因，不报「已保存」
-    if (wd.value.error) toast.error(wd.value.error)
-    else toast.success('已保存')
+    toast.success('已保存')
   } catch {
     // 校验失败 http 已弹 toast
   } finally {
@@ -234,7 +226,6 @@ const remote = ref<RemoteStatus | null>(null)
 const remoteLoading = ref(true)
 const remoteSaving = ref(false)
 const remoteEnabled = ref(false)
-const remoteListen = ref<'loopback' | 'public'>('loopback')
 const remoteIps = ref('')
 const remoteHosts = ref('')
 const remotePassword = ref('')
@@ -257,7 +248,6 @@ function joinLines(items: string[] | undefined): string {
 function adoptRemote(r: RemoteStatus) {
   remote.value = r
   remoteEnabled.value = r.enabled
-  remoteListen.value = r.listen
   remoteIps.value = joinLines(r.allowed_ips)
   remoteHosts.value = joinLines(r.allowed_hosts)
   remotePassword.value = ''
@@ -283,7 +273,6 @@ async function saveRemote() {
   try {
     const body: RemoteSetRequest = {
       enabled: remoteEnabled.value,
-      listen: remoteListen.value,
       allowed_ips: splitLines(remoteIps.value),
       allowed_hosts: splitLines(remoteHosts.value),
     }
@@ -515,40 +504,9 @@ function logout() {
               <input v-model="wdEnabled" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
               启用
             </label>
-            <label class="flex items-center gap-2" :class="wdEnabled ? 'cursor-pointer' : 'opacity-50'">
-              <input
-                v-model="wdPublic"
-                type="checkbox"
-                class="checkbox checkbox-sm checkbox-primary"
-                :disabled="!wdEnabled"
-              />
-              公网访问
-            </label>
           </div>
 
-          <div class="mt-4 grid gap-3 sm:grid-cols-2">
-            <div>
-              <div class="text-xs text-dim">端口</div>
-              <input
-                type="number"
-                min="1"
-                max="65535"
-                class="input input-sm mt-1 h-7 min-h-0 w-full rounded-[0.625rem] font-mono text-xs"
-                :value="wdPort"
-                @change="(e) => (wdPort = Number((e.target as HTMLInputElement).value))"
-              />
-            </div>
-          </div>
-
-          <div v-if="wdPublic && wdEnabled" class="mt-3 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning">
-            公网访问为明文 HTTP
-          </div>
-
-          <div v-if="wd.error" class="mt-3 rounded-xl bg-error/10 px-3 py-2 text-xs break-all text-error">
-            {{ wd.error }}
-          </div>
-
-          <div v-if="wd.running && wd.urls.length" class="mt-3">
+          <div v-if="wd.urls.length" class="mt-3">
             <div class="text-xs text-dim">地址</div>
             <div class="mt-1 space-y-0.5">
               <button
@@ -622,31 +580,6 @@ function logout() {
               <input v-model="remoteEnabled" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
               启用
             </label>
-            <div :class="remoteEnabled ? '' : 'opacity-50'">
-              <div class="text-xs text-dim">监听</div>
-              <div class="mt-1 flex items-center gap-4">
-                <label class="flex items-center gap-2">
-                  <input
-                    v-model="remoteListen"
-                    type="radio"
-                    value="loopback"
-                    class="radio radio-sm radio-primary"
-                    :disabled="!remoteEnabled"
-                  />
-                  仅本机
-                </label>
-                <label class="flex items-center gap-2">
-                  <input
-                    v-model="remoteListen"
-                    type="radio"
-                    value="public"
-                    class="radio radio-sm radio-primary"
-                    :disabled="!remoteEnabled"
-                  />
-                  公网
-                </label>
-              </div>
-            </div>
             <div>
               <div class="text-xs text-dim">白名单 IP</div>
               <textarea
@@ -684,13 +617,10 @@ function logout() {
           </div>
 
           <div
-            v-if="remoteEnabled && remoteListen === 'public'"
+            v-if="remoteEnabled"
             class="mt-3 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning"
           >
             公网访问为明文 HTTP
-          </div>
-          <div v-else-if="remoteEnabled" class="mt-3 rounded-xl bg-base-content/3 px-3 py-2 text-xs text-dim">
-            反向代理 / 穿透须透传 Host
           </div>
 
           <div v-if="remoteError" class="mt-3 rounded-xl bg-error/10 px-3 py-2 text-xs break-all text-error">

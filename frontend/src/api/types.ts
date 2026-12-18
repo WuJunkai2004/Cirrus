@@ -49,14 +49,9 @@ export type OpenResult = { ok: true; mode: 'app' | 'browser' }
 
 export interface WebdavStatus {
   enabled: boolean
-  public: boolean
-  port: number
   /** 账号（登录名 + 密码 + 根文件夹 + 只读）；根文件夹为 `/` 的就是全盘账号 */
   users: WebdavUser[]
-  running: boolean
-  /** 最近一次启停失败的原因 */
-  error: string | null
-  /** 运行中时可用的访问地址；没运行为空数组 */
+  /** 服务开启时可用的访问地址（恒有回环一项，「允许远程连接」开启时再追加各网卡地址）；关闭时空数组 */
   urls: string[]
 }
 
@@ -90,15 +85,11 @@ export interface WebdavUserUpdateRequest {
 
 export interface WebdavSetRequest {
   enabled: boolean
-  public: boolean
-  port: number
 }
 
 /** `GET /api/system/remote`：远程访问的设置与状态（默认全部关闭） */
 export interface RemoteStatus {
   enabled: boolean
-  /** 监听地址：仅本机 / 公网 */
-  listen: 'loopback' | 'public'
   /** 白名单 IP（IPv4 / IPv6 地址或 CIDR） */
   allowed_ips: string[]
   /** 白名单域名（合法主机名，小写） */
@@ -108,8 +99,6 @@ export interface RemoteStatus {
 
 export interface RemoteSetRequest {
   enabled: boolean
-  /** 省略 = 不改 */
-  listen?: 'loopback' | 'public'
   allowed_ips: string[]
   allowed_hosts: string[]
   /** 省略 / null / 空串 = 不改密码；非空 = 设置新密码 */

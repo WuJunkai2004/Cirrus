@@ -58,10 +58,9 @@ pub struct AppState {
     last_cache_trim: Mutex<Option<Instant>>,
     /// 当前生效的 WebDAV 设置（与 `config.toml` 同步）。
     pub webdav_settings: RwLock<WebdavSettings>,
-    /// 运行中的 WebDAV 服务实例；启动失败时为 `None`，原因见 `webdav_error`。
-    pub webdav: Mutex<Option<crate::webdav::Instance>>,
-    /// 最近一次 WebDAV 启停失败的错误；成功后清空。
-    pub webdav_error: Mutex<Option<String>>,
+    /// 当前生效的 WebDAV 服务快照；`None` = 服务关闭（`/dav` 一律 404 空体）。
+    /// 每个请求都要读，用读写锁；`Arc` 让已经拿到快照的请求用旧快照处理完。
+    pub webdav: RwLock<Option<Arc<crate::webdav::DavService>>>,
     /// 远程访问闸门：当前生效设置快照 + 独立认证表（设置落盘成功后刷新）。
     /// `Arc` 便于克隆进监听与中间件。
     pub remote: Arc<crate::remote::RemoteGate>,
@@ -110,8 +109,7 @@ impl AppState {
             events_tx,
             last_cache_trim: Mutex::new(None),
             webdav_settings,
-            webdav: Mutex::new(None),
-            webdav_error: Mutex::new(None),
+            webdav: RwLock::new(None),
             remote,
             rebind_tx,
         });

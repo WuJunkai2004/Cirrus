@@ -1,8 +1,12 @@
-//! WebDAV 服务设置与登录账号的读写：校验、持久化、启停服务。
+//! WebDAV 服务设置与登录账号的读写：校验、持久化、快照热替换。
 //!
 //! - `GET / PUT /api/system/webdav`：服务设置（账号列表原样保留）；
 //! - `POST /api/system/webdav/users`、`PUT / DELETE /api/system/webdav/users/{id}`：
 //!   登录账号（名字 + 密码 + 根文件夹 + 只读）的增删改。
+//!
+//! 服务挂在主服务的 `/dav` 路径下（没有独立监听）：生效 = 把一份
+//! [`webdav::DavService`] 快照放进共享状态。顺序固定为「先构建新快照
+//! （失败即拒绝，什么都不落盘）→ 落盘 → 替换快照」，保证失败时不留半成品。
 
 use std::sync::Arc;
 
@@ -22,15 +26,12 @@ const MAX_WEBDAV_USERS: usize = 64;
 
 /// `PUT /api/system/webdav` 的请求体。
 ///
-/// 请求里多出来的旧字段（username / password / read_only）由 serde 忽略；
-/// 账号一律走 `/api/system/webdav/users` 接口管理。
+/// 请求里多出来的旧字段（public / port / username / password / read_only）
+/// 由 serde 忽略；账号一律走 `/api/system/webdav/users` 接口管理。
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct WebdavSettingsDto {
     pub enabled: bool,
-    pub public: bool,
-    /// 用宽类型接收，范围由 `build_settings` 校验：serde 层拒绝的话，错误是纯文本而不是统一的 JSON。
-    pub port: i64,
 }
 
 /// `GET /api/system/webdav`：当前设置与运行状态。
@@ -47,7 +48,16 @@ pub async fn put(
     // 构建与校验保持纯函数，便于单测。
     let next = build_settings(&current, &dto)?;
 
-    // 先落盘（其他字段原样保留），失败时不做任何状态调整。
+    // 先构建新快照：失败 → 400，此时什么都不落盘、状态不变。
+    let next_service = if next.enabled {
+        Some(Arc::new(
+            webdav::DavService::new(&state, &next).map_err(ApiError::bad_request)?,
+        ))
+    } else {
+        None
+    };
+
+    // 落盘（其他字段原样保留），失败时不做任何状态调整。
     // 读锁的克隆必须先绑定成局部变量：写进 replace_settings 的实参里，守卫会活到语句结束，
     // 和它内部的写锁自锁，之后所有读设置的请求全部挂起。
     let base = state.settings.read().unwrap().clone();
@@ -59,54 +69,26 @@ pub async fn put(
         .map_err(|e| ApiError::internal(format!("保存设置失败：{e}")))?;
     *state.webdav_settings.write().unwrap() = next.clone();
 
-    // 按新设置调整监听。std 锁不能跨 await，先把实例 take 出来再决定停 / 起 / 保持。
-    let running = state.webdav.lock().unwrap().take();
-    if !next.enabled {
-        if let Some(instance) = running {
-            webdav::stop(instance).await;
-            tracing::info!("WebDAV 服务已关闭");
-        }
-        *state.webdav_error.lock().unwrap() = None;
-    } else if let Some(instance) = running {
-        if need_restart(&current, &next) {
-            webdav::stop(instance).await;
-            start_and_store(&state, &next).await;
-        } else {
-            // 运行相关字段没变：放回实例，监听不中断。
-            *state.webdav.lock().unwrap() = Some(instance);
-            *state.webdav_error.lock().unwrap() = None;
-        }
-    } else {
-        start_and_store(&state, &next).await;
-    }
+    // 替换服务快照：开启 = 新快照，关闭 = None。进行中的请求拿着旧快照继续处理完。
+    *state.webdav.write().unwrap() = next_service;
 
     Ok(Json(snapshot_json(&state)))
 }
 
-/// 启动时按配置自动开启 WebDAV（失败只记录，不影响主服务）。
-pub async fn autostart(state: Arc<AppState>) {
+/// 启动时按配置自动开启 WebDAV（挂在 `/dav`；构建失败只记录并保持关闭，
+/// 不改配置，下次启动按 `enabled` 再试）。
+pub fn autostart(state: Arc<AppState>) {
     let settings = state.webdav_settings.read().unwrap().clone();
     if !settings.enabled {
         return;
     }
-    tracing::info!("WebDAV 服务随主服务启动");
-    start_and_store(&state, &settings).await;
-}
-
-/// 启动 WebDAV 监听并把结果写入共享状态；失败只记录原因，不返回错误。
-///
-/// 设置此时已经落盘，下次启动会按 `enabled` 再次尝试。
-async fn start_and_store(state: &Arc<AppState>, settings: &WebdavSettings) {
-    match webdav::start(Arc::clone(state), settings).await {
-        Ok(instance) => {
-            *state.webdav.lock().unwrap() = Some(instance);
-            *state.webdav_error.lock().unwrap() = None;
-            tracing::info!("WebDAV 服务已启动（端口 {}）", settings.port);
+    match webdav::DavService::new(&state, &settings) {
+        Ok(service) => {
+            *state.webdav.write().unwrap() = Some(Arc::new(service));
+            tracing::info!("WebDAV 服务已随主服务开启（/dav）");
         }
         Err(reason) => {
-            *state.webdav.lock().unwrap() = None;
-            *state.webdav_error.lock().unwrap() = Some(reason.clone());
-            tracing::warn!("WebDAV 服务启动失败：{reason}");
+            tracing::error!("WebDAV 服务开启失败：{reason}");
         }
     }
 }
@@ -209,8 +191,9 @@ fn validate_delete<'a>(current: &'a WebdavSettings, id: &str) -> Result<&'a Webd
     Ok(removed)
 }
 
-/// 账号增删改共用的落盘与生效：只替换 `webdav.users`，其余字段原样保留；
-/// 列表确实变化且监听正在运行时重启它，没在运行就只保存（下次启动生效）。
+/// 账号增删改共用的落盘与生效：只替换 `webdav.users`，其余字段原样保留。
+/// 服务当前开着（`state.webdav` 是 `Some`）才构建新快照并替换——同样先构建
+/// （失败 → 500，不落盘，不留半成品）再落盘；没开着只保存，下次启动生效。
 async fn persist_users(
     state: &Arc<AppState>,
     current: &WebdavSettings,
@@ -220,28 +203,31 @@ async fn persist_users(
         users,
         ..current.clone()
     };
-    let changed = next.users != current.users;
-    if changed {
-        // 先落盘（其余顶层字段原样保留），失败时不做任何状态调整。
-        // 读锁的克隆必须先绑定成局部变量：写进 replace_settings 的实参里，
-        // 守卫会活到语句结束，和它内部的写锁自锁，之后所有读设置的请求全部挂起。
-        let base = state.settings.read().unwrap().clone();
-        state
-            .replace_settings(AppSettings {
-                webdav: next.clone(),
-                ..base
-            })
-            .map_err(|e| ApiError::internal(format!("保存设置失败：{e}")))?;
-        *state.webdav_settings.write().unwrap() = next.clone();
+    if next.users == current.users {
+        return Ok(());
     }
-    // 正在运行才重启：没在运行的服务不该被一次用户编辑拉起。
-    // std 锁不能跨 await：先把实例 take 出来（守卫随之释放），再决定停 / 起。
-    if changed {
-        let running = state.webdav.lock().unwrap().take();
-        if let Some(instance) = running {
-            webdav::stop(instance).await;
-            start_and_store(state, &next).await;
-        }
+    // 先构建新快照（只有服务开着才需要）：失败 → 500，此时什么都不落盘。
+    let next_service = if state.webdav.read().unwrap().is_some() {
+        Some(Arc::new(
+            webdav::DavService::new(state, &next).map_err(ApiError::internal)?,
+        ))
+    } else {
+        None
+    };
+    // 落盘（其余顶层字段原样保留），失败时不做任何状态调整。
+    // 读锁的克隆必须先绑定成局部变量：写进 replace_settings 的实参里，
+    // 守卫会活到语句结束，和它内部的写锁自锁，之后所有读设置的请求全部挂起。
+    let base = state.settings.read().unwrap().clone();
+    state
+        .replace_settings(AppSettings {
+            webdav: next.clone(),
+            ..base
+        })
+        .map_err(|e| ApiError::internal(format!("保存设置失败：{e}")))?;
+    *state.webdav_settings.write().unwrap() = next.clone();
+    // 只有服务当前开着才替换快照；没开着的服务不该被一次用户编辑拉起。
+    if let Some(service) = next_service {
+        *state.webdav.write().unwrap() = Some(service);
     }
     Ok(())
 }
@@ -360,19 +346,15 @@ fn apply_user_update(
 
 /// 根据请求体构建新设置（纯函数）。
 ///
-/// 账号不归这个接口管：原样保留当前列表。校验失败返回 400，
-/// 调用方保证此时不改动任何状态。
+/// 账号不归这个接口管：原样保留当前列表。请求里多出来的旧字段
+/// （public / port）由 serde 忽略——WebDAV 已并入主服务 `/dav` 路径，
+/// 没有独立监听了。校验失败返回 400，调用方保证此时不改动任何状态。
 fn build_settings(
     current: &WebdavSettings,
     dto: &WebdavSettingsDto,
 ) -> Result<WebdavSettings, ApiError> {
-    if !(1..=65535).contains(&dto.port) {
-        return Err(ApiError::bad_request("端口必须在 1~65535 之间"));
-    }
     let next = WebdavSettings {
         enabled: dto.enabled,
-        public: dto.public,
-        port: dto.port as u16,
         users: current.users.clone(),
     };
     // 不变量：开启服务 ⇒ 至少一个账号。
@@ -382,32 +364,19 @@ fn build_settings(
     Ok(next)
 }
 
-/// 运行中的监听是否需要重启才能应用新设置（纯函数）。
-///
-/// 只比较影响监听与认证的字段；`enabled` 的启停由调用方单独处理。
-fn need_restart(old: &WebdavSettings, new: &WebdavSettings) -> bool {
-    old.port != new.port
-        || old.public != new.public
-        // 任何用户变化（增 / 删 / 改名 / 改密码 / 改根目录 / 改只读）都要
-        // 重启：处理器表与凭据表都随监听构建。
-        || old.users != new.users
-}
-
 /// 当前设置与运行状态的响应体（GET / PUT 共用）。
+///
+/// `urls` = 服务开着时主服务端口上的 `/dav` 地址（远程访问开启时含各网卡
+/// 的局域网地址）；关闭时空数组。
 fn snapshot_json(state: &AppState) -> Value {
     let settings = state.webdav_settings.read().unwrap().clone();
-    let (running, urls) = match &*state.webdav.lock().unwrap() {
-        Some(instance) => (true, webdav::urls(instance)),
-        None => (false, Vec::new()),
+    let urls = match &*state.webdav.read().unwrap() {
+        Some(_) => webdav::urls(state.port, state.remote.snapshot().enabled),
+        None => Vec::new(),
     };
-    let error = state.webdav_error.lock().unwrap().clone();
     json!({
         "enabled": settings.enabled,
-        "public": settings.public,
-        "port": settings.port,
         "users": settings.users.iter().map(user_json).collect::<Vec<_>>(),
-        "running": running,
-        "error": error,
         "urls": urls,
     })
 }
@@ -426,21 +395,14 @@ fn user_json(user: &WebdavUser) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config;
 
     fn dto() -> WebdavSettingsDto {
-        WebdavSettingsDto {
-            enabled: true,
-            public: false,
-            port: i64::from(config::DEFAULT_WEBDAV_PORT),
-        }
+        WebdavSettingsDto { enabled: true }
     }
 
     fn current() -> WebdavSettings {
         WebdavSettings {
             enabled: false,
-            public: false,
-            port: config::DEFAULT_WEBDAV_PORT,
             users: Vec::new(),
         }
     }
@@ -479,29 +441,9 @@ mod tests {
     fn builds_valid_settings() {
         let cur = current_with_user();
         let next = build_settings(&cur, &dto()).unwrap();
-        assert_eq!(next.port, config::DEFAULT_WEBDAV_PORT);
         assert!(next.enabled);
-        assert!(!next.public);
         // 账号不归这个接口管，原样保留。
         assert_eq!(next.users, cur.users);
-    }
-
-    #[test]
-    fn rejects_zero_port() {
-        let mut d = dto();
-        d.port = 0;
-        let err = build_settings(&current(), &d).unwrap_err();
-        assert!(err.message.contains("端口"), "实际消息：{}", err.message);
-    }
-
-    #[test]
-    fn rejects_out_of_range_port() {
-        for port in [-1, 70000] {
-            let mut d = dto();
-            d.port = port;
-            let err = build_settings(&current(), &d).unwrap_err();
-            assert!(err.message.contains("端口"), "实际消息：{}", err.message);
-        }
     }
 
     /// 不变量：开启服务 ⇒ 至少一个账号。
@@ -530,65 +472,6 @@ mod tests {
         let next = build_settings(&current(), &d).unwrap();
         assert!(!next.enabled);
         assert!(next.users.is_empty());
-    }
-
-    #[test]
-    fn restarts_only_when_runtime_fields_change() {
-        let old = WebdavSettings {
-            enabled: true,
-            public: false,
-            port: 13980,
-            users: Vec::new(),
-        };
-        // 仅 enabled 变化：由调用方直接启停，不走重启判定。
-        let mut new = old.clone();
-        new.enabled = false;
-        assert!(!need_restart(&old, &new));
-        // 运行相关字段逐一变化：都需要重启。
-        let mut new = old.clone();
-        new.port = 13981;
-        assert!(need_restart(&old, &new));
-        let mut new = old.clone();
-        new.public = true;
-        assert!(need_restart(&old, &new));
-        // 完全相同：不重启。
-        assert!(!need_restart(&old, &old));
-    }
-
-    /// users 的任何变化（增 / 删 / 改）都要重启；不变则不重启。
-    #[test]
-    fn restarts_on_any_user_change() {
-        let old = current_with_user();
-        // 无变化。
-        assert!(!need_restart(&old, &old));
-        // 新增一个账号。
-        let mut new = old.clone();
-        new.users.push(WebdavUser {
-            id: "subid002".into(),
-            name: "bob".into(),
-            password_hash: "$argon2id$bob".into(),
-            root: "/".into(),
-            read_only: true,
-        });
-        assert!(need_restart(&old, &new));
-        // 删除。
-        let mut new = old.clone();
-        new.users.clear();
-        assert!(need_restart(&old, &new));
-        // 改根目录 / 改只读 / 改密码哈希。
-        let mut new = old.clone();
-        new.users[0].root = "/文档".into();
-        assert!(need_restart(&old, &new));
-        let mut new = old.clone();
-        new.users[0].read_only = true;
-        assert!(need_restart(&old, &new));
-        let mut new = old.clone();
-        new.users[0].password_hash = "$argon2id$new".into();
-        assert!(need_restart(&old, &new));
-        // 只改 id 也算 users 变化（处理器表按 id 建）。
-        let mut new = old.clone();
-        new.users[0].id = "otherid1".into();
-        assert!(need_restart(&old, &new));
     }
 
     // ---------- 删除账号的不变量 ----------

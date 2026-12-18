@@ -1,9 +1,14 @@
 //! WebDAV 的 Basic 认证：解析、密码校验（argon2id）与失败限速。
 //!
-//! 这个端口可能直接暴露在公网，按不可信输入对待：
+//! 服务挂在主服务的 `/dav` 路径下，可能经远程访问暴露到公网，按不可信
+//! 输入对待：
 //! - 凭据校验必须在读取请求体之前完成；
 //! - 日志里绝不出现 `Authorization` 头和密码明文；
 //! - 同一来源连续失败要限速，防止在线爆破。
+//!
+//! 与主服务远程访问的密码校验（`remote.rs` 的 `AuthGate`）完全独立：
+//! 各有各的账号表、凭据缓存与失败限速。`/dav` 路径对浏览器规则让路后
+//! （见 `guard.rs::is_dav`），这里的 Basic 认证就是 WebDAV 唯一的防线。
 //!
 //! 校验顺序刻意设计为：封禁表（429）→ 解析头（401）→ 内存缓存 →
 //! argon2 校验。argon2 单次要几十毫秒，只有缓存未命中才算；校验成功
@@ -11,15 +16,14 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -59,10 +63,9 @@ struct Account {
     password_hash: Arc<str>,
 }
 
-/// WebDAV 认证状态：每次启动监听时新建一份。
-///
-/// 凭据变更（改名 / 改密码 / 账号增删）必然伴随重启监听，旧缓存随旧实例
-/// 一起丢弃，不需要额外的失效逻辑。
+/// WebDAV 认证状态：一份 [`crate::webdav::DavService`] 快照里随账号表一起
+/// 构建的认证表。凭据变更（改名 / 改密码 / 账号增删）必然伴随快照整体
+/// 替换，旧缓存随旧快照一起丢弃，不需要额外的失效逻辑。
 pub struct AuthState {
     /// 全部登录账号；用户名精确匹配（区分大小写）。
     accounts: Vec<Account>,
@@ -101,7 +104,7 @@ pub fn hash_password(password: &str) -> Result<String, String> {
 impl AuthState {
     /// 由设置构建认证状态；没有账号、密码哈希不合法或用户名冲突时返回 `Err`。
     pub fn new(settings: &WebdavSettings) -> Result<Self, String> {
-        // 一个账号都没有就拒绝启动：Basic 认证是这个端口唯一的防线。
+        // 一个账号都没有就拒绝开启：Basic 认证是 `/dav` 唯一的防线。
         if !settings.has_users() {
             return Err("未设置任何 WebDAV 账号，拒绝开启无认证的服务".into());
         }
@@ -288,30 +291,28 @@ impl AuthState {
         let mut tables = self.inner.lock().unwrap();
         tables.failures.remove(&peer);
     }
-}
 
-/// 认证中间件：除 `OPTIONS`（WebDAV 客户端用它探测服务器能力）外一律
-/// 要求 Basic 凭据。校验在调用下游之前完成——此时请求体一个字节都没
-/// 被读过，未认证的 PUT 不会往磁盘写任何临时文件。
-pub async fn require_auth(
-    State(auth): State<Arc<AuthState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    mut req: Request,
-    next: Next,
-) -> Response {
-    if req.method() == Method::OPTIONS {
-        return next.run(req).await;
-    }
-    match auth
-        .verify_basic(req.headers().get(header::AUTHORIZATION), peer.ip())
-        .await
-    {
-        // 用户标识放进请求扩展，分发层据此选择该用户的 dav 处理器。
-        Ok(id) => {
-            req.extensions_mut().insert(AuthedUser { id });
-            next.run(req).await
+    /// 认证一条 `/dav` 请求：除 `OPTIONS`（WebDAV 客户端用它探测服务器能力）外
+    /// 一律要求 Basic 凭据。校验在把请求交给下游之前完成——此时请求体一个
+    /// 字节都没被读过，未认证的 PUT 不会往磁盘写任何临时文件。
+    ///
+    /// 成功时把 [`AuthedUser`] 放进请求扩展（分发层据此选账号的处理器）；
+    /// 失败时返回 `Err(响应)`（401 / 429 / 500），调用方直接把它发回去。
+    pub async fn authenticate(&self, req: &mut Request, peer: IpAddr) -> Result<(), Response> {
+        if req.method() == Method::OPTIONS {
+            return Ok(());
         }
-        Err(response) => response,
+        match self
+            .verify_basic(req.headers().get(header::AUTHORIZATION), peer)
+            .await
+        {
+            // 用户标识放进请求扩展，分发层据此选择该账号的 dav 处理器。
+            Ok(id) => {
+                req.extensions_mut().insert(AuthedUser { id });
+                Ok(())
+            }
+            Err(response) => Err(response),
+        }
     }
 }
 

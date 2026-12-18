@@ -1,8 +1,9 @@
 //! Cirrus — 中国移动云盘（139）本地 Web 客户端后端入口。
 //!
 //! 默认仅监听 `127.0.0.1`；开启远程访问（`[remote]` 设置：白名单 +
-//! 独立访问密码）时可换绑 `0.0.0.0`，不合格的来源由 [`remote`] 模块的
-//! 连接闸门重置。首选端口已有 Cirrus 实例时通知其打开窗口后本进程
+//! 独立访问密码）后改绑 `0.0.0.0`，不合格的来源由 [`remote`] 模块的
+//! 连接闸门重置。WebDAV 没有独立监听，挂在主服务的 `/dav` 路径下、受
+//! 同一道来源闸门保护。首选端口已有 Cirrus 实例时通知其打开窗口后本进程
 //! 退出（单实例）；被其他程序占用时自动顺延（最多 +20）。托盘、日志落盘、
 //! 单实例等桌面集成见 [`desktop`] 模块。命令行参数：`--open`（启动后打开
 //! 窗口）、`--hidden`（本次启动不打开窗口）、`--quit`（通知已运行实例退出）。
@@ -54,6 +55,28 @@ pub struct RebindRequest {
     pub reply: tokio::sync::oneshot::Sender<Result<u16, String>>,
 }
 
+/// 主服务的有效监听地址：应用「只收紧、不放松」的测试钩子。
+///
+/// 设了环境变量 `CIRRUS_NO_PUBLIC_LISTEN`（任意值，与 `CIRRUS_NO_TRAY`
+/// 同一种用法，见 [`no_public_listen`]）时恒为 `127.0.0.1`，无论远程访问
+/// 设置如何：测试实例 / 自包含诊断脚本要在回环上模拟远程访问（经反向
+/// 代理的形态），而开发机上首次监听非回环地址会弹 Windows 防火墙提示、
+/// 还会把端口暴露出去。方向只会更严——设置里开着远程访问时，效果等同
+/// 只监听本机，非本机连接根本到不了。
+pub fn effective_listen_host(requested: IpAddr, no_public_listen: bool) -> IpAddr {
+    if no_public_listen {
+        IpAddr::from(Ipv4Addr::LOCALHOST)
+    } else {
+        requested
+    }
+}
+
+/// 环境变量 `CIRRUS_NO_PUBLIC_LISTEN` 是否生效：设了任意值即生效。
+/// 只在这一处读取（见 [`effective_listen_host`]）。
+pub fn no_public_listen() -> bool {
+    std::env::var_os("CIRRUS_NO_PUBLIC_LISTEN").is_some()
+}
+
 #[tokio::main]
 async fn main() {
     let args = CliArgs::parse(std::env::args().skip(1));
@@ -87,8 +110,9 @@ async fn main() {
     }
 
     let preferred = settings.port;
-    // 远程访问开启且要求公网监听时绑 `0.0.0.0`，否则照旧只绑回环。
-    let bind_host = settings.remote.listen_host();
+    // 远程访问开启时绑 `0.0.0.0`（对外监听），否则只绑回环；
+    // `CIRRUS_NO_PUBLIC_LISTEN` 钩子强制回环（测试实例不暴露端口、不弹防火墙提示）。
+    let bind_host = effective_listen_host(settings.remote.listen_host(), no_public_listen());
     let (listener, port) = match bind_listener(preferred, bind_host, &args).await {
         Ok(pair) => pair,
         Err(e) => {
@@ -101,8 +125,9 @@ async fn main() {
     let state = state::AppState::build(port, settings, config_dir, cache_dir, rebind_tx);
     // 启动时清理一次超限的缩略图 / 预览缓存（后台线程，不阻塞启动）。
     state.schedule_cache_trim();
-    // 配置里开启了 WebDAV 时自动启动；失败只记录，不影响主服务。
-    api::webdav::autostart(Arc::clone(&state)).await;
+    // 配置里开启了 WebDAV 时自动开启（构建快照放进共享状态，挂在 /dav）；
+    // 失败只记录，不影响主服务。
+    api::webdav::autostart(Arc::clone(&state));
 
     // 托盘在独立线程里创建（失败只降级，不影响主服务）；
     // 后台预热 PWA 快捷方式搜索（info 接口的 app_installed）。
@@ -205,8 +230,8 @@ mod logging_stdout {
 /// 绑定监听端口：首选端口被占用时，若那里跑着 Cirrus 实例则通知其打开
 /// 窗口（除非 `--hidden`）后让本进程退出；否则视为被其他程序占用，顺延绑定。
 ///
-/// `host` 来自远程访问设置（默认回环，开启公网时 `0.0.0.0`），
-/// 首选端口与顺延端口都按它绑定。
+/// `host` 来自远程访问设置（开启时 `0.0.0.0`，否则回环；
+/// `CIRRUS_NO_PUBLIC_LISTEN` 钩子可强制回环），首选端口与顺延端口都按它绑定。
 async fn bind_listener(
     preferred: u16,
     host: IpAddr,
@@ -406,6 +431,21 @@ mod tests {
     fn ignores_unknown_and_positional_arguments() {
         let args = parse(&["--wat", "--open", "extra"]);
         assert!(args.open && !args.hidden && !args.quit);
+    }
+
+    // ---- 测试钩子：CIRRUS_NO_PUBLIC_LISTEN ----
+
+    /// 钩子只收紧不放松：未设时监听地址原样；设了之后无论请求什么都回环。
+    #[test]
+    fn effective_listen_host_hook_only_tightens() {
+        let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
+        let unspecified = IpAddr::from(Ipv4Addr::UNSPECIFIED);
+        // 未设钩子：两种地址都原样。
+        assert_eq!(effective_listen_host(loopback, false), loopback);
+        assert_eq!(effective_listen_host(unspecified, false), unspecified);
+        // 设了钩子：无论请求什么都回 127.0.0.1。
+        assert_eq!(effective_listen_host(loopback, true), loopback);
+        assert_eq!(effective_listen_host(unspecified, true), loopback);
     }
 
     // ---- 在线重绑 ----

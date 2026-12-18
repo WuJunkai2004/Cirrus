@@ -8,11 +8,11 @@ use axum::extract::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::RebindRequest;
-use crate::config::{AppSettings, RemoteListen, RemoteSettings};
+use crate::config::{AppSettings, RemoteSettings};
 use crate::error::{ApiError, ApiResult};
 use crate::remote;
 use crate::state::AppState;
+use crate::{RebindRequest, effective_listen_host, no_public_listen};
 
 /// 白名单条数上限：单条就够了大多数场景，64 条是防御性的宽松上限。
 const MAX_LIST_ENTRIES: usize = 64;
@@ -25,13 +25,11 @@ pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
 /// `PUT /api/system/remote` 的请求体。
 ///
 /// `password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
+/// 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct RemoteSettingsDto {
     pub enabled: bool,
-    /// 宽类型接收，取值由 `build_settings` 校验（serde 层拒绝的话，
-    /// 错误是纯文本而不是统一的 JSON）。
-    pub listen: Option<String>,
     pub allowed_ips: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub password: Option<String>,
@@ -56,10 +54,12 @@ pub async fn put(
     };
     let next = build_settings(&snapshot, &dto, hash.as_deref())?;
 
-    // 有效监听地址变化 → 先重绑（此时旧监听还在，设置未落盘；
-    // 重绑失败则监听保持在旧地址，设置同样不落盘）。
-    let old_host = snapshot.listen_host();
-    let new_host = next.listen_host();
+    // 有效监听地址变化（开启 ↔ 关闭 = 回环 ↔ `0.0.0.0`）→ 先重绑（此时旧
+    // 监听还在，设置未落盘；重绑失败则监听保持在旧地址，设置同样不落盘）。
+    // 两侧都过 `CIRRUS_NO_PUBLIC_LISTEN` 钩子：钩子生效时实际监听一直是
+    // 回环，两侧一致才不会在无变化的保存上触发多余的重绑。
+    let old_host = effective_listen_host(snapshot.listen_host(), no_public_listen());
+    let new_host = effective_listen_host(next.listen_host(), no_public_listen());
     if new_host != old_host {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         state
@@ -96,9 +96,8 @@ pub async fn put(
     // 落盘成功才刷新快照：白名单与密码的变更立即生效。
     state.remote.replace(next.clone());
     tracing::info!(
-        "远程访问设置已更新：{}（监听 {}）",
+        "远程访问设置已更新：{}（监听 {new_host}）",
         if next.enabled { "开启" } else { "关闭" },
-        next.listen_host()
     );
     Ok(Json(remote_json(&next)))
 }
@@ -107,10 +106,6 @@ pub async fn put(
 fn remote_json(settings: &RemoteSettings) -> Value {
     json!({
         "enabled": settings.enabled,
-        "listen": match settings.listen {
-            RemoteListen::Loopback => "loopback",
-            RemoteListen::Public => "public",
-        },
         "allowed_ips": settings.allowed_ips,
         "allowed_hosts": settings.allowed_hosts,
         "password_set": settings.has_password(),
@@ -120,22 +115,13 @@ fn remote_json(settings: &RemoteSettings) -> Value {
 /// 根据请求体构建新的远程访问设置（纯函数）。
 ///
 /// `new_password_hash` 是本次显式提供的新密码的哈希；未提供时沿用当前哈希。
-/// 校验失败返回 400，调用方保证此时不改动任何状态。
+/// 校验失败返回 400，调用方保证此时不改动任何状态。开启时的两条校验先
+/// 密码后白名单，哪条先不满足就返回哪条。
 fn build_settings(
     current: &RemoteSettings,
     dto: &RemoteSettingsDto,
     new_password_hash: Option<&str>,
 ) -> Result<RemoteSettings, ApiError> {
-    let listen = match dto.listen.as_deref().map(str::trim) {
-        None | Some("") => current.listen,
-        Some("loopback") => RemoteListen::Loopback,
-        Some("public") => RemoteListen::Public,
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "listen 只能是 loopback 或 public，得到 {other:?}"
-            )));
-        }
-    };
     let password_hash = match new_password_hash {
         Some(hash) => hash.to_string(),
         None => current.password_hash.clone(),
@@ -146,7 +132,6 @@ fn build_settings(
     let allowed_hosts = sanitize_list(&dto.allowed_hosts, "主机名", remote::valid_hostname)?;
     let next = RemoteSettings {
         enabled: dto.enabled,
-        listen,
         allowed_ips,
         allowed_hosts,
         password_hash,
@@ -154,13 +139,9 @@ fn build_settings(
     if next.enabled && !next.has_password() {
         return Err(ApiError::bad_request("开启远程访问需要先设置密码"));
     }
-    if next.enabled
-        && next.listen == RemoteListen::Public
-        && next.allowed_ips.is_empty()
-        && next.allowed_hosts.is_empty()
-    {
+    if next.enabled && next.allowed_ips.is_empty() && next.allowed_hosts.is_empty() {
         return Err(ApiError::bad_request(
-            "公网监听需要至少一项 IP 或域名白名单，否则所有连接都会被重置",
+            "开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置",
         ));
     }
     Ok(next)
@@ -199,14 +180,12 @@ mod tests {
 
     fn dto(
         enabled: bool,
-        listen: Option<&str>,
         ips: &[&str],
         hosts: &[&str],
         password: Option<&str>,
     ) -> RemoteSettingsDto {
         RemoteSettingsDto {
             enabled,
-            listen: listen.map(str::to_string),
             allowed_ips: ips.iter().map(|s| s.to_string()).collect(),
             allowed_hosts: hosts.iter().map(|s| s.to_string()).collect(),
             password: password.map(str::to_string),
@@ -228,7 +207,6 @@ mod tests {
             &current(),
             &dto(
                 true,
-                Some("public"),
                 &[" 203.0.113.7 ", "", "198.51.100.0/24"],
                 &[" Cirrus.Example.COM "],
                 None,
@@ -237,46 +215,33 @@ mod tests {
         )
         .unwrap();
         assert!(next.enabled);
-        assert_eq!(next.listen, RemoteListen::Public);
         assert_eq!(next.allowed_ips, ["203.0.113.7", "198.51.100.0/24"]);
         assert_eq!(next.allowed_hosts, ["cirrus.example.com"]);
         assert_eq!(next.password_hash, "$argon2id$old");
     }
 
+    /// 请求体里多出来的旧字段 `listen`（两道开关时代的遗留）由 serde 忽略，
+    /// 解析照常成功。
     #[test]
-    fn listen_omitted_keeps_current() {
-        // listen 省略 = 沿用当前值（公网）；白名单是整体替换语义，
-        // 需要在请求体里带上（这里带同一项，保持校验通过）。
-        let next = build_settings(
-            &RemoteSettings {
-                listen: RemoteListen::Public,
-                allowed_ips: vec!["10.0.0.1".to_string()],
-                ..current()
-            },
-            &dto(true, None, &["10.0.0.1"], &[], None),
-            None,
+    fn dto_ignores_extra_listen_field() {
+        let dto: RemoteSettingsDto = serde_json::from_str(
+            r#"{"enabled": true, "listen": "public", "allowed_ips": ["10.0.0.1"], "allowed_hosts": [], "password": null}"#,
         )
-        .unwrap();
-        assert_eq!(next.listen, RemoteListen::Public);
-        assert_eq!(next.allowed_ips, ["10.0.0.1"]);
-    }
-
-    #[test]
-    fn rejects_invalid_listen() {
-        let err = build_settings(&current(), &dto(true, Some("world"), &[], &[], None), None)
-            .unwrap_err();
-        assert!(err.message.contains("listen"), "实际消息：{}", err.message);
+        .expect("解析");
+        assert!(dto.enabled);
+        assert_eq!(dto.allowed_ips, ["10.0.0.1"]);
     }
 
     #[test]
     fn password_rules() {
         // 省略 / null / 空串 = 不改。
-        let next = build_settings(&current(), &dto(true, None, &[], &[], Some("")), None).unwrap();
+        let next =
+            build_settings(&current(), &dto(true, &["10.0.0.1"], &[], Some("")), None).unwrap();
         assert_eq!(next.password_hash, "$argon2id$old");
         // 非空 = 新密码（哈希由调用方传入）。
         let next = build_settings(
             &current(),
-            &dto(true, None, &[], &[], None),
+            &dto(true, &["10.0.0.1"], &[], None),
             Some("$argon2id$new"),
         )
         .unwrap();
@@ -286,8 +251,7 @@ mod tests {
     #[test]
     fn rejects_invalid_ip_entries() {
         for bad in ["999.1.1.1", "10.0.0.0/33", "abc", "10.0.0.1/x"] {
-            let err =
-                build_settings(&current(), &dto(true, None, &[bad], &[], None), None).unwrap_err();
+            let err = build_settings(&current(), &dto(true, &[bad], &[], None), None).unwrap_err();
             assert!(
                 err.message.contains("IP"),
                 "条目 {bad} 应被拒绝，实际消息：{}",
@@ -304,8 +268,7 @@ mod tests {
             "a b.example",
             "x.example/",
         ] {
-            let err =
-                build_settings(&current(), &dto(true, None, &[], &[bad], None), None).unwrap_err();
+            let err = build_settings(&current(), &dto(true, &[], &[bad], None), None).unwrap_err();
             assert!(
                 err.message.contains("主机名"),
                 "条目 {bad} 应被拒绝，实际消息：{}",
@@ -321,7 +284,6 @@ mod tests {
             .collect();
         let dto = RemoteSettingsDto {
             enabled: true,
-            listen: None,
             allowed_ips: ips,
             allowed_hosts: vec![],
             password: None,
@@ -334,7 +296,6 @@ mod tests {
             .collect();
         let dto = RemoteSettingsDto {
             enabled: true,
-            listen: None,
             allowed_ips: vec![],
             allowed_hosts: hosts,
             password: None,
@@ -343,75 +304,31 @@ mod tests {
         assert!(err.message.contains("主机名"), "实际消息：{}", err.message);
     }
 
+    /// 开启时的两条校验先密码后白名单：从未设置过密码（白名单也是空的），
+    /// 报的是密码这条。
     #[test]
     fn rejects_enable_without_password() {
-        // 从未设置过密码，本次也没提供。
         let fresh = RemoteSettings::default();
-        let err = build_settings(&fresh, &dto(true, None, &[], &[], None), None).unwrap_err();
+        let err = build_settings(&fresh, &dto(true, &[], &[], None), None).unwrap_err();
         assert!(err.message.contains("密码"), "实际消息：{}", err.message);
     }
 
+    /// 「白名单全空被拒」开启即校验：有密码但白名单全空，开启被拒；
+    /// 有一项 IP 或域名即可。
     #[test]
-    fn rejects_public_listen_without_whitelist() {
-        let err = build_settings(&current(), &dto(true, Some("public"), &[], &[], None), None)
-            .unwrap_err();
+    fn rejects_enable_without_whitelist() {
+        let err = build_settings(&current(), &dto(true, &[], &[], None), None).unwrap_err();
         assert!(err.message.contains("白名单"), "实际消息：{}", err.message);
-        // 有一项 IP 或域名即可。
-        build_settings(
-            &current(),
-            &dto(true, Some("public"), &["10.0.0.1"], &[], None),
-            None,
-        )
-        .unwrap();
-        build_settings(
-            &current(),
-            &dto(true, Some("public"), &[], &["a.example.com"], None),
-            None,
-        )
-        .unwrap();
-        // loopback 监听不要求白名单（本机仍可用）。
-        build_settings(
-            &current(),
-            &dto(true, Some("loopback"), &[], &[], None),
-            None,
-        )
-        .unwrap();
+        build_settings(&current(), &dto(true, &["10.0.0.1"], &[], None), None).unwrap();
+        build_settings(&current(), &dto(true, &[], &["a.example.com"], None), None).unwrap();
     }
 
+    /// 关闭时不做这两条校验：什么都没填也能保存关闭状态。
     #[test]
     fn allows_disable_without_credentials() {
         let fresh = RemoteSettings::default();
-        let next = build_settings(&fresh, &dto(false, None, &[], &[], None), None).unwrap();
+        let next = build_settings(&fresh, &dto(false, &[], &[], None), None).unwrap();
         assert!(!next.enabled);
-    }
-
-    // ---- 有效监听地址的换算 ----
-
-    #[test]
-    fn listen_host_conversion() {
-        assert_eq!(
-            RemoteSettings::default().listen_host().to_string(),
-            "127.0.0.1"
-        );
-        let loopback = RemoteSettings {
-            enabled: true,
-            listen: RemoteListen::Loopback,
-            ..RemoteSettings::default()
-        };
-        assert_eq!(loopback.listen_host().to_string(), "127.0.0.1");
-        let public = RemoteSettings {
-            enabled: true,
-            listen: RemoteListen::Public,
-            ..RemoteSettings::default()
-        };
-        assert_eq!(public.listen_host().to_string(), "0.0.0.0");
-        // 未开启时即使 listen = public 也仍回环。
-        let public_disabled = RemoteSettings {
-            enabled: false,
-            listen: RemoteListen::Public,
-            ..RemoteSettings::default()
-        };
-        assert_eq!(public_disabled.listen_host().to_string(), "127.0.0.1");
     }
 
     // ---- 响应体 ----
@@ -423,6 +340,7 @@ mod tests {
         assert!(value.get("password_hash").is_none());
         let value = remote_json(&RemoteSettings::default());
         assert_eq!(value["password_set"], json!(false));
-        assert_eq!(value["listen"], json!("loopback"));
+        // 两道开关合成一道后，响应体不再有 listen。
+        assert!(value.get("listen").is_none());
     }
 }

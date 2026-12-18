@@ -122,19 +122,20 @@ const account = 'mock_user@139.com'
 // 所有登录账号都是同一种东西：名字 + 密码 + 根文件夹 + 只读；根文件夹为 / 的就是全盘账号
 const webdav = {
   enabled: false,
-  public: false,
-  port: 13980,
   users: [],
+}
+/** 服务开启时的访问地址：恒有回环一项；mock 里远程访问开启时再追加一个局域网地址 */
+function webdavUrls() {
+  if (!webdav.enabled) return []
+  const urls = [`http://127.0.0.1:${PORT}/dav/`]
+  if (remote.enabled) urls.push(`http://192.168.1.10:${PORT}/dav/`)
+  return urls
 }
 function webdavStatus() {
   return {
     enabled: webdav.enabled,
-    public: webdav.public,
-    port: webdav.port,
     users: webdav.users.map(webdavUserView),
-    running: webdav.enabled,
-    error: null,
-    urls: webdav.enabled ? [`http://127.0.0.1:${webdav.port}/`] : [],
+    urls: webdavUrls(),
   }
 }
 
@@ -184,7 +185,6 @@ function freshUserId() {
 // ---------- 远程访问（内存状态，默认全部关闭） ----------
 const remote = {
   enabled: false,
-  listen: 'loopback',
   allowed_ips: [],
   allowed_hosts: [],
   password_set: false,
@@ -794,15 +794,10 @@ const server = createServer(async (req, res) => {
     if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())
     if (p === '/api/system/webdav' && req.method === 'PUT') {
       const body = await readJson(req)
-      // 新契约只认 enabled / public / port，多出来的旧主账号字段一律忽略；
-      // 校验失败时不改动内存状态
-      const port = Number(body.port)
-      if (!Number.isInteger(port) || port <= 0 || port > 65535) return bad(res, 400, '端口必须在 1~65535 之间')
+      // 只认 enabled，多出来的旧字段（public / port）一律忽略；校验失败时不改动内存状态
       const enabled = Boolean(body.enabled)
       if (enabled && !webdav.users.length) return bad(res, 400, '开启服务需要先添加账号')
       webdav.enabled = enabled
-      webdav.public = Boolean(body.public)
-      webdav.port = port
       return ok(res, webdavStatus())
     }
     // 账号：PUT /api/system/webdav 不感知 users（落盘原样保留），这里独立增删改
@@ -862,14 +857,6 @@ const server = createServer(async (req, res) => {
     if (p === '/api/system/remote' && req.method === 'GET') return ok(res, remoteStatus())
     if (p === '/api/system/remote' && req.method === 'PUT') {
       const body = await readJson(req)
-      if (
-        body.listen !== undefined &&
-        body.listen !== null &&
-        body.listen !== 'loopback' &&
-        body.listen !== 'public'
-      ) {
-        return bad(res, 400, '监听地址无效')
-      }
       if (!Array.isArray(body.allowed_ips)) return bad(res, 400, '白名单 IP 无效')
       if (body.allowed_ips.length > 64) return bad(res, 400, '白名单 IP 最多 64 项')
       const ips = body.allowed_ips.map(String).map((s) => s.trim()).filter(Boolean)
@@ -878,16 +865,14 @@ const server = createServer(async (req, res) => {
       if (body.allowed_hosts.length > 64) return bad(res, 400, '白名单域名最多 64 项')
       const hosts = body.allowed_hosts.map(String).map((s) => s.trim().toLowerCase()).filter(Boolean)
       for (const it of hosts) if (!validHost(it)) return bad(res, 400, `白名单域名含无效项：${it}`)
-      const listen = body.listen ?? remote.listen
       const enabled = Boolean(body.enabled)
       const hasPassword =
         remote.password_set || (typeof body.password === 'string' && body.password !== '')
-      if (enabled && !hasPassword) return bad(res, 400, '开启远程访问需要先设置访问密码')
-      if (enabled && listen === 'public' && !ips.length && !hosts.length) {
-        return bad(res, 400, '公网访问需要先填写白名单 IP 或域名')
+      if (enabled && !hasPassword) return bad(res, 400, '开启远程访问需要先设置密码')
+      if (enabled && !ips.length && !hosts.length) {
+        return bad(res, 400, '开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置')
       }
       remote.enabled = enabled
-      if (listen === 'loopback' || listen === 'public') remote.listen = listen
       remote.allowed_ips = ips
       remote.allowed_hosts = hosts
       if (typeof body.password === 'string' && body.password) remote.password_set = true

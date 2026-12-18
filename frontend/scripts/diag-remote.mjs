@@ -1,23 +1,28 @@
-// 一次性诊断：主服务「远程访问」的全链路。自包含——用独立的临时配置起一个回环模式的实例
-// （无托盘、不打开窗口、不碰 13900 与真实配置），对它做接口级 + 真实浏览器两级验证，结束时只杀
-// 自己起的那个进程。改 guard.rs / remote.rs / api/remote.rs 后跑一遍：
+// 一次性诊断：主服务「远程访问」的全链路，连同挂在主服务 `/dav` 路径下的 WebDAV（WebDAV 没有
+// 独立监听、没有独立端口）。自包含——用独立的临时配置起一个回环模式的实例（无托盘、不打开
+// 窗口、不碰 13900 与真实配置），对它做接口级 + 真实浏览器两级验证，结束时只杀自己起的那个
+// 进程。改 guard.rs / remote.rs / api/remote.rs / webdav/ 后跑一遍：
 //
 //   npm --prefix frontend run build            // 实例要用当前的前端产物（debug 构建运行时读 dist）
 //   cargo build -p cirrus                      // 测的是 target/debug/cirrus.exe（与用户的 exe 同一个文件：
 //                                              //   先 taskkill //IM cirrus.exe //F 再构建，测完重新启动它）
 //   node frontend/scripts/diag-remote.mjs
 //
-// 覆盖：本机直连不受影响；未开启时非本机请求一律连接重置；设置校验；开启后白名单域名 + Basic
-// 访问密码（用户名随意）；远程会话禁用本机桌面接口；跨站写保护；经「穿透」（Host 原样透传的
-// 反向代理）与 nginx 默认形态（Host 被改写）两种代理的浏览器表现；SSE 与 PWA 清单；错密码限速；
-// 关闭后恢复重置；设置落盘在重启后仍在。
+// 覆盖：本机直连不受影响；未开启时非本机请求一律连接重置；设置校验（开启先密码后白名单、
+// 请求体多带 listen 字段被忽略）；开启后白名单域名 + Basic 访问密码（用户名随意）；远程会话
+// 禁用本机桌面接口；跨站写保护；经「穿透」（Host 原样透传的反向代理）与 nginx 默认形态
+// （Host 被改写）两种代理的表现；SSE 与 PWA 清单；错密码限速；关闭后恢复重置；设置落盘在
+// 重启后仍在。/dav 一段：未开启时到不了 /dav；开启后 OPTIONS 免凭据、进 /dav 只认 WebDAV
+// 账号密码（主服务访问密码对它无效）、爬出前缀的路径 4xx、服务关闭时 404 空体。这个实例
+// 没有 139 凭据，所以 /dav 只测到认证层为止：账号密码正确时请求穿过认证、到文件系统层才失败。
 //
-// **只打回环地址，不弹任何系统窗口。** 实例始终绑 127.0.0.1：直接监听公网那一段（按对端 IP 重置）
-// 在开发机上验证会弹 Windows 防火墙提示，由 guard.rs / remote.rs 的脱网单测覆盖，这里不碰。
-// 两个本地代理只监听回环：13925 模拟 frp / cloudflared（Host 原样透传），13926 模拟 nginx 默认
-// （Host 改写成上游地址并带转发头）。
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+// **只打回环地址，不弹任何系统窗口。** 实例以 CIRRUS_NO_PUBLIC_LISTEN=1 启动：远程访问开启时
+// 主服务本会在线换绑到 0.0.0.0，开发机首次监听非回环地址会弹 Windows 防火墙提示，这个钩子强制
+// 主服务始终只绑 127.0.0.1，脚本才得以在回环上模拟远程访问；实例是否真的没绑公网另有 netstat
+// 断言盯着。两个本地代理只监听回环：13925 模拟 frp / cloudflared（Host 原样透传），13926 模拟
+// nginx 默认（Host 改写成上游地址并带转发头）。
+import { execSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -34,6 +39,9 @@ const TUNNEL_PORT = PORT + 4
 const NGINX_DEFAULT_PORT = PORT + 5
 const PASSWORD = 'diag-secret'
 const HOST = 'cirrus.example.com'
+// /dav 一段用的临时 WebDAV 账号（结束时删掉）
+const DAV_USER = 'diag-dav'
+const DAV_PASS = 'diag-dav-pass'
 const CHROME_PATHS = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
@@ -45,10 +53,16 @@ const takeShots = Boolean(process.env.CIRRUS_SHOT_DIR)
 
 let total = 0
 let failed = 0
+const skipped = []
 function check(name, ok, detail = '') {
   total++
   if (!ok) failed++
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`)
+}
+/** 真机上没法构造的前提（如非 Windows 没有 netstat -ano）：记为跳过 */
+function skip(name, reason) {
+  skipped.push(name)
+  console.log(`SKIP  ${name}  ${reason}`)
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -75,12 +89,13 @@ async function waitInstance(timeoutMs = 30000) {
 
 /**
  * 直接发一个 HTTP/1.1 请求（可以伪造 Host 等浏览器不许改的头）。
+ * `port` 缺省打实例本身；经本地代理的用例传 TUNNEL_PORT / NGINX_DEFAULT_PORT。
  * 返回 `{ reset: true }` 表示连接被重置、没拿到任何 HTTP 响应。
  */
-function raw(method, path, { headers = {}, body } = {}) {
+function raw(method, path, { headers = {}, body, port = PORT } = {}) {
   return new Promise((resolveRaw) => {
     const req = http.request(
-      { host: '127.0.0.1', port: PORT, method, path, headers, agent: false },
+      { host: '127.0.0.1', port, method, path, headers, agent: false },
       (res) => {
         let text = ''
         res.setEncoding('utf8')
@@ -123,6 +138,43 @@ const asBasic = (password, username = 'x') => ({
   authorization: 'Basic ' + Buffer.from(`${username}:${password}`, 'utf8').toString('base64'),
 })
 const withHost = { host: HOST }
+
+/**
+ * 裸 socket 原样发一段 HTTP/1.1 请求文本，读回全部响应字节。
+ * HTTP 客户端（fetch / http.request）会把 `/dav/..` 这样的路径先规范化掉，
+ * 要测「爬出前缀的路径」必须原样发出。请求文本里带 `Connection: close`，
+ * 服务端答完即收。
+ */
+function rawText(requestText) {
+  return new Promise((resolveRaw) => {
+    const socket = net.connect({ host: '127.0.0.1', port: PORT })
+    let got = ''
+    let done = false
+    const finish = (value) => {
+      if (done) return
+      done = true
+      socket.destroy()
+      resolveRaw(value)
+    }
+    socket.on('connect', () => socket.write(requestText))
+    socket.on('data', (c) => (got += c))
+    socket.on('error', (e) => finish({ reset: e.code === 'ECONNRESET', error: e.code, got }))
+    socket.on('close', () => finish({ got }))
+    setTimeout(() => finish({ got }), 8000).unref()
+  })
+}
+
+/** 从响应字节里解析状态行（没有响应返回 0）。 */
+const statusOfBytes = (got) => Number(got.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0)
+
+/** Windows 上某端口当前的 TCP 监听地址（netstat 的「本地地址」列）。 */
+function listeningAddrs(port) {
+  const out = execSync('netstat -ano -p tcp', { encoding: 'utf8' })
+  return out
+    .split('\n')
+    .filter((l) => /LISTENING/i.test(l) && new RegExp(`[:.]${port}\\s`).test(l))
+    .map((l) => l.trim().split(/\s+/)[1])
+}
 
 /** 起一个把请求转给实例的本地反向代理；`rewrite` 覆写请求头（Host 等）。 */
 function proxy(port, rewrite) {
@@ -171,8 +223,11 @@ async function apiChecks() {
   check('本机直连打开首页 → 200', !r.reset && r.status === 200, String(r.status))
   r = await json('GET', '/api/system/remote')
   check(
-    '初始远程访问全关',
-    !r.reset && r.text.includes('"enabled":false') && r.text.includes('"password_set":false'),
+    '初始远程访问全关、响应里没有 listen',
+    !r.reset &&
+      r.text.includes('"enabled":false') &&
+      r.text.includes('"password_set":false') &&
+      !r.text.includes('"listen"'),
     r.text.slice(0, 80),
   )
 
@@ -189,30 +244,41 @@ async function apiChecks() {
   check('未开启 + HTTP/1.0 → 连接重置', r.reset, r.reset ? '' : `拿到 ${r.got}`)
 
   console.log('—— 设置校验（都不该改动任何状态）——')
+  // 开启时的校验先密码后白名单：第一个用例白名单非空、没带密码，报密码那条；
+  // 第二个带密码、白名单全空，报白名单那条。
   const cases = [
-    ['未带密码、之前也没设过', { enabled: true, listen: 'loopback', allowed_ips: [], allowed_hosts: [HOST] }],
-    ['非法 IP', { enabled: true, listen: 'loopback', allowed_ips: ['999.1.1.1'], allowed_hosts: [], password: PASSWORD }],
-    ['带端口的域名', { enabled: true, listen: 'loopback', allowed_ips: [], allowed_hosts: [`${HOST}:13900`], password: PASSWORD }],
-    ['带 scheme 的域名', { enabled: true, listen: 'loopback', allowed_ips: [], allowed_hosts: [`https://${HOST}`], password: PASSWORD }],
-    ['listen 取值非法', { enabled: true, listen: 'all', allowed_ips: [], allowed_hosts: [HOST], password: PASSWORD }],
-    ['公网监听但两个白名单都空', { enabled: true, listen: 'public', allowed_ips: [], allowed_hosts: [], password: PASSWORD }],
+    ['开启但没带密码（之前也没设过）→ 400 提示先设密码', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] }, 400, '开启远程访问需要先设置密码'],
+    ['开启但两个白名单都空 → 400 提示要有白名单', { enabled: true, allowed_ips: [], allowed_hosts: [], password: PASSWORD }, 400, '开启远程访问需要至少一项 IP 或域名白名单'],
+    ['非法 IP', { enabled: true, allowed_ips: ['999.1.1.1'], allowed_hosts: [], password: PASSWORD }, 400, 'IP'],
+    ['带端口的域名', { enabled: true, allowed_ips: [], allowed_hosts: [`${HOST}:13900`], password: PASSWORD }, 400, '主机名'],
+    ['带 scheme 的域名', { enabled: true, allowed_ips: [], allowed_hosts: [`https://${HOST}`], password: PASSWORD }, 400, '主机名'],
   ]
-  for (const [name, value] of cases) {
+  for (const [name, value, wantStatus, wantMessage] of cases) {
     r = await json('PUT', '/api/system/remote', value)
-    check(`${name} → 400`, !r.reset && r.status === 400, String(r.status))
+    check(
+      name,
+      !r.reset && r.status === wantStatus && (wantMessage === undefined || r.text.includes(wantMessage)),
+      `${r.status} ${r.text.slice(0, 80)}`,
+    )
   }
+  // 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略：
+  // 关闭态下带任何取值都照常保存成功，响应里不再出现这个字段。
+  r = await json('PUT', '/api/system/remote', { enabled: false, listen: 'all', allowed_ips: [], allowed_hosts: [] })
+  check(
+    '请求体多带 listen 字段被忽略 → 200，响应里没有 listen',
+    !r.reset && r.status === 200 && r.text.includes('"enabled":false') && !r.text.includes('"listen"'),
+    `${r.status} ${r.text.slice(0, 100)}`,
+  )
   r = await json('GET', '/api/system/remote')
   check(
     '校验失败后设置没变（仍全关、仍无密码）',
     r.text.includes('"enabled":false') && r.text.includes('"password_set":false'),
     r.text.slice(0, 80),
   )
-  // 公网监听 + 空白名单被拒在上一步；真正的公网换绑会弹防火墙提示，这里不触发
 
-  console.log('—— 开启：仅本机监听 + 域名 + 网段 + 密码 ——')
+  console.log('—— 开启：域名 + 网段 + 密码（钩子强制实例仍只绑回环）——')
   r = await json('PUT', '/api/system/remote', {
     enabled: true,
-    listen: 'loopback',
     allowed_ips: ['203.0.113.0/24', '2001:db8::/32'],
     allowed_hosts: ['Cirrus.Example.com'],
     password: PASSWORD,
@@ -220,10 +286,21 @@ async function apiChecks() {
   check('PUT 开启 → 200', !r.reset && r.status === 200, String(r.status))
   r = await json('GET', '/api/system/remote')
   check(
-    '回读：域名转小写、网段原样、password_set 为真',
-    r.text.includes(`"${HOST}"`) && r.text.includes('203.0.113.0/24') && r.text.includes('"password_set":true'),
+    '回读：域名转小写、网段原样、password_set 为真、没有 listen',
+    r.text.includes(`"${HOST}"`) && r.text.includes('203.0.113.0/24') && r.text.includes('"password_set":true') && !r.text.includes('"listen"'),
     r.text.slice(0, 140),
   )
+  // 开启 = 主服务本该换绑 0.0.0.0；CIRRUS_NO_PUBLIC_LISTEN 钩子让它留在回环。
+  if (process.platform === 'win32') {
+    const addrs = listeningAddrs(PORT)
+    check(
+      '开启远程访问后实例仍只监听 127.0.0.1（CIRRUS_NO_PUBLIC_LISTEN）',
+      addrs.includes(`127.0.0.1:${PORT}`) && !addrs.some((a) => a.startsWith('0.0.0.0:')),
+      addrs.join(' ') || '（netstat 里没有这个端口的监听）',
+    )
+  } else {
+    skip('开启远程访问后实例仍只监听 127.0.0.1', '非 Windows，netstat -ano 不可用')
+  }
 
   console.log('—— 开启后：本机不受影响，远程要密码 ——')
   r = await raw('GET', '/api/system/info')
@@ -378,6 +455,131 @@ async function browserChecks(browser) {
   }
 }
 
+async function davChecks() {
+  console.log('—— /dav：WebDAV 并入主服务（实例没有 139 凭据，只测到认证层）——')
+  // 判断「是否穿过认证」只看响应有没有 WWW-Authenticate：账号密码正确时请求
+  // 会穿过 WebDAV 认证、到文件系统层才因为未登录 139 而失败，状态码与认证无关。
+  let r = await json('POST', '/api/system/webdav/users', {
+    name: DAV_USER,
+    password: DAV_PASS,
+    root: '/',
+    read_only: false,
+  })
+  let davUserId = null
+  try {
+    davUserId = JSON.parse(r.text).id ?? null
+  } catch {
+    /* 形态问题由下一行断言报告 */
+  }
+  check('/dav：临时账号创建成功', !r.reset && r.status === 200 && !!davUserId, `${r.status} ${r.text.slice(0, 80)}`)
+  r = await json('PUT', '/api/system/webdav', { enabled: true })
+  let urls = []
+  try {
+    urls = JSON.parse(r.text).urls ?? []
+  } catch {
+    /* 形态问题由下一行断言报告 */
+  }
+  check(
+    '/dav：服务开启，urls 恒有回环的 /dav/ 地址',
+    !r.reset && r.status === 200 && urls.length > 0 && urls.every((u) => u.endsWith('/dav/')) && urls.includes(`http://127.0.0.1:${PORT}/dav/`),
+    `${r.status} ${urls.join(' ')}`,
+  )
+
+  console.log('—— /dav：远程访问未开启时，到不了 /dav ——')
+  r = await json('PUT', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
+  check('/dav 前置：关闭远程访问 → 200', !r.reset && r.status === 200, String(r.status))
+  r = await raw('GET', '/dav/', { headers: { host: 'evil.example' } })
+  check('未开启 + 非白名单 Host 打 /dav/ → 连接重置（一个 HTTP 字节都没有）', r.reset, r.reset ? '' : `状态 ${r.status}`)
+
+  console.log('—— /dav：开启后经穿透代理（Host 原样透传）——')
+  r = await json('PUT', '/api/system/remote', {
+    enabled: true,
+    allowed_ips: ['203.0.113.0/24', '2001:db8::/32'],
+    allowed_hosts: ['Cirrus.Example.com'],
+  })
+  check('/dav 前置：重新开启远程访问（密码已在，不重复提供）→ 200', !r.reset && r.status === 200, String(r.status))
+  r = await raw('OPTIONS', '/dav/', { port: TUNNEL_PORT })
+  check('经穿透、OPTIONS /dav/ 免凭据 → 200 + DAV 头', !r.reset && r.status === 200 && !!r.headers.dav, `${r.status} dav=${r.headers.dav ?? ''}`)
+  r = await raw('PROPFIND', '/dav/', { port: TUNNEL_PORT, headers: { depth: '0', 'content-length': '0' } })
+  check(
+    '经穿透、无凭据 PROPFIND /dav/ → 401，挑战头是 WebDAV 的 realm',
+    !r.reset && r.status === 401 && /basic realm="Cirrus WebDAV"/i.test(r.headers['www-authenticate'] ?? ''),
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+  )
+  r = await raw('PROPFIND', '/dav/', {
+    port: TUNNEL_PORT,
+    headers: { depth: '0', 'content-length': '0', ...asBasic(PASSWORD, '网关用户') },
+  })
+  check(
+    '经穿透、只带主服务访问密码 → 仍是 WebDAV 的 401（访问密码对 /dav 无效）',
+    !r.reset && r.status === 401 && /basic realm="Cirrus WebDAV"/i.test(r.headers['www-authenticate'] ?? ''),
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+  )
+  r = await raw('PROPFIND', '/dav/', {
+    port: TUNNEL_PORT,
+    headers: { depth: '0', 'content-length': '0', ...asBasic(DAV_PASS, DAV_USER) },
+  })
+  check(
+    '经穿透、WebDAV 账号密码 → 穿过认证（无 WWW-Authenticate，状态不是 401/429）',
+    !r.reset && !r.headers['www-authenticate'] && r.status !== 401 && r.status !== 429,
+    `${r.status} ${r.text.slice(0, 60)}`,
+  )
+  r = await raw('GET', '/api/system/info', { port: TUNNEL_PORT, headers: asBasic(PASSWORD) })
+  check('对照：同一来源、访问密码打普通接口 → 200', !r.reset && r.status === 200, String(r.status))
+
+  console.log('—— /dav：经 nginx 默认代理（Host 被改写 + 转发头）——')
+  r = await raw('PROPFIND', '/dav/', {
+    port: NGINX_DEFAULT_PORT,
+    headers: { depth: '0', 'content-length': '0', ...asBasic(DAV_PASS, DAV_USER) },
+  })
+  check('经 nginx 默认形态打 /dav/ → 拿不到任何内容（连接被重置）', r.reset, r.reset ? 'RST' : `状态 ${r.status}`)
+
+  console.log('—— /dav：本机直连时浏览器规则让路 ——')
+  r = await raw('PROPFIND', '/dav/', {
+    headers: { depth: '0', 'content-length': '0', origin: 'http://evil.example' },
+  })
+  check(
+    '本机直连、跨站 Origin 打 /dav/ → 不被浏览器规则 403，到达 WebDAV 认证',
+    !r.reset && r.status === 401 && /basic realm="Cirrus WebDAV"/i.test(r.headers['www-authenticate'] ?? ''),
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+  )
+  r = await raw('POST', '/api/files/mkdir', {
+    headers: { origin: 'http://evil.example', 'content-type': 'application/json' },
+    body: '{}',
+  })
+  check('对照：同样的 Origin POST /api/files/mkdir → 403', !r.reset && r.status === 403, String(r.status))
+
+  console.log('—— /dav：爬出前缀的路径（裸 socket 原样发出）——')
+  for (const target of ['/dav/..', '/dav/../x', '/dav/%2e%2e']) {
+    const res = await rawText(
+      `PROPFIND ${target} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+    )
+    const status = statusOfBytes(res.got)
+    check(
+      `爬出前缀的路径 ${target} → 4xx 且不是 HTML`,
+      status >= 400 && status < 500 && !/<html/i.test(res.got),
+      `状态 ${status}`,
+    )
+  }
+
+  console.log('—— /dav：服务关闭 ——')
+  r = await json('PUT', '/api/system/webdav', { enabled: false })
+  let offUrls = null
+  try {
+    offUrls = JSON.parse(r.text).urls
+  } catch {
+    /* 形态问题由下一行断言报告 */
+  }
+  check('/dav：关闭服务 → 200 且 urls 为空数组', !r.reset && r.status === 200 && Array.isArray(offUrls) && offUrls.length === 0, `${r.status} ${JSON.stringify(offUrls)}`)
+  r = await raw('OPTIONS', '/dav/')
+  check('关闭后 OPTIONS /dav/ → 404 空体、不是 HTML', !r.reset && r.status === 404 && r.text === '', `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`)
+  r = await raw('GET', '/dav/')
+  check('关闭后 GET /dav/ → 404 空体、不是 HTML', !r.reset && r.status === 404 && r.text === '', `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`)
+  r = await json('DELETE', `/api/system/webdav/users/${davUserId}`)
+  check('/dav：临时账号已删除（服务关闭时允许删到 0 个）', !r.reset && r.status === 200, `${r.status} ${r.text.slice(0, 60)}`)
+  // 远程访问保持开启：下一段（错密码限速）要在开启状态下跑，由它的收尾关闭
+}
+
 async function lockoutAndDisable() {
   console.log('—— 限速 / 关闭 / 落盘 ——')
   let statuses = []
@@ -396,7 +598,7 @@ async function lockoutAndDisable() {
   check('封禁期间正确密码也 → 429', !r.reset && r.status === 429, String(r.status))
   r = await raw('GET', '/api/system/info')
   check('封禁不影响本机直连 → 200', !r.reset && r.status === 200, String(r.status))
-  r = await json('PUT', '/api/system/remote', { enabled: false, listen: 'loopback', allowed_ips: [], allowed_hosts: [] })
+  r = await json('PUT', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
   check('本机关闭远程访问 → 200', !r.reset && r.status === 200, String(r.status))
   r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
   check('关闭后白名单域名 + 正确密码 → 连接重置', r.reset, r.reset ? '' : `状态 ${r.status}`)
@@ -441,6 +643,9 @@ function startInstance() {
       CIRRUS_CONFIG_DIR: configDir,
       CIRRUS_CACHE_DIR: cacheDir,
       CIRRUS_NO_TRAY: '1',
+      // 远程访问开着时主服务本会绑 0.0.0.0，开发机上首次监听非回环地址会弹
+      // Windows 防火墙提示——钩子强制它始终只绑回环（见文件头注释）。
+      CIRRUS_NO_PUBLIC_LISTEN: '1',
     },
     stdio: 'ignore',
     windowsHide: true,
@@ -467,9 +672,10 @@ try {
   nginxDefault = await proxy(NGINX_DEFAULT_PORT, { host: `127.0.0.1:${PORT}`, 'x-forwarded-for': '203.0.113.9' })
   browser = await puppeteer.launch({ executablePath: chrome, headless: true })
   await browserChecks(browser)
+  await davChecks()
   await lockoutAndDisable()
   // 重启后设置仍在：开启（已有密码）→ 重启 → 回读一致
-  let r = await json('PUT', '/api/system/remote', { enabled: true, listen: 'loopback', allowed_ips: [], allowed_hosts: [HOST] })
+  let r = await json('PUT', '/api/system/remote', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] })
   check('再次开启（已有密码，不再提供）→ 200', !r.reset && r.status === 200, String(r.status))
   stopInstance(instance)
   await sleep(800)
@@ -480,6 +686,14 @@ try {
     '重启后设置仍在：开启、域名在白名单、密码已设置',
     r.text.includes('"enabled":true') && r.text.includes(`"${HOST}"`) && r.text.includes('"password_set":true'),
     r.text.slice(0, 120),
+  )
+  // 落盘的 [remote] 段只有 enabled / allowed_ips / allowed_hosts / password_hash：
+  // 没有 listen 这个键（两道开关合成一道后已取消）
+  const configText = readFileSync(join(configDir, 'config.toml'), 'utf8')
+  check(
+    '落盘的 config.toml 有 enabled 且没有 listen 键',
+    configText.includes('enabled') && !/^\s*listen\s*=/m.test(configText),
+    configText.split('\n').filter((l) => /listen|enabled/.test(l)).join(' ').slice(0, 120),
   )
   r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
   check('重启后白名单域名 + 密码 → 200（限速表随重启清空）', !r.reset && r.status === 200, String(r.status))
@@ -495,5 +709,5 @@ try {
     /* Windows 上文件可能还被占着；留在系统临时目录里无害 */
   }
 }
-console.log(`\n合计 ${total} 项，失败 ${failed} 项`)
+console.log(`\n合计 ${total} 项，失败 ${failed} 项${skipped.length ? `，跳过 ${skipped.length} 项（${skipped.join('、')}）` : ''}`)
 process.exit(failed > 0 || total === 0 ? 1 : 0)
