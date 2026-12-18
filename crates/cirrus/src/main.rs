@@ -43,12 +43,14 @@ async fn main() {
     let args = CliArgs::parse(std::env::args().skip(1));
 
     // 设置与目录先于日志初始化（日志路径依赖缓存目录）。
-    let config_dir = default_config_dir();
-    let settings = config::load_or_create_settings(&config_dir);
-    let cache_dir = settings
-        .cache_dir
-        .clone()
+    // `CIRRUS_CONFIG_DIR` / `CIRRUS_CACHE_DIR` 可覆盖两个目录（多实例、服务器部署、测试实例）。
+    let config_dir = std::env::var_os("CIRRUS_CONFIG_DIR")
         .map(PathBuf::from)
+        .unwrap_or_else(default_config_dir);
+    let settings = config::load_or_create_settings(&config_dir);
+    let cache_dir = std::env::var_os("CIRRUS_CACHE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| settings.cache_dir.as_deref().map(PathBuf::from))
         .unwrap_or_else(|| config::default_cache_dir(&config_dir));
     for dir in [&config_dir, &cache_dir] {
         if let Err(e) = std::fs::create_dir_all(dir) {
@@ -85,7 +87,10 @@ async fn main() {
 
     // 托盘在独立线程里创建（失败只降级，不影响主服务）；
     // 后台预热 PWA 快捷方式搜索（info 接口的 app_installed）。
-    desktop::spawn_tray(Arc::clone(&state), tokio::runtime::Handle::current());
+    // 设了 `CIRRUS_NO_TRAY`（任意值）就不建托盘：无人值守 / 测试实例不在桌面上多放一个图标。
+    if std::env::var_os("CIRRUS_NO_TRAY").is_none() {
+        desktop::spawn_tray(Arc::clone(&state), tokio::runtime::Handle::current());
+    }
     desktop::prewarm_app_shortcut();
 
     let url = format!("http://127.0.0.1:{port}");
