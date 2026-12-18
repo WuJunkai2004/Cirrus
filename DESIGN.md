@@ -1,6 +1,6 @@
 # Cirrus — 第三方中国移动云盘（139）Web 客户端
 
-Rust 后端 + PWA 前端的本地第三方 139 云盘客户端。**仅监听 127.0.0.1**（安全上下文，浏览器剪贴板/文件粘贴可用）。
+Rust 后端 + PWA 前端的本地第三方 139 云盘客户端。**默认仅监听 127.0.0.1**（安全上下文，浏览器剪贴板/文件粘贴可用）；设置页开启「远程访问」后可经反向代理 / 内网穿透或直接公网访问——白名单 IP / 域名 + 独立的 Basic 访问密码，其余来源一律连接重置（细节见 `AGENTS.md`「后端约定」）。
 
 ## 目录结构
 
@@ -18,7 +18,8 @@ Cirrus/
 │           ├── state.rs    # AppState（cloud139 client、列表缓存、SSE 广播）
 │           ├── desktop.rs + desktop/  # 桌面集成：托盘 / 单实例 / 打开窗口 / 开机自启
 │           ├── api/        # REST API 模块（按域拆文件；sync_tasks/ 带子模块）
-│           ├── webdav/     # WebDAV 服务（独立监听 + Basic 认证 + 云盘适配）
+│           ├── webdav/     # WebDAV 服务（独立监听 + 多用户 Basic 认证 + 云盘适配）
+│           ├── remote.rs   # 主服务远程访问闸门（白名单 / 连接重置 / Basic 访问密码）
 │           └── events.rs   # SSE 事件（传输进度）
 ├── vendor/cloud139/        # 139 客户端库的 vendored 补丁版（path 依赖）
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
@@ -42,15 +43,15 @@ Cirrus/
 
 ## 后端（crates/cirrus）
 
-- axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延 +1，最多 +20，启动时打印 URL）。
+- axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延 +1，最多 +20，启动时打印 URL）；设置页开启「远程访问」并选「公网」监听时改绑 `0.0.0.0`（在线换绑，不重启进程）。
 - 依赖 `cloud139`（**vendored 本地补丁版** `vendor/cloud139`）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
 - 上传流：浏览器 → POST multipart → 后端流式转发 139；进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
 - 下载：`POST /api/downloads` 任务式落盘（文件→临时盘，目录→递归下载后打包 zip）；「下载到…」走 `POST /api/downloads/local`；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
-- **请求来源校验**（`guard.rs`，挂在所有路由上）：`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。vite dev 代理转发时改写 `Origin`。
+- **请求来源分类**（`guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 访问密码，并禁用依赖本机桌面的接口（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open` → 403 `local_only`）。vite dev 代理转发时改写 `Origin`。
 - **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
 - 本地路径上传：`POST /api/upload/local {path}` —— 因为只跑在本机，允许后端直接读本地文件上传（单用户可信模型），UI 需显式确认。
 - 凭据持久化到 `%APPDATA%/cirrus/`（dirs crate），不在 URL/日志中泄漏 token。
-- **WebDAV 服务**（`webdav/`）：独立端口（默认 13980）+ Basic 认证，把云盘根目录暴露成 WebDAV，可在设置页开启，可选监听 `0.0.0.0` 供局域网 / 公网访问、可切只读。它和主服务是两个监听：WebDAV 端口上没有网页、没有 REST API、不经过 `guard.rs`；主服务始终只监听回环地址。密码以 argon2id 哈希存进 `config.toml`。删除一律移入云盘回收站，删目录是一次整体调用；针对根目录的写请求一律拒绝。明文 HTTP + Basic 认证，公网场景由用户自行评估（界面上有一句提醒）。
+- **WebDAV 服务**（`webdav/`）：独立端口（默认 13980）+ Basic 认证，把云盘暴露成 WebDAV，可在设置页开启，可选监听 `0.0.0.0` 供局域网 / 公网访问、可切只读。**多用户**：主账号（整个云盘，只读看总开关）+ 子用户（设置页添加：名字 + 密码 + 一个根文件夹 + 只读），子用户登录后根目录 `/` 就是它的根文件夹，出不去。它和主服务是两个监听：WebDAV 端口上没有网页、没有 REST API、不经过 `guard.rs`；主服务默认只监听回环地址。密码以 argon2id 哈希存进 `config.toml`（`[webdav]` 与 `[[webdav.users]]`）。删除一律移入云盘回收站，删目录是一次整体调用；针对根目录（子用户就是它的根文件夹）的写请求一律拒绝。明文 HTTP + Basic 认证，公网场景由用户自行评估（界面上有一句提醒）。
 - 错误统一 `{ code, message }` JSON，HTTP 状态码正确。
 
 ## 前端设计规范（Win11 Explorer × zashboard 玻璃风）
@@ -127,7 +128,9 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | POST | /api/system/open | 打开（或聚焦）窗口 → `{ok, mode:"app"|"browser"}`：已安装 PWA 时启动其快捷方式（聚焦已有窗口），否则开浏览器 |
 | POST | /api/system/quit | 优雅退出（与托盘菜单「退出」同一出口） |
 | POST | /api/system/clear-cache | 清空临时缓存目录 |
-| GET / PUT | /api/system/webdav | WebDAV 设置与运行状态；PUT 立即生效（启停 / 重启监听），启停失败体现在响应的 `error` 字段 |
+| GET / PUT | /api/system/webdav | WebDAV 设置与运行状态（含 `users` 子用户列表，不带哈希）；PUT 立即生效（启停 / 重启监听），启停失败体现在响应的 `error` 字段 |
+| POST / PUT / DELETE | /api/system/webdav/users[/{id}] | 子用户管理：`{name, password, root, read_only}`（PUT 省略 = 不改）；名字大小写不敏感唯一、`root` 归一化并拒绝点段、上限 64；增删改后重启监听即时生效 |
+| GET / PUT | /api/system/remote | 远程访问：`{enabled, listen:"loopback"\|"public", allowed_ips:[], allowed_hosts:[], password_set}`；PUT 可带 `password`（省略 / 空 = 不改），开启需已有密码，公网监听需至少一条白名单；监听地址变化时在线换绑，失败返回 500 且不落盘 |
 
 同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
 
