@@ -80,7 +80,8 @@ async function run(paths: string[], force: boolean) {
     )
     tabs.bumpRefresh()
   }
-  dialogs.close()
+  // 收尾只关自己这一层（同 ConfirmDialog）
+  dialogs.close(props.req)
 }
 </script>
 

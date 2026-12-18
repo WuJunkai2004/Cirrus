@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import Dropdown from '../common/Dropdown.vue'
+import { isRemoteSession } from '../../utils/remote'
 
 defineProps<{
   /** 选中条目数（0 时剪切/复制/删除禁用） */
@@ -132,14 +133,17 @@ void document.fonts?.ready.then(() => void relayout())
           <FolderPlus :size="15" class="opacity-70" />
           文件夹
         </button>
-        <button class="menu-item" @click="emit('uploadFile')">
-          <HardDriveUpload :size="15" class="opacity-70" />
-          上传文件
-        </button>
-        <button class="menu-item" @click="emit('uploadFolder')">
-          <FolderOpen :size="15" class="opacity-70" />
-          上传文件夹
-        </button>
+        <!-- 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现 -->
+        <template v-if="!isRemoteSession">
+          <button class="menu-item" @click="emit('uploadFile')">
+            <HardDriveUpload :size="15" class="opacity-70" />
+            上传文件
+          </button>
+          <button class="menu-item" @click="emit('uploadFolder')">
+            <FolderOpen :size="15" class="opacity-70" />
+            上传文件夹
+          </button>
+        </template>
       </Dropdown>
 
       <div class="cb-sep" data-cb-item="sep" />

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { useDialogsStore } from '../../stores/dialogs'
 import ConfirmDialog from './ConfirmDialog.vue'
 import PickerDialog from './PickerDialog.vue'
@@ -7,16 +6,20 @@ import PreviewModal from './PreviewModal.vue'
 import PromptDialog from './PromptDialog.vue'
 import PropsDialog from './PropsDialog.vue'
 import UploadLocalDialog from './UploadLocalDialog.vue'
+import WebdavUserDialog from './WebdavUserDialog.vue'
 
 const dialogs = useDialogsStore()
-const current = computed(() => dialogs.current)
 </script>
 
 <template>
-  <PromptDialog v-if="current?.kind === 'prompt'" :req="current" />
-  <ConfirmDialog v-else-if="current?.kind === 'confirm'" :req="current" />
-  <PickerDialog v-else-if="current?.kind === 'picker'" :req="current" />
-  <PreviewModal v-else-if="current?.kind === 'preview'" :req="current" />
-  <PropsDialog v-else-if="current?.kind === 'props'" :req="current" />
-  <UploadLocalDialog v-else-if="current?.kind === 'uploadLocal'" :req="current" />
+  <!-- 栈里每层各渲染一个：叠放时后开的在 DOM 后面（自然盖住下层），Esc 由 GlassModal 的弹窗栈逐层关 -->
+  <template v-for="entry in dialogs.stack" :key="entry.id">
+    <PromptDialog v-if="entry.req.kind === 'prompt'" :req="entry.req" />
+    <ConfirmDialog v-else-if="entry.req.kind === 'confirm'" :req="entry.req" />
+    <PickerDialog v-else-if="entry.req.kind === 'picker'" :req="entry.req" />
+    <PreviewModal v-else-if="entry.req.kind === 'preview'" :req="entry.req" />
+    <PropsDialog v-else-if="entry.req.kind === 'props'" :req="entry.req" />
+    <UploadLocalDialog v-else-if="entry.req.kind === 'uploadLocal'" :req="entry.req" />
+    <WebdavUserDialog v-else-if="entry.req.kind === 'webdavUser'" :req="entry.req" />
+  </template>
 </template>

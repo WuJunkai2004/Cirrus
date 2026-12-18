@@ -19,8 +19,9 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
+    // 收尾只关自己这一层（同 ConfirmDialog）
     await props.req.submit(value.value, force.value)
-    dialogs.close()
+    dialogs.close(props.req)
   } catch (e) {
     const msg = e instanceof Error ? e.message : '操作失败'
     error.value = msg

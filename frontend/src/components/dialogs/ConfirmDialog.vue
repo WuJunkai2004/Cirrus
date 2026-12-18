@@ -12,8 +12,9 @@ const busy = ref(false)
 async function submit() {
   busy.value = true
   try {
+    // 收尾只关自己这一层：操作在途时本弹窗可能已被 Esc 关掉、栈顶换了人
     await props.req.submit()
-    dialogs.close()
+    dialogs.close(props.req)
   } finally {
     busy.value = false
   }
@@ -24,7 +25,10 @@ async function submit() {
   <GlassModal :open="true" :title="req.title" @close="dialogs.close()">
     <div class="flex gap-3">
       <TriangleAlert v-if="req.danger" :size="20" class="mt-0.5 shrink-0 text-error" />
-      <p class="text-sm leading-relaxed text-dim">{{ req.message }}</p>
+      <div class="min-w-0">
+        <p class="text-sm leading-relaxed text-dim">{{ req.message }}</p>
+        <p v-if="req.detail" class="mt-1 text-xs text-faint">{{ req.detail }}</p>
+      </div>
     </div>
     <template #footer>
       <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="dialogs.close()">取消</button>

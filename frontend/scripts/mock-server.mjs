@@ -4,6 +4,7 @@
 // 配合 vite dev：CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
 import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
+import { isIPv4, isIPv6 } from 'node:net'
 import { join } from 'node:path'
 
 const PORT = Number(process.env.CIRRUS_MOCK_PORT) || 13901
@@ -125,14 +126,97 @@ const webdav = {
   port: 13980,
   username: '',
   password_set: false,
+  users: [],
 }
 function webdavStatus() {
   return {
     ...webdav,
+    users: webdav.users.map(webdavUserView),
     running: webdav.enabled,
     error: null,
     urls: webdav.enabled ? [`http://127.0.0.1:${webdav.port}/`] : [],
   }
+}
+
+// ---------- WebDAV 子用户（校验规则照 crates/cirrus/src/api/webdav.rs 抄） ----------
+const MAX_WEBDAV_USERS = 64
+
+/** 子用户响应体：不回传密码，只给 password_set */
+function webdavUserView(u) {
+  return { id: u.id, name: u.name, root: u.root, read_only: u.read_only, password_set: u.password_set }
+}
+
+/** 登录名：trim 后非空、不含冒号、与主账号及全部子用户大小写不敏感地唯一 */
+function validateUserName(raw, excludeId) {
+  const name = String(raw ?? '').trim()
+  if (!name) return { error: '用户名不能为空' }
+  if (name.includes(':')) return { error: '用户名不能包含冒号' }
+  const lower = name.toLowerCase()
+  const clash =
+    webdav.username.toLowerCase() === lower ||
+    webdav.users.some((u) => u.id !== excludeId && u.name.toLowerCase() === lower)
+  if (clash) return { error: '用户名已存在' }
+  return { name }
+}
+
+/** 根目录：以 / 开头，合并多余 /、去尾 /，拒绝 . / .. 段 */
+function normalizeRoot(raw) {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed.startsWith('/')) return { error: '根目录必须以 / 开头' }
+  const segments = []
+  for (const seg of trimmed.split('/')) {
+    if (!seg) continue
+    if (seg === '.' || seg === '..') return { error: '根目录不能包含 . 或 .. 段' }
+    segments.push(seg)
+  }
+  return { root: segments.length ? `/${segments.join('/')}` : '/' }
+}
+
+/** 与现有子用户不冲突的 8 位小写字母数字 id */
+function freshUserId() {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  for (;;) {
+    let id = ''
+    for (let i = 0; i < 8; i++) id += alphabet[Math.floor(Math.random() * alphabet.length)]
+    if (webdav.users.every((u) => u.id !== id)) return id
+  }
+}
+
+// ---------- 远程访问（内存状态，默认全部关闭） ----------
+const remote = {
+  enabled: false,
+  listen: 'loopback',
+  allowed_ips: [],
+  allowed_hosts: [],
+  password_set: false,
+}
+function remoteStatus() {
+  return { ...remote }
+}
+
+/** 白名单 IP 项：合法 IPv4 / IPv6 地址或 CIDR（掩码按地址族限范围） */
+function validIpOrCidr(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return false
+  const slash = s.indexOf('/')
+  if (slash !== s.lastIndexOf('/')) return false
+  const ip = slash === -1 ? s : s.slice(0, slash)
+  const v4 = isIPv4(ip)
+  const v6 = isIPv6(ip)
+  if (!v4 && !v6) return false
+  if (slash === -1) return true
+  const maskText = s.slice(slash + 1)
+  if (!/^\d+$/.test(maskText)) return false
+  const mask = Number(maskText)
+  return v4 ? mask <= 32 : mask <= 128
+}
+
+/** 白名单域名项：合法主机名（字母 / 数字 / - / .，不带 scheme、路径、端口） */
+function validHost(raw) {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (!s || s.length > 253) return false
+  // 逐段字母数字开头结尾、中间可含 -；拒绝空段、scheme、路径、端口
+  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(s)
 }
 
 // ---------- 应用设置 / 同步任务（内存状态） ----------
@@ -720,6 +804,90 @@ const server = createServer(async (req, res) => {
       webdav.username = String(body.username ?? '')
       if (typeof body.password === 'string' && body.password) webdav.password_set = true
       return ok(res, webdavStatus())
+    }
+    // 子用户：PUT /api/system/webdav 不感知 users（落盘原样保留），这里独立增删改
+    if (p === '/api/system/webdav/users' && req.method === 'POST') {
+      if (webdav.users.length >= MAX_WEBDAV_USERS) return bad(res, 400, `子用户最多 ${MAX_WEBDAV_USERS} 个`)
+      const body = await readJson(req)
+      if (!String(body.password ?? '')) return bad(res, 400, '密码不能为空')
+      const v = validateUserName(body.name, null)
+      if (v.error) return bad(res, 400, v.error)
+      const r = normalizeRoot(body.root ?? '/')
+      if (r.error) return bad(res, 400, r.error)
+      const user = {
+        id: freshUserId(),
+        name: v.name,
+        password_set: true,
+        root: r.root,
+        read_only: Boolean(body.read_only),
+      }
+      webdav.users.push(user)
+      return ok(res, webdavUserView(user))
+    }
+    const webdavUserMatch = p.match(/^\/api\/system\/webdav\/users\/([^/]+)$/)
+    if (webdavUserMatch) {
+      const user = webdav.users.find((u) => u.id === webdavUserMatch[1])
+      if (!user) return bad(res, 404, '子用户不存在')
+      if (req.method === 'PUT') {
+        const body = await readJson(req)
+        let name = user.name
+        if (body.name !== undefined && body.name !== null) {
+          const v = validateUserName(body.name, user.id)
+          if (v.error) return bad(res, 400, v.error)
+          name = v.name
+        }
+        let root = user.root
+        if (body.root !== undefined && body.root !== null) {
+          const r = normalizeRoot(body.root)
+          if (r.error) return bad(res, 400, r.error)
+          root = r.root
+        }
+        user.name = name
+        user.root = root
+        if (typeof body.read_only === 'boolean') user.read_only = body.read_only
+        // 省略 / 空串 = 不改密码
+        if (typeof body.password === 'string' && body.password) user.password_set = true
+        return ok(res, webdavUserView(user))
+      }
+      if (req.method === 'DELETE') {
+        webdav.users.splice(webdav.users.indexOf(user), 1)
+        return ok(res, { ok: true })
+      }
+    }
+    // ---------- 远程访问（校验失败时不改动内存状态） ----------
+    if (p === '/api/system/remote' && req.method === 'GET') return ok(res, remoteStatus())
+    if (p === '/api/system/remote' && req.method === 'PUT') {
+      const body = await readJson(req)
+      if (
+        body.listen !== undefined &&
+        body.listen !== null &&
+        body.listen !== 'loopback' &&
+        body.listen !== 'public'
+      ) {
+        return bad(res, 400, '监听地址无效')
+      }
+      if (!Array.isArray(body.allowed_ips)) return bad(res, 400, '白名单 IP 无效')
+      if (body.allowed_ips.length > 64) return bad(res, 400, '白名单 IP 最多 64 项')
+      const ips = body.allowed_ips.map(String).map((s) => s.trim()).filter(Boolean)
+      for (const it of ips) if (!validIpOrCidr(it)) return bad(res, 400, `白名单 IP 含无效项：${it}`)
+      if (!Array.isArray(body.allowed_hosts)) return bad(res, 400, '白名单域名无效')
+      if (body.allowed_hosts.length > 64) return bad(res, 400, '白名单域名最多 64 项')
+      const hosts = body.allowed_hosts.map(String).map((s) => s.trim().toLowerCase()).filter(Boolean)
+      for (const it of hosts) if (!validHost(it)) return bad(res, 400, `白名单域名含无效项：${it}`)
+      const listen = body.listen ?? remote.listen
+      const enabled = Boolean(body.enabled)
+      const hasPassword =
+        remote.password_set || (typeof body.password === 'string' && body.password !== '')
+      if (enabled && !hasPassword) return bad(res, 400, '开启远程访问需要先设置访问密码')
+      if (enabled && listen === 'public' && !ips.length && !hosts.length) {
+        return bad(res, 400, '公网访问需要先填写白名单 IP 或域名')
+      }
+      remote.enabled = enabled
+      if (listen === 'loopback' || listen === 'public') remote.listen = listen
+      remote.allowed_ips = ips
+      remote.allowed_hosts = hosts
+      if (typeof body.password === 'string' && body.password) remote.password_set = true
+      return ok(res, remoteStatus())
     }
     // ---------- 缩略图 / 预览 ----------
     // 缩略图：按 path 哈希色相的 SVG 占位（预览接口行为保持不变）

@@ -152,10 +152,11 @@ await new Promise((r) => setTimeout(r, 400))
 results.settingsVisible = await page.evaluate(() => document.body.innerText.includes('玻璃模糊强度'))
 await page.screenshot({ path: shot('settings') })
 
-// 9–14. 回归六节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页
-// （实现在 verify-regressions.mjs）。各节跑在独立的隐身上下文里：预置的 localStorage 与
-// 请求拦截都随上下文一起销毁，不影响上面各节、也不会漏到下一遍运行。
+// 9–17. 回归九节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 子用户管理 + 远程访问设置 +
+// 远程会话隐藏本机入口（未设 CIRRUS_VERIFY_REMOTE_BASE 时该节跳过、零计数）
+// （实现在 verify-regressions.mjs / verify-regressions-remote.mjs）。各节跑在独立的隐身上下文里：
+// 预置的 localStorage 与请求拦截都随上下文一起销毁，不影响上面各节、也不会漏到下一遍运行。
 const regression = await runRegressionChecks({ browser, check, errors })
 results.pickerChecks = regression.picker
 results.pinsChecks = regression.pins
@@ -163,6 +164,9 @@ results.transferChecks = regression.transfers
 results.escStackChecks = regression.escStack
 results.uploadChecks = regression.upload
 results.viewsChecks = regression.views
+results.webdavUserChecks = regression.webdavUsers
+results.remoteChecks = regression.remote
+results.remoteEntryChecks = regression.remoteEntries
 
 await browser.close()
 
@@ -185,5 +189,8 @@ const failed =
   results.transferChecks.failed > 0 ||
   results.escStackChecks.failed > 0 ||
   results.uploadChecks.failed > 0 ||
-  results.viewsChecks.failed > 0
+  results.viewsChecks.failed > 0 ||
+  results.webdavUserChecks.failed > 0 ||
+  results.remoteChecks.failed > 0 ||
+  results.remoteEntryChecks.failed > 0
 process.exit(failed ? 1 : 0)

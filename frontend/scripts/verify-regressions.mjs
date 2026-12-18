@@ -1,5 +1,6 @@
-// 无头回归六节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页。
+// 无头回归九节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 子用户管理 + 远程访问设置
+// + 远程会话隐藏本机入口（第九节在 verify-regressions-remote.mjs，设了 CIRRUS_VERIFY_REMOTE_BASE 才跑）。
 // 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
 //
 // 手法：对页面拦截 /api/files/list，用一棵假目录树应答（延迟可控，用来模拟慢网），
@@ -12,6 +13,8 @@
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+// 第九节（远程会话隐藏本机入口）单独成文件：它需要一个「主机名不是回环名」的前端地址
+import { remoteSection as remoteEntriesSection } from './verify-regressions-remote.mjs'
 
 // 页面地址：默认 vite dev(5173)；可用 CIRRUS_VERIFY_BASE 指向别的前端端口（去掉末尾多余的 /）
 const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace(/\/+$/, '')
@@ -111,13 +114,17 @@ async function waitFor(snap, pred, label, timeout = 15000) {
 
 // 新页面的运行时错误并进 verify.mjs 的 errors（参与最终退出码）；
 // pageerror 另报一条 FAIL 检查，失败时在逐项输出里可见。
-function wireErrors(page, tag, hit, errors) {
+// opts.ignore4xx：负向校验用例会故意收到 4xx 应答，浏览器把非 2xx 响应当作资源错误打进
+// console——这类已知噪音不计入全局失败。
+function wireErrors(page, tag, hit, errors, opts = {}) {
   page.on('pageerror', (err) => {
     errors.push(`[pageerror][${tag}] ${String(err.message ?? err).slice(0, 200)}`)
     hit(`${tag}：页面没有未捕获的异常`, false, String(err).slice(0, 160))
   })
   page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(`[console.error][${tag}] ${msg.text()}`)
+    if (msg.type() !== 'error') return
+    if (opts.ignore4xx && /Failed to load resource.*status of 4\d\d/.test(msg.text())) return
+    errors.push(`[console.error][${tag}] ${msg.text()}`)
   })
 }
 
@@ -663,8 +670,9 @@ async function transfersSection(browser, check, errors) {
 // ---------- 第四节：叠放弹窗的 Esc ----------
 // 曾经的 bug：同步任务编辑器上叠开「选择云端文件夹」后按 Esc，两层一起关。
 // 现在的约定：Esc 只关最上面一层，再按一次才关下一层（判定在 GlassModal 的弹窗栈）。
-// 界面上真实存在的两层组合就是这一处（编辑器是视图级弹窗，选择器是 dialogs store 的
-// 弹窗；store 同一时间只放一个弹窗，store 弹窗之间叠不开，属性上再开确认框并不存在）。
+// 界面上真实存在的两层组合：同步任务编辑器（视图级弹窗）+ 选择器（dialogs store 的
+// 弹窗），以及设置页的子用户对话框 + 选择器（dialogs 栈里叠的两层 store 弹窗，
+// 见第七节）。
 async function escStackSection(browser, check, errors) {
   console.log('—— 回归：叠放弹窗的 Esc ——')
   let total = 0
@@ -1809,7 +1817,595 @@ async function viewsSection(browser, check, errors) {
   return { total, failed }
 }
 
-// 入口：依次跑六节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
+// ---------- 第七节：WebDAV 子用户管理（SettingsView / WebdavUserDialog） ----------
+// 对 mock 验证设置页子用户的增删改全流程（mock 的子用户是内存态，重启即清空）：
+// - 用例里的名字带随机后缀：连跑两遍互不冲突，残留也不会让下一遍的重名断言误判；
+// - 重名 / 空密码的负向用例会真的收到 400，wireErrors 的 ignore4xx 把这类资源错误
+//   当预期噪音过滤；
+// - 节末按名字前缀清理本节创建的用户（走接口），成败不影响断言。
+async function webdavUsersSection(browser, check, errors) {
+  console.log('—— 回归：WebDAV 子用户管理 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, 'WebDAV子用户', hit, errors, { ignore4xx: true })
+
+    const suffix = Math.random().toString(36).slice(2, 8)
+    const alice = `wdtest-a-${suffix}`
+    const bob = `wdtest-b-${suffix}`
+    const prefix = 'wdtest-'
+
+    // WebDAV 卡片 + 弹窗栈状态快照。顶层弹窗 = div.z-[70] 的最后一个（Teleport 按打开顺序 append）。
+    // rows 是卡片里的等宽名字 span；locks 数带 title="只读" 的锁形 svg。
+    const snap = () =>
+      page.evaluate(() => {
+        const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
+        )
+        return {
+          titles: modals.map((m) => m.querySelector('h2')?.textContent.trim() ?? null),
+          cardExists: !!card,
+          addBtn: card
+            ? [...card.querySelectorAll('button')].some(
+                (b) => b.textContent.replace(/\s+/g, ' ').trim() === '添加子用户',
+              )
+            : false,
+          rows: card ? [...card.querySelectorAll('span.font-mono')].map((s) => s.textContent.trim()) : [],
+          locks: card ? card.querySelectorAll('svg[title="只读"]').length : 0,
+          cardText: card ? card.textContent.replace(/\s+/g, '') : '',
+          emptyHint: card ? card.textContent.includes('没有子用户') : false,
+        }
+      })
+
+    // 找 WebDAV 卡片里的按钮（按去空白后的文字）并点击
+    async function cardButton(text) {
+      const ok = await page.evaluate((t) => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
+        )
+        const btn = card
+          ? [...card.querySelectorAll('button')].find(
+              (b) => b.textContent.replace(/\s+/g, ' ').trim() === t,
+            )
+          : null
+        if (!btn) return false
+        btn.click()
+        return true
+      }, text)
+      if (!ok) throw new Error(`卡片里找不到按钮：${text}`)
+    }
+
+    // 在顶层弹窗里点按钮（按文字或 title 找）
+    async function modalButton(text) {
+      const ok = await page.evaluate((t) => {
+        const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
+        const m = modals[modals.length - 1]
+        const btn = m
+          ? [...m.querySelectorAll('button')].find(
+              (b) => b.textContent.replace(/\s+/g, ' ').trim() === t || b.title === t,
+            )
+          : null
+        if (!btn) return false
+        btn.click()
+        return true
+      }, text)
+      if (!ok) throw new Error(`弹窗里找不到按钮：${text}`)
+    }
+
+    // 填顶层弹窗的表单：null 的字段不动（顺序：名称 / 密码 / 根文件夹 + 只读勾选）
+    async function fillModal(fields) {
+      await page.evaluate((f) => {
+        const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
+        const m = modals[modals.length - 1]
+        const texts = [...m.querySelectorAll('input[type="text"]')]
+        const set = (el, val) => {
+          el.value = val
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        if (f.name !== null) set(texts[0], f.name)
+        if (f.password !== null) set(m.querySelector('input[type="password"]'), f.password)
+        if (f.root !== null) set(texts[1], f.root)
+        if (f.readOnly !== null) {
+          const cb = m.querySelector('input[type="checkbox"]')
+          if (cb.checked !== f.readOnly) cb.click()
+        }
+      }, fields)
+    }
+
+    // 点某一行（按用户名找）行尾的 icon-btn（title = 编辑 / 删除）
+    async function rowButton(userName, title) {
+      const ok = await page.evaluate(([n, t]) => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
+        )
+        const span = card
+          ? [...card.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n)
+          : null
+        const btn = span
+          ? [...span.closest('div').querySelectorAll('button')].find((b) => b.title === t)
+          : null
+        if (!btn) return false
+        btn.click()
+        return true
+      }, [userName, title])
+      if (!ok) throw new Error(`行 ${userName} 里找不到按钮：${title}`)
+    }
+
+    // 顶层确认框的标题与正文段落（message + detail）
+    const confirmSnap = () =>
+      page.evaluate(() => {
+        const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
+        const m = modals[modals.length - 1]
+        return {
+          title: m?.querySelector('h2')?.textContent.trim() ?? null,
+          ps: [...(m?.querySelectorAll('p') ?? [])].map((p) => p.textContent.trim()),
+        }
+      })
+
+    const openAdd = () => cardButton('添加子用户')
+
+    // 清理：删掉本节创建的测试用户（按名字前缀），尽力而为
+    async function cleanup() {
+      const n = await page.evaluate(async (p) => {
+        try {
+          const st = await fetch('/api/system/webdav').then((r) => r.json())
+          const ids = (st.users ?? []).filter((u) => u.name.startsWith(p)).map((u) => u.id)
+          for (const id of ids) {
+            await fetch(`/api/system/webdav/users/${id}`, { method: 'DELETE' })
+          }
+          return ids.length
+        } catch {
+          return -1
+        }
+      }, prefix)
+      console.log(`[清理] 删除测试子用户 ${n} 个`)
+    }
+
+    try {
+      // 进设置页，等 WebDAV 卡片出现
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await page.evaluate(() => {
+        const btn = document.querySelector('aside nav button[title="设置"]')
+        if (!btn) throw new Error('找不到侧栏入口：设置')
+        btn.click()
+      })
+      await waitFor(snap, (s) => s.cardExists && s.addBtn, '设置页 WebDAV 卡出现')
+      let s = await snap()
+      hit(
+        'W1 WebDAV 卡有「子用户」块与「添加子用户」，初始空态无列表行',
+        s.addBtn && s.emptyHint && s.rows.length === 0,
+        JSON.stringify(s),
+      )
+
+      // 添加：名称 / 密码 / 手输根文件夹 / 只读
+      await openAdd()
+      s = await waitFor(snap, (x) => x.titles.includes('添加子用户'), '添加对话框打开')
+      hit('W2 点「添加子用户」弹出对话框', s.titles.length === 1, JSON.stringify(s.titles))
+      await fillModal({ name: alice, password: 'pw-123456', root: '/相册/测试', readOnly: true })
+      await modalButton('保存')
+      s = await waitFor(snap, (x) => !x.titles.length && x.rows.includes(alice), '保存后列表出现该行')
+      hit(
+        'W3 保存成功：对话框关闭、列表出现该行',
+        !s.titles.length && s.rows.includes(alice) && !s.emptyHint,
+        JSON.stringify(s),
+      )
+      hit(
+        'W4 行内容：根文件夹路径与只读锁形图标',
+        s.locks === 1 && s.cardText.includes('/相册/测试'),
+        JSON.stringify(s),
+      )
+
+      // 编辑：预填 + 密码已设对勾；「选择」叠开选择器；Esc 只关选择器
+      await rowButton(alice, '编辑')
+      s = await waitFor(snap, (x) => x.titles.includes('编辑子用户'), '编辑对话框打开')
+      const prefill = await page.evaluate(() => {
+        const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
+        const m = modals[modals.length - 1]
+        const texts = [...m.querySelectorAll('input[type="text"]')]
+        return {
+          name: texts[0]?.value ?? null,
+          root: texts[1]?.value ?? null,
+          check: !!m.querySelector('div.relative > svg'),
+          readOnly: m.querySelector('input[type="checkbox"]')?.checked ?? null,
+        }
+      })
+      hit(
+        'W5 编辑对话框：名称与根文件夹预填、只读勾选、密码已设对勾',
+        s.titles.includes('编辑子用户') &&
+          prefill.name === alice &&
+          prefill.root === '/相册/测试' &&
+          prefill.readOnly === true &&
+          prefill.check,
+        JSON.stringify({ titles: s.titles, ...prefill }),
+      )
+      await modalButton('选择')
+      s = await waitFor(
+        snap,
+        (x) => x.titles.includes('选择云端文件夹') && x.titles.includes('编辑子用户'),
+        '选择器叠开',
+      )
+      hit(
+        'W6 「选择」叠开选择器：两层同时可见',
+        s.titles.join('|') === '编辑子用户|选择云端文件夹',
+        JSON.stringify(s.titles),
+      )
+      await page.screenshot({ path: tmpShot('webdav-user-picker.png') })
+      await page.keyboard.press('Escape')
+      s = await waitFor(
+        snap,
+        (x) => !x.titles.includes('选择云端文件夹') && x.titles.includes('编辑子用户'),
+        'Esc 关选择器',
+      )
+      hit(
+        'W7 Esc 只关选择器：编辑对话框还在',
+        s.titles.length === 1 && s.titles[0] === '编辑子用户',
+        JSON.stringify(s.titles),
+      )
+
+      // 去掉只读 → 保存：锁形图标消失
+      await fillModal({ name: null, password: null, root: null, readOnly: false })
+      await modalButton('保存')
+      s = await waitFor(snap, (x) => !x.titles.length && x.rows.includes(alice) && x.locks === 0, '编辑保存完成')
+      hit(
+        'W8 去掉只读保存：对话框关闭、行还在、锁图标消失',
+        !s.titles.length && s.rows.includes(alice) && s.locks === 0,
+        JSON.stringify(s),
+      )
+
+      // 负向一：重名（大小写变体）被拒
+      const rowsBefore = s.rows.length
+      await openAdd()
+      await waitFor(snap, (x) => x.titles.includes('添加子用户'), '重开添加对话框')
+      const variant = alice.toUpperCase()
+      await fillModal({ name: variant, password: 'pw-123456', root: '/', readOnly: false })
+      await modalButton('保存')
+      await page.waitForFunction(() => document.body.innerText.includes('用户名已存在'), { timeout: 5000 })
+      s = await snap()
+      hit(
+        'W9 重名（大小写变体）被拒：对话框没关、行数不变',
+        s.titles.includes('添加子用户') && s.rows.length === rowsBefore && !s.rows.includes(variant),
+        JSON.stringify({ titles: s.titles, rows: s.rows }),
+      )
+
+      // 负向二：密码为空被拒
+      await fillModal({ name: bob, password: '', root: '/文档', readOnly: false })
+      await modalButton('保存')
+      await page.waitForFunction(() => document.body.innerText.includes('密码不能为空'), { timeout: 5000 })
+      s = await snap()
+      hit(
+        'W10 密码为空被拒：对话框没关、行数不变',
+        s.titles.includes('添加子用户') && s.rows.length === rowsBefore,
+        JSON.stringify({ titles: s.titles, rows: s.rows }),
+      )
+      await modalButton('取消')
+      s = await waitFor(snap, (x) => !x.titles.length, '关掉添加对话框')
+
+      // 新建第二个子用户（可写），随后删除它
+      await openAdd()
+      await waitFor(snap, (x) => x.titles.includes('添加子用户'), '再开添加对话框')
+      await fillModal({ name: bob, password: 'pw-654321', root: '/文档', readOnly: false })
+      await modalButton('保存')
+      s = await waitFor(snap, (x) => !x.titles.length && x.rows.includes(bob), '第二个子用户出现')
+      hit(
+        'W11 新建第二个子用户成功',
+        !s.titles.length && s.rows.length === rowsBefore + 1 && s.rows.includes(bob),
+        JSON.stringify(s),
+      )
+
+      await rowButton(bob, '删除')
+      await waitFor(snap, (x) => x.titles.includes('删除子用户'), '删除确认框打开')
+      const cs = await confirmSnap()
+      hit(
+        'W12 确认框文案：标题、正文、补充说明',
+        cs.title === '删除子用户' &&
+          cs.ps[0] === `删除子用户「${bob}」？` &&
+          cs.ps[1] === '持有该账号的客户端将无法登录。',
+        JSON.stringify(cs),
+      )
+      await page.screenshot({ path: tmpShot('webdav-user-confirm.png') })
+      await modalButton('删除')
+      s = await waitFor(snap, (x) => !x.titles.length && !x.rows.includes(bob), '删除完成')
+      hit('W13 确认后行消失，其余行不受影响', !s.rows.includes(bob) && s.rows.includes(alice), JSON.stringify(s))
+
+      // 取消删除：行还在
+      await rowButton(alice, '删除')
+      await waitFor(snap, (x) => x.titles.includes('删除子用户'), '删除确认框再开')
+      await page.keyboard.press('Escape')
+      s = await waitFor(snap, (x) => !x.titles.length, '确认框取消')
+      hit('W14 取消删除：行还在', !s.titles.length && s.rows.includes(alice), JSON.stringify(s))
+    } catch (e) {
+      hit('脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('webdav-user-error.png') }).catch(() => {})
+    } finally {
+      await cleanup()
+    }
+  })
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
+// ---------- 第八节：远程访问设置（SettingsView 远程访问卡） ----------
+// 把页面请求里的 /api/system/remote 拦截成按契约应答的假后端，其余请求照常走 vite 代理。
+// 不直接对 mock 的原因：password_set 一旦置位无法经契约接口清除，连跑两遍时「无密码启用
+// 被拒」会失真；假后端随隐身上下文销毁，状态不残留（mock 实现本身另有手工核对）。
+// 浏览器的原生认证弹窗不在验证范围（假后端不返回 401）。
+
+// 假后端的白名单校验（照契约）：IPv4 四段式 / 含冒号的 IPv6 形态 + CIDR 掩码按地址族限范围
+function validIpOrCidrText(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return false
+  const slash = s.indexOf('/')
+  if (slash !== s.lastIndexOf('/')) return false
+  const ip = slash === -1 ? s : s.slice(0, slash)
+  const v4 = /^(?:\d{1,3})(?:\.\d{1,3}){3}$/.test(ip) && ip.split('.').every((n) => Number(n) <= 255)
+  const v6 = /^[0-9a-fA-F:]+$/.test(ip) && ip.includes(':')
+  if (!v4 && !v6) return false
+  if (slash === -1) return true
+  const maskText = s.slice(slash + 1)
+  if (!/^\d+$/.test(maskText)) return false
+  const mask = Number(maskText)
+  return v4 ? mask <= 32 : mask <= 128
+}
+
+// 假后端的域名校验（照契约）：合法主机名（字母 / 数字 / - / .，无 scheme、路径、端口）
+function validHostText(raw) {
+  const s = String(raw ?? '').trim().toLowerCase()
+  if (!s || s.length > 253) return false
+  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(s)
+}
+
+// 假远程后端：GET / PUT /api/system/remote，校验不通过 400 且状态不变（照契约）。
+// 返回 puts（每次 PUT 的请求体）供断言。
+function installFakeRemote(page) {
+  const state = { enabled: false, listen: 'loopback', allowed_ips: [], allowed_hosts: [], password_set: false }
+  const puts = []
+  page.setRequestInterception(true)
+  page.on('request', (req) => {
+    const url = new URL(req.url())
+    if (url.pathname !== '/api/system/remote') return req.continue()
+    const reply = (status, body) =>
+      req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (req.method() === 'GET') return setTimeout(() => reply(200, state), 60)
+    if (req.method() !== 'PUT') return reply(405, { code: 405, message: '方法不允许' })
+    let body
+    try {
+      body = JSON.parse(req.postData() ?? '{}')
+    } catch {
+      return reply(400, { code: 400, message: '请求体无效' })
+    }
+    puts.push(body)
+    if (
+      body.listen !== undefined &&
+      body.listen !== null &&
+      body.listen !== 'loopback' &&
+      body.listen !== 'public'
+    ) {
+      return reply(400, { code: 400, message: '监听地址无效' })
+    }
+    if (!Array.isArray(body.allowed_ips)) return reply(400, { code: 400, message: '白名单 IP 无效' })
+    if (body.allowed_ips.length > 64) return reply(400, { code: 400, message: '白名单 IP 最多 64 项' })
+    const ips = body.allowed_ips.map((s) => String(s).trim()).filter(Boolean)
+    for (const it of ips) {
+      if (!validIpOrCidrText(it)) return reply(400, { code: 400, message: `白名单 IP 含无效项：${it}` })
+    }
+    if (!Array.isArray(body.allowed_hosts)) return reply(400, { code: 400, message: '白名单域名无效' })
+    if (body.allowed_hosts.length > 64) return reply(400, { code: 400, message: '白名单域名最多 64 项' })
+    const hosts = body.allowed_hosts.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+    for (const it of hosts) {
+      if (!validHostText(it)) return reply(400, { code: 400, message: `白名单域名含无效项：${it}` })
+    }
+    const listen = body.listen ?? state.listen
+    const hasPassword = state.password_set || (typeof body.password === 'string' && body.password !== '')
+    if (body.enabled && !hasPassword) {
+      return reply(400, { code: 400, message: '开启远程访问需要先设置访问密码' })
+    }
+    if (body.enabled && listen === 'public' && !ips.length && !hosts.length) {
+      return reply(400, { code: 400, message: '公网访问需要先填写白名单 IP 或域名' })
+    }
+    state.enabled = Boolean(body.enabled)
+    if (listen === 'loopback' || listen === 'public') state.listen = listen
+    state.allowed_ips = ips
+    state.allowed_hosts = hosts
+    if (typeof body.password === 'string' && body.password) state.password_set = true
+    return reply(200, state)
+  })
+  return { state, puts }
+}
+
+async function remoteSection(browser, check, errors) {
+  console.log('—— 回归：远程访问设置 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '远程访问', hit, errors, { ignore4xx: true })
+    const fake = installFakeRemote(page)
+
+    // 远程访问卡快照
+    const cardOf = () =>
+      page.evaluate(() => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
+        )
+        if (!card) return null
+        const texts = [...card.querySelectorAll('textarea')]
+        return {
+          enabled: card.querySelector('input[type="checkbox"]')?.checked ?? null,
+          loopback: card.querySelector('input[type="radio"][value="loopback"]')?.checked ?? null,
+          public: card.querySelector('input[type="radio"][value="public"]')?.checked ?? null,
+          ips: texts[0]?.value ?? null,
+          hosts: texts[1]?.value ?? null,
+          check: !!card.querySelector('div.relative > svg'),
+          saveBtn: [...card.querySelectorAll('button')].some(
+            (b) => b.textContent.replace(/\s+/g, ' ').trim() === '保存',
+          ),
+          plainWarn: card.textContent.includes('公网访问为明文 HTTP'),
+          loopbackHint: card.textContent.includes('反向代理 / 穿透须透传 Host'),
+        }
+      })
+
+    // 卡内保存按钮
+    async function save() {
+      const ok = await page.evaluate(() => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
+        )
+        const btn = card
+          ? [...card.querySelectorAll('button')].find(
+              (b) => b.textContent.replace(/\s+/g, ' ').trim() === '保存',
+            )
+          : null
+        if (!btn) return false
+        btn.click()
+        return true
+      })
+      if (!ok) throw new Error('找不到保存按钮')
+    }
+
+    // 设置卡内控件：textarea 按下标配文本（null 不动），radio 指定 value 选中
+    async function fillCard({ ips = null, hosts = null, password = null, radio = null }) {
+      await page.evaluate((f) => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
+        )
+        const set = (el, val) => {
+          el.value = val
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        const texts = [...card.querySelectorAll('textarea')]
+        if (f.ips !== null) set(texts[0], f.ips)
+        if (f.hosts !== null) set(texts[1], f.hosts)
+        if (f.password !== null) set(card.querySelector('input[type="password"]'), f.password)
+        if (f.radio !== null) card.querySelector(`input[type="radio"][value="${f.radio}"]`).click()
+      }, { ips, hosts, password, radio })
+    }
+
+    // 等卡里出现指定文案（错误框 / 提醒条）
+    const waitCardText = (text) =>
+      page.waitForFunction(
+        (t) => {
+          const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+            [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
+          )
+          return card?.textContent.includes(t) ?? false
+        },
+        { timeout: 5000 },
+        text,
+      ).then(() => true)
+
+    // 假后端当前状态（页面上下文里 fetch，走拦截）
+    const backendState = () =>
+      page.evaluate(() => fetch('/api/system/remote').then((r) => r.json()))
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await page.evaluate(() => {
+        const btn = document.querySelector('aside nav button[title="设置"]')
+        if (!btn) throw new Error('找不到侧栏入口：设置')
+        btn.click()
+      })
+      await waitFor(cardOf, (c) => c && c.saveBtn, '远程访问卡出现')
+      let c = await cardOf()
+      hit(
+        'R1 设置页有「远程访问」卡：启用、监听两选项、两个多行框、密码框、保存按钮',
+        c.enabled === false &&
+          c.loopback === true &&
+          c.public === false &&
+          c.ips === '' &&
+          c.hosts === '' &&
+          !c.check &&
+          c.saveBtn,
+        JSON.stringify(c),
+      )
+
+      // 勾「启用」直接保存：没有密码，被拒
+      await page.evaluate(() => {
+        const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
+          [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
+        )
+        card.querySelector('input[type="checkbox"]').click()
+      })
+      await save()
+      await waitCardText('开启远程访问需要先设置访问密码', '错误框出现')
+      const st2 = await backendState()
+      hit(
+        'R2 无密码启用被拒：错误显示在卡里、后端 enabled 仍为 false',
+        st2.enabled === false && fake.puts.length === 1,
+        JSON.stringify({ st: st2, puts: fake.puts.length }),
+      )
+
+      // 填密码 + 白名单域名，保持「仅本机」：保存成功
+      await fillCard({ password: 'pw-123456', hosts: 'cirrus.example.com' })
+      await save()
+      c = await waitFor(cardOf, (x) => x && x.check && x.loopbackHint, '保存成功出现对勾')
+      const st4 = await backendState()
+      hit(
+        'R3 填密码与域名保存成功：enabled=true、password_set=true、域名入白名单、对勾、淡色提醒条',
+        st4.enabled === true &&
+          st4.password_set === true &&
+          st4.allowed_hosts.join() === 'cirrus.example.com' &&
+          c.check &&
+          c.loopbackHint &&
+          !c.plainWarn,
+        JSON.stringify({ st: st4, check: c.check }),
+      )
+
+      // 白名单 IP 填非法值：被拒，后端白名单不变
+      await fillCard({ ips: '999.1.1.1' })
+      await save()
+      await waitCardText('白名单 IP 含无效项', '非法 IP 错误框出现')
+      const st5 = await backendState()
+      hit(
+        'R4 非法 IP 被拒：错误显示在卡里、后端白名单 IP 仍为空',
+        st5.allowed_ips.length === 0,
+        JSON.stringify(st5),
+      )
+
+      // 切「公网」并清空两个白名单：被拒
+      await fillCard({ ips: '', hosts: '', radio: 'public' })
+      await save()
+      await waitCardText('公网访问需要先填写白名单', '空白名单错误框出现')
+      const st6 = await backendState()
+      hit(
+        'R5 公网且白名单全空被拒：错误显示在卡里、后端 listen 仍为 loopback',
+        st6.listen === 'loopback',
+        JSON.stringify(st6),
+      )
+
+      // 填一条合法 IP：保存成功
+      await fillCard({ ips: '203.0.113.7' })
+      await save()
+      c = await waitFor(cardOf, (x) => x && x.plainWarn, '公网保存成功')
+      const st7 = await backendState()
+      hit(
+        'R6 合法 IP 保存成功：listen=public、IP 入白名单、卡内出现明文 HTTP 提醒',
+        st7.listen === 'public' && st7.allowed_ips.join() === '203.0.113.7' && c.plainWarn,
+        JSON.stringify(st7),
+      )
+    } catch (e) {
+      hit('脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('remote-error.png') }).catch(() => {})
+    }
+  })
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
+// 入口：依次跑九节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
   const pins = await pinsSection(browser, check, errors)
@@ -1817,5 +2413,8 @@ export async function runRegressionChecks({ browser, check, errors }) {
   const escStack = await escStackSection(browser, check, errors)
   const upload = await uploadSection(browser, check, errors)
   const views = await viewsSection(browser, check, errors)
-  return { picker, pins, transfers, escStack, upload, views }
+  const webdavUsers = await webdavUsersSection(browser, check, errors)
+  const remote = await remoteSection(browser, check, errors)
+  const remoteEntries = await remoteEntriesSection({ browser, check, errors })
+  return { picker, pins, transfers, escStack, upload, views, webdavUsers, remote, remoteEntries }
 }

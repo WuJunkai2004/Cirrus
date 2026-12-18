@@ -13,6 +13,7 @@ import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
 import { useUiStore } from '../../stores/ui'
 import { menuDivider, menuItem } from '../../utils/menu'
+import { isRemoteSession } from '../../utils/remote'
 import ThumbImg from '../explorer/ThumbImg.vue'
 
 const gallery = useGalleryStore()
@@ -68,7 +69,8 @@ function onMenu(e: MouseEvent, it: GalleryItem) {
   ctx.show(e, [
     menuItem('预览', Eye, () => open(it)),
     menuItem('下载', Download, () => void transfer.createDownload(it.path, it.name)),
-    menuItem('下载到…', FolderDown, () => void downloadTo(it)),
+    // 「下载到…」落盘到运行 Cirrus 那台电脑的本机文件夹，远程会话没有这个能力
+    ...(!isRemoteSession ? [menuItem('下载到…', FolderDown, () => void downloadTo(it))] : []),
     menuDivider(),
     menuItem('定位到文件夹', FolderSearch, () => locate(it)),
   ])

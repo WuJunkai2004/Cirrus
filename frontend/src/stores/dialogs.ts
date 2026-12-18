@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { FileItem, GalleryItem } from '../api/types'
+import type { FileItem, GalleryItem, WebdavUser } from '../api/types'
 
 export interface PromptRequest {
   kind: 'prompt'
@@ -18,6 +18,8 @@ export interface ConfirmRequest {
   kind: 'confirm'
   title: string
   message: string
+  /** 补充说明（淡色小字，排在 message 下面） */
+  detail?: string
   confirmText?: string
   danger?: boolean
   submit: () => Promise<void> | void
@@ -54,6 +56,15 @@ export interface UploadLocalRequest {
   remoteDir: string
 }
 
+/** WebDAV 子用户添加 / 编辑对话框请求 */
+export interface WebdavUserRequest {
+  kind: 'webdavUser'
+  /** 提供时为编辑该子用户；缺省 = 新建 */
+  user?: WebdavUser
+  /** 保存成功后回调（父级重拉设置，刷新 running / error / urls 与列表） */
+  saved: () => Promise<void> | void
+}
+
 export type DialogRequest =
   | PromptRequest
   | ConfirmRequest
@@ -61,15 +72,41 @@ export type DialogRequest =
   | PreviewRequest
   | UploadLocalRequest
   | PropsRequest
+  | WebdavUserRequest
+
+/** 栈条目：带自增 id 供叠放渲染时做 key（弹窗栈后开在上，Esc 只关栈顶） */
+interface DialogEntry {
+  id: number
+  req: DialogRequest
+}
+
+let dialogSeq = 0
 
 export const useDialogsStore = defineStore('dialogs', {
-  state: () => ({ current: null as DialogRequest | null }),
+  state: () => ({ stack: [] as DialogEntry[] }),
+  getters: {
+    /** 栈顶的请求；没有弹窗时为 null（旧的单弹窗语义，仍被 watch / 安全重载判定使用） */
+    current: (state): DialogRequest | null => state.stack[state.stack.length - 1]?.req ?? null,
+  },
   actions: {
+    /** 打开一层弹窗；已有弹窗时叠在上面 */
     open(req: DialogRequest) {
-      this.current = req
+      dialogSeq += 1
+      this.stack.push({ id: dialogSeq, req })
     },
-    close() {
-      this.current = null
+    /**
+     * 关掉弹窗。不带参数 = 关掉栈顶那层（按钮 / Esc 都只从栈顶发起）；
+     * 传入请求 = 只关掉持有该请求的那一层。**异步操作做完后的收尾必须用后一种**：
+     * 操作在途时这层弹窗可能已经被 Esc 关掉、栈顶换了人，直接弹栈顶会误关别的弹窗。
+     * 请求已不在栈里时什么都不做。
+     */
+    close(req?: DialogRequest) {
+      if (!req) {
+        this.stack.pop()
+        return
+      }
+      const index = this.stack.findIndex((entry) => entry.req === req)
+      if (index >= 0) this.stack.splice(index, 1)
     },
   },
 })

@@ -107,7 +107,8 @@ async function submit() {
   const target = selected.value ? joinDir(entriesDir.value, selected.value) : dir.value
   try {
     await props.req.submit(target)
-    dialogs.close()
+    // 收尾只关自己这一层（同 ConfirmDialog）
+    dialogs.close(props.req)
   } catch {
     /* toast 已由 client 处理；保持选择器打开便于重选 */
   }

@@ -54,11 +54,41 @@ export interface WebdavStatus {
   port: number
   username: string
   password_set: boolean
+  /** 子用户（登录名 + 密码 + 根文件夹 + 只读） */
+  users: WebdavUser[]
   running: boolean
   /** 最近一次启停失败的原因 */
   error: string | null
   /** 运行中时可用的访问地址；没运行为空数组 */
   urls: string[]
+}
+
+/** 子用户的单项形态（不回传密码，只给 password_set） */
+export interface WebdavUser {
+  id: string
+  name: string
+  /** 根目录（云盘路径，`/` = 整个云盘） */
+  root: string
+  read_only: boolean
+  password_set: boolean
+}
+
+export interface WebdavUserCreateRequest {
+  name: string
+  password: string
+  /** 缺省 = `/` */
+  root?: string
+  /** 缺省 = 可写 */
+  read_only?: boolean
+}
+
+export interface WebdavUserUpdateRequest {
+  /** 省略 = 不改 */
+  name?: string
+  /** 省略 / 空串 = 不改密码 */
+  password?: string
+  root?: string
+  read_only?: boolean
 }
 
 export interface WebdavSetRequest {
@@ -69,6 +99,28 @@ export interface WebdavSetRequest {
   username: string
   /** 省略 / 空串 = 不改密码；非空 = 设置新密码 */
   password?: string
+}
+
+/** `GET /api/system/remote`：远程访问的设置与状态（默认全部关闭） */
+export interface RemoteStatus {
+  enabled: boolean
+  /** 监听地址：仅本机 / 公网 */
+  listen: 'loopback' | 'public'
+  /** 白名单 IP（IPv4 / IPv6 地址或 CIDR） */
+  allowed_ips: string[]
+  /** 白名单域名（合法主机名，小写） */
+  allowed_hosts: string[]
+  password_set: boolean
+}
+
+export interface RemoteSetRequest {
+  enabled: boolean
+  /** 省略 = 不改 */
+  listen?: 'loopback' | 'public'
+  allowed_ips: string[]
+  allowed_hosts: string[]
+  /** 省略 / null / 空串 = 不改密码；非空 = 设置新密码 */
+  password?: string | null
 }
 
 export type TransferStatus = string

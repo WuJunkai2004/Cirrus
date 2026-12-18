@@ -6,6 +6,7 @@ import type { SyncDirection, SyncPlan, SyncSchedule, SyncTaskDef, SyncTaskView }
 import { useDialogsStore } from '../../stores/dialogs'
 import { useSyncTasksStore } from '../../stores/syncTasks'
 import { useToastStore } from '../../stores/toast'
+import { isRemoteSession } from '../../utils/remote'
 import GlassModal from '../common/GlassModal.vue'
 import SyncPlanPreview from './SyncPlanPreview.vue'
 
@@ -223,7 +224,8 @@ async function executePlan() {
             class="input input-sm h-7 min-h-0 flex-1 rounded-[0.625rem] font-mono text-xs"
             placeholder="D:\data"
           />
-          <button class="btn btn-ghost btn-sm h-7 min-h-0 rounded-[0.625rem] px-2" @click="chooseLocal">
+          <!-- 「选择」弹的是运行 Cirrus 那台电脑的系统对话框，远程会话里不出现；路径仍可手输 -->
+          <button v-if="!isRemoteSession" class="btn btn-ghost btn-sm h-7 min-h-0 rounded-[0.625rem] px-2" @click="chooseLocal">
             <FolderOpen :size="14" />
             选择
           </button>

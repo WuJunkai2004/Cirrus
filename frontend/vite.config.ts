@@ -5,10 +5,16 @@ import { VitePWA } from 'vite-plugin-pwa'
 
 // 开发后端地址；可用 CIRRUS_API_TARGET 环境变量切到 mock server（scripts/mock-server.mjs, 13901）
 const apiTarget = process.env.CIRRUS_API_TARGET ?? 'http://127.0.0.1:13900'
+// dev 服务器绑定的地址；默认回环。冒烟的「远程会话隐藏本机入口」一节要用第二个 dev 服务器
+// 模拟「非本机来源」，以 CIRRUS_VITE_HOST=127.0.0.2 启动（回环别名，不暴露到局域网）。
+const host = process.env.CIRRUS_VITE_HOST ?? '127.0.0.1'
 
 export default defineConfig({
   // 嵌入 exe 后以相对路径加载资源
   base: './',
+  // 两个 dev 服务器（127.0.0.1 与 127.0.0.2）若共用 node_modules/.vite，依赖预优化会互相
+  // 覆盖——浏览器加载到两份 pinia，首屏直接起不来（"no active Pinia"）。host 不同就分开缓存。
+  cacheDir: host === '127.0.0.1' ? 'node_modules/.vite' : `node_modules/.vite-${host}`,
   plugins: [
     vue(),
     tailwindcss(),
@@ -44,7 +50,7 @@ export default defineConfig({
     }),
   ],
   server: {
-    host: '127.0.0.1',
+    host,
     port: 5173,
     proxy: {
       '/api': {

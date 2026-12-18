@@ -34,7 +34,7 @@ import type { FileItem } from '../../api/types'
 import { hasOpenModal } from '../common/modalStack'
 import { useClipStore } from '../../stores/clip'
 import { useContextMenuStore } from '../../stores/context'
-import { useDialogsStore } from '../../stores/dialogs'
+import { useDialogsStore, type ConfirmRequest } from '../../stores/dialogs'
 import { useDirsStore } from '../../stores/dirs'
 import { useLabelsStore } from '../../stores/labels'
 import { usePinsStore } from '../../stores/pins'
@@ -55,6 +55,7 @@ import { formatBytes } from '../../utils/format'
 import { colorMenuItem, pinMenuItem } from '../../utils/itemMenu'
 import { menuDivider, menuSubmenu, menuItem, type MenuItem } from '../../utils/menu'
 import { basename, joinPath } from '../../utils/path'
+import { isRemoteSession } from '../../utils/remote'
 import Breadcrumb from './Breadcrumb.vue'
 import CommandBar from './CommandBar.vue'
 import FileGrid from './FileGrid.vue'
@@ -538,16 +539,7 @@ async function performCopy(sources: string[], dir: string): Promise<boolean> {
     // 冲突 → 询问是否覆盖；对话框被取消按失败处理
     return await new Promise<boolean>((resolve) => {
       let settled = false
-      const stop = watch(
-        () => dialogs.current,
-        (cur) => {
-          if (cur || settled) return
-          settled = true
-          stop()
-          resolve(false)
-        },
-      )
-      dialogs.open({
+      const request: ConfirmRequest = {
         kind: 'confirm',
         title: '目标存在同名文件',
         message: '是否覆盖目标目录中的同名文件？',
@@ -557,7 +549,19 @@ async function performCopy(sources: string[], dir: string): Promise<boolean> {
           stop()
           resolve(await copyOnce(sources, dir, true))
         },
-      })
+      }
+      const stop = watch(
+        // 这一层的确认框离开弹窗栈 = 被取消（Esc / 取消按钮）。不看整个栈是否清空：
+        // 弹窗是栈，底下可能还压着别的弹窗。
+        () => dialogs.stack.some((entry) => entry.req === request),
+        (shown) => {
+          if (shown || settled) return
+          settled = true
+          stop()
+          resolve(false)
+        },
+      )
+      dialogs.open(request)
     })
   }
 }
@@ -633,7 +637,10 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
       ? menuItem('预览', Eye, () => dialogs.open({ kind: 'preview', item: single, path: full }))
       : menuItem('打开', FolderOpen, single ? () => openItem(single) : undefined, { disabled: !single }),
     menuItem('下载', Download, () => downloadTargets(targets)),
-    menuItem('下载到…', HardDriveDownload, () => void downloadToTargets(targets)),
+    // 「下载到…」落盘到运行 Cirrus 那台电脑的本机文件夹，远程会话没有这个能力
+    ...(!isRemoteSession
+      ? [menuItem('下载到…', HardDriveDownload, () => void downloadToTargets(targets))]
+      : []),
     ...(pinItem ? [pinItem] : []),
     ...(colorItem ? [colorItem] : []),
     menuDivider(),
@@ -662,8 +669,13 @@ function buildBlankMenu(): MenuItem[] {
     menuDivider(),
     menuSubmenu('新建', FolderPlus, [
       menuItem('文件夹', FolderPlus, newFolder),
-      menuItem('上传文件', HardDriveUpload, () => void pickAndUploadFiles()),
-      menuItem('上传文件夹', FolderOpen, () => void pickAndUploadFolder()),
+      // 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现
+      ...(!isRemoteSession
+        ? [
+            menuItem('上传文件', HardDriveUpload, () => void pickAndUploadFiles()),
+            menuItem('上传文件夹', FolderOpen, () => void pickAndUploadFolder()),
+          ]
+        : []),
     ]),
     menuDivider(),
     menuSubmenu('排序方式', ArrowUpDown, [
@@ -790,11 +802,12 @@ async function pasteFromSystemClipboard() {
       void startUpload(files.map((f) => ({ file: f })), false)
       return
     }
-    if (text && looksLikeLocalPath(text)) {
+    // 本机路径上传只在本机会话可用；远程会话里像本机路径的文本不处理
+    if (!isRemoteSession && text && looksLikeLocalPath(text)) {
       dialogs.open({ kind: 'uploadLocal', localPaths: [text.trim()], remoteDir: props.state.path })
       return
     }
-    toast.info('剪贴板中没有可上传的文件或本地路径')
+    toast.info(isRemoteSession ? '剪贴板中没有可上传的文件' : '剪贴板中没有可上传的文件或本地路径')
   } catch {
     toast.info('无法读取剪贴板，请直接按 Ctrl+V 粘贴')
   }
@@ -809,8 +822,10 @@ function onWindowPaste(e: ClipboardEvent) {
   if (!dt) return
   const files = Array.from(dt.files ?? [])
   const text = (dt.getData('text/plain') ?? '').trim()
+  // 本机路径上传只在本机会话可用：远程会话里像本机路径的文本不算可上传内容
+  const pathText = !isRemoteSession && !!text && looksLikeLocalPath(text)
   // 系统剪贴板没有可上传内容时不拦，留给内部剪贴板兜底（armInternalPaste）
-  if (!files.length && !(text && looksLikeLocalPath(text))) return
+  if (!files.length && !pathText) return
   pastePending = false
   const active = document.activeElement
   if (

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { AppWindow, Check, Copy, Database, Download, LoaderCircle, LogOut, Moon, Monitor, Network, Palette, Power, Sun, Trash2, User } from 'lucide-vue-next'
+import { AppWindow, Check, Copy, Database, Download, Globe, LoaderCircle, Lock, LogOut, Moon, Monitor, Network, Palette, Pencil, Plus, Power, Sun, Trash2, User } from 'lucide-vue-next'
 import { systemApi } from '../../api/system'
-import type { AppSettings, SystemInfo, WebdavStatus, WebdavSetRequest } from '../../api/types'
+import type { AppSettings, SystemInfo, WebdavStatus, WebdavSetRequest, WebdavUser, RemoteStatus, RemoteSetRequest } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore, type ThemeMode } from '../../stores/settings'
 import { useDialogsStore } from '../../stores/dialogs'
@@ -215,10 +215,103 @@ async function copyWebdavUrl(url: string) {
   }
 }
 
+/** 打开添加 / 编辑子用户对话框（user 缺省 = 新建）；保存成功后重拉设置刷新状态 */
+function openUserDialog(user?: WebdavUser) {
+  dialogs.open({
+    kind: 'webdavUser',
+    user,
+    saved: () => loadWebdav(),
+  })
+}
+
+function deleteUser(u: WebdavUser) {
+  dialogs.open({
+    kind: 'confirm',
+    title: '删除子用户',
+    message: `删除子用户「${u.name}」？`,
+    detail: '持有该账号的客户端将无法登录。',
+    confirmText: '删除',
+    danger: true,
+    submit: async () => {
+      await systemApi.deleteWebdavUser(u.id)
+      await loadWebdav()
+    },
+  })
+}
+
+// ---------- 远程访问 ----------
+const remote = ref<RemoteStatus | null>(null)
+const remoteLoading = ref(true)
+const remoteSaving = ref(false)
+const remoteEnabled = ref(false)
+const remoteListen = ref<'loopback' | 'public'>('loopback')
+const remoteIps = ref('')
+const remoteHosts = ref('')
+const remotePassword = ref('')
+/** 保存失败的原因（client 已 toast，卡里同时展示） */
+const remoteError = ref('')
+
+/** 多行文本 → 白名单数组：按行拆、去空白、丢空行 */
+function splitLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+/** 数组 → 多行文本 */
+function joinLines(items: string[] | undefined): string {
+  return (items ?? []).join('\n')
+}
+
+function adoptRemote(r: RemoteStatus) {
+  remote.value = r
+  remoteEnabled.value = r.enabled
+  remoteListen.value = r.listen
+  remoteIps.value = joinLines(r.allowed_ips)
+  remoteHosts.value = joinLines(r.allowed_hosts)
+  remotePassword.value = ''
+}
+
+async function loadRemote() {
+  remoteLoading.value = true
+  remoteError.value = ''
+  try {
+    adoptRemote(await systemApi.remote())
+  } catch {
+    remote.value = null
+  } finally {
+    remoteLoading.value = false
+  }
+}
+
+/** 密码留空 = 不改；校验失败 client 已弹 toast，原因同时显示在卡里 */
+async function saveRemote() {
+  if (!remote.value) return
+  remoteSaving.value = true
+  remoteError.value = ''
+  try {
+    const body: RemoteSetRequest = {
+      enabled: remoteEnabled.value,
+      listen: remoteListen.value,
+      allowed_ips: splitLines(remoteIps.value),
+      allowed_hosts: splitLines(remoteHosts.value),
+    }
+    if (remotePassword.value) body.password = remotePassword.value
+    adoptRemote(await systemApi.setRemote(body))
+    toast.success('已保存')
+  } catch (e) {
+    remoteError.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    remoteSaving.value = false
+  }
+}
+
 onMounted(() => {
   loadInfo()
   loadAppSettings()
   loadWebdav()
+  loadRemote()
   // 进入设置页时静默刷新账号状态：token 可能刚被后台自动续期
   void auth.refresh(true)
 })
@@ -520,6 +613,140 @@ function logout() {
               @click="saveWebdav"
             >
               <LoaderCircle v-if="wdSaving" :size="14" class="animate-spin" />
+              保存
+            </button>
+          </div>
+
+          <!-- 子用户：独立的登录账号，不受上面的「启用」影响（没启用服务也能先建） -->
+          <div class="mt-4 border-t border-base-border pt-4">
+            <div class="flex items-center justify-between">
+              <div class="text-xs text-dim">子用户</div>
+              <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="openUserDialog()">
+                <Plus :size="14" />
+                添加子用户
+              </button>
+            </div>
+            <div v-if="!wd.users.length" class="mt-2 text-xs text-faint">没有子用户</div>
+            <div v-else class="mt-1 space-y-0.5">
+              <div
+                v-for="u in wd.users"
+                :key="u.id"
+                class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors duration-200 hover:bg-base-content/3"
+              >
+                <span class="min-w-0 truncate font-mono">{{ u.name }}</span>
+                <span class="ml-auto min-w-0 truncate text-faint" :title="u.root">{{ u.root }}</span>
+                <Lock v-if="u.read_only" :size="13" class="shrink-0 text-faint" title="只读" />
+                <button class="icon-btn h-6 w-6" title="编辑" @click="openUserDialog(u)">
+                  <Pencil :size="13" />
+                </button>
+                <button class="icon-btn h-6 w-6" title="删除" @click="deleteUser(u)">
+                  <Trash2 :size="13" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </template>
+      </section>
+
+      <!-- 远程访问 -->
+      <section class="cirrus-glass rounded-2xl p-5">
+        <h2 class="flex items-center gap-2 text-sm font-semibold">
+          <Globe :size="16" class="text-primary" />
+          远程访问
+        </h2>
+        <div v-if="remoteLoading" class="mt-3 flex items-center gap-2 text-xs text-faint">
+          <LoaderCircle :size="13" class="animate-spin" />
+          读取设置…
+        </div>
+        <div v-else-if="!remote" class="mt-3 text-xs text-faint">后端不可达</div>
+        <template v-else>
+          <div class="mt-3 flex flex-col gap-2 text-xs">
+            <label class="flex items-center gap-2">
+              <input v-model="remoteEnabled" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
+              启用
+            </label>
+            <div :class="remoteEnabled ? '' : 'opacity-50'">
+              <div class="text-xs text-dim">监听</div>
+              <div class="mt-1 flex items-center gap-4">
+                <label class="flex items-center gap-2">
+                  <input
+                    v-model="remoteListen"
+                    type="radio"
+                    value="loopback"
+                    class="radio radio-sm radio-primary"
+                    :disabled="!remoteEnabled"
+                  />
+                  仅本机
+                </label>
+                <label class="flex items-center gap-2">
+                  <input
+                    v-model="remoteListen"
+                    type="radio"
+                    value="public"
+                    class="radio radio-sm radio-primary"
+                    :disabled="!remoteEnabled"
+                  />
+                  公网
+                </label>
+              </div>
+            </div>
+            <div>
+              <div class="text-xs text-dim">白名单 IP</div>
+              <textarea
+                v-model="remoteIps"
+                rows="3"
+                placeholder="每行一个 IP 或网段"
+                class="textarea textarea-sm mt-1 w-full resize-y rounded-[0.625rem] font-mono text-xs"
+              ></textarea>
+            </div>
+            <div>
+              <div class="text-xs text-dim">白名单域名</div>
+              <textarea
+                v-model="remoteHosts"
+                rows="3"
+                placeholder="每行一个域名"
+                class="textarea textarea-sm mt-1 w-full resize-y rounded-[0.625rem] font-mono text-xs"
+              ></textarea>
+            </div>
+            <div>
+              <div class="text-xs text-dim">访问密码</div>
+              <div class="relative mt-1">
+                <input
+                  v-model="remotePassword"
+                  type="password"
+                  autocomplete="new-password"
+                  class="input input-sm h-7 min-h-0 w-full rounded-[0.625rem] text-xs"
+                />
+                <Check
+                  v-if="remote.password_set"
+                  :size="14"
+                  class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-success"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-if="remoteEnabled && remoteListen === 'public'"
+            class="mt-3 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning"
+          >
+            公网访问为明文 HTTP
+          </div>
+          <div v-else-if="remoteEnabled" class="mt-3 rounded-xl bg-base-content/3 px-3 py-2 text-xs text-dim">
+            反向代理 / 穿透须透传 Host
+          </div>
+
+          <div v-if="remoteError" class="mt-3 rounded-xl bg-error/10 px-3 py-2 text-xs break-all text-error">
+            {{ remoteError }}
+          </div>
+
+          <div class="mt-4 flex justify-end">
+            <button
+              class="btn btn-primary btn-sm rounded-[0.625rem]"
+              :disabled="remoteSaving || !remote"
+              @click="saveRemote"
+            >
+              <LoaderCircle v-if="remoteSaving" :size="14" class="animate-spin" />
               保存
             </button>
           </div>
