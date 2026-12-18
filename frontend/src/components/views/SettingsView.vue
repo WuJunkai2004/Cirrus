@@ -500,9 +500,9 @@ function logout() {
         <div v-else-if="!wd" class="mt-3 text-xs text-faint">后端不可达</div>
         <template v-else>
           <div class="mt-3 flex flex-col gap-2 text-xs">
-            <label class="flex items-center gap-2">
-              <input v-model="wdEnabled" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
-              启用
+            <label class="flex items-center justify-between gap-3">
+              <span>启用</span>
+              <input v-model="wdEnabled" type="checkbox" class="toggle toggle-primary toggle-sm" />
             </label>
           </div>
 
@@ -576,9 +576,9 @@ function logout() {
         <div v-else-if="!remote" class="mt-3 text-xs text-faint">后端不可达</div>
         <template v-else>
           <div class="mt-3 flex flex-col gap-2 text-xs">
-            <label class="flex items-center gap-2">
-              <input v-model="remoteEnabled" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
-              启用
+            <label class="flex items-center justify-between gap-3">
+              <span>启用</span>
+              <input v-model="remoteEnabled" type="checkbox" class="toggle toggle-primary toggle-sm" />
             </label>
             <div>
               <div class="text-xs text-dim">白名单 IP</div>
