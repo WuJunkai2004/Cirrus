@@ -31,7 +31,7 @@
 - [ ] 按上表重排 `SettingsView.vue`（现在的六个 `<section class="cirrus-glass rounded-2xl p-5">` + `<h2>`）。只动视图层：`api/system.ts`、`stores/settings.ts`、`useInstallPrompt` 等接口不变，后端不动
 - [ ] 行式布局：布尔项用开关，枚举用下拉或分段，数字 / 文本右对齐定宽；滑块行「标签 + 当前值」在上、滑块占满；提示条只在相关时出现在所属行下方（现在「公网访问为明文 HTTP」是整卡一条）
 - [ ] 两个待对齐的小取舍（动手前用一次选择题问清，见下「需要用户定」）
-- [ ] 冒烟探针按新结构重写：`verify-regressions.mjs` 的「WebDAV 账号管理」（W 系列 22 项）与「远程访问设置」（R 系列 7 项）现在靠 `h2` 的文字找卡；`verify.mjs` 的基础界面节、`diag-ui.mjs` 的设置页截图同理。重做后这些探针不报错、只会空转
+- [ ] 冒烟探针按新结构重写：`verify-regressions.mjs` 的「WebDAV 账号管理」（W 系列 22 项）与「远程访问设置」（R 系列 13 项）现在靠 `h2` 的文字找卡；`verify.mjs` 的基础界面节、`diag-ui.mjs` 的设置页截图同理。重做后这些探针不报错、只会空转
 - [ ] 文案改动要三处同步：界面分组名 / 开关名改了，`mock-server.mjs` 的 400 文案与冒烟的按字匹配要跟着；后端文案是否改见下
 
 ### 需要用户定（动手前问一次）
@@ -45,15 +45,15 @@
   - 应用：通知开关（`'Notification' in window` 才显示）、开机自启、启动时打开窗口（托盘不可用的平台隐藏）、安装应用（`useInstallPrompt` 可用时）、退出；`setAppSetting` 失败回弹。
   - 外观：背景图（选图 / 关闭）、主题三选、玻璃模糊 / 透明度两个滑块。
   - 账号：手机号、到期时间、退出登录。
-  - WebDAV：启用 + 保存、地址列表（`urls`，点击复制）、账号区块（添加 / 编辑 / 删除）。
-  - 远程访问：启用、白名单 IP / 域名（多行框）、访问密码、开启时的明文 HTTP 提醒、错误框、保存。
+  - WebDAV：启用（switch）+ 保存、地址列表（`urls`，点击复制）、账号区块（添加 / 编辑 / 删除）。
+  - 远程访问：启用（switch）、白名单 IP / 域名（标签式输入 `components/common/TagInput.vue`，探针锚点 `data-tag-input`）、访问密码、开启时的明文 HTTP 提醒、错误框、保存。
   - 系统：版本、端口、缓存目录、日志、清空缓存；页脚一行「仅监听 127.0.0.1」。
 - 探针：`verify-regressions.mjs` 的 `webdavUsersSection` / `remoteSection`（`[...s.querySelectorAll('h2')].some(h => h.textContent.trim() === 'WebDAV' / '远程访问')` 再取所在的 `.cirrus-glass`）；`diag-ui.mjs` 的设置页截图。
 - mock（`scripts/mock-server.mjs`）的设置页接口不用动：`/api/system/webdav`、`/api/system/webdav/users*`、`/api/system/remote`、`/api/system/settings`、`/api/system/info` 都已是新契约。
 
 ### 已识别的坑（动手前先看）
 
-1. **探针别再靠文案找分组**。重做后分组标题可能不是 `h2`，一个卡片里也可能有多组。给每个分组加一个稳定的锚点（如 `data-settings-group="network"`），探针按锚点定位、再在组内按控件类型找；文案只用来做「显示对不对」的断言。
+1. **探针别再靠文案找分组**。重做后分组标题可能不是 `h2`，一个卡片里也可能有多组。给每个分组加一个稳定的锚点（如 `data-settings-group="network"`），探针按锚点定位、再在组内按控件类型找；文案只用来做「显示对不对」的断言。（远程访问卡的两个标签框已经有锚点 `data-tag-input`，照这个做；布尔项统一用 switch，第 1 轮收尾时两张卡已经换过。）
 2. **W / R 两节是有状态的**（会临时开关 mock 里的服务、增删账号，结束时恢复），连跑两遍确认不互相带偏；上轮的做法是每节各起一个隐身上下文、把接口拦截成假后端。
 3. **弹窗是栈**：WebDAV 的「添加账号」上会叠开「选择云端文件夹」，异步收尾要 `dialogs.close(props.req)`，这条在重做时容易随着组件拆分被弄丢。
 4. **设置卡保存被拒（400）后的回读回弹**：`setAppSetting` 与 `saveRemote` 各有一套，冒烟里有断言；重做时保留行为与断言。换绑失败（500）的前端分支至今没有自动化用例（mock 不返回 500，见 `todo.md` 候选池）。
@@ -63,7 +63,7 @@
 
 ### 验收
 
-- `vue-tsc` 零报错（`noUnusedLocals` / `noUnusedParameters`），冒烟全绿（两遍），W / R 两节的项数不比现在少（22 + 7），另加「七个分组都在、顺序正确、页脚那行不在」的护栏。
+- `vue-tsc` 零报错（`noUnusedLocals` / `noUnusedParameters`），冒烟全绿（两遍），W / R 两节的项数不比现在少（22 + 13），另加「七个分组都在、顺序正确、页脚那行不在」的护栏。
 - 截图验收：窄窗口与宽窗口各一张（行式布局在窄宽度下要能看）。
 - 窗口自更新后请用户亲手过一遍（用户在意一眼能看出的瑕疵）。
 
