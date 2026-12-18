@@ -11,6 +11,7 @@ import { useUiStore } from '../../stores/ui'
 import { useInstallPrompt } from '../../composables/useInstallPrompt'
 import { downscaleImage } from '../../utils/image'
 import { formatTime } from '../../utils/format'
+import TagInput from '../common/TagInput.vue'
 
 const settings = useSettingsStore()
 const auth = useAuthStore()
@@ -226,30 +227,18 @@ const remote = ref<RemoteStatus | null>(null)
 const remoteLoading = ref(true)
 const remoteSaving = ref(false)
 const remoteEnabled = ref(false)
-const remoteIps = ref('')
-const remoteHosts = ref('')
+const remoteIps = ref<string[]>([])
+const remoteHosts = ref<string[]>([])
 const remotePassword = ref('')
 /** 保存失败的原因（client 已 toast，卡里同时展示） */
 const remoteError = ref('')
 
-/** 多行文本 → 白名单数组：按行拆、去空白、丢空行 */
-function splitLines(text: string): string[] {
-  return text
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean)
-}
-
-/** 数组 → 多行文本 */
-function joinLines(items: string[] | undefined): string {
-  return (items ?? []).join('\n')
-}
-
 function adoptRemote(r: RemoteStatus) {
   remote.value = r
   remoteEnabled.value = r.enabled
-  remoteIps.value = joinLines(r.allowed_ips)
-  remoteHosts.value = joinLines(r.allowed_hosts)
+  // 拷贝一份：TagInput 按不可变约定发新数组，不与后端返回共享引用
+  remoteIps.value = [...(r.allowed_ips ?? [])]
+  remoteHosts.value = [...(r.allowed_hosts ?? [])]
   remotePassword.value = ''
 }
 
@@ -273,8 +262,8 @@ async function saveRemote() {
   try {
     const body: RemoteSetRequest = {
       enabled: remoteEnabled.value,
-      allowed_ips: splitLines(remoteIps.value),
-      allowed_hosts: splitLines(remoteHosts.value),
+      allowed_ips: remoteIps.value,
+      allowed_hosts: remoteHosts.value,
     }
     if (remotePassword.value) body.password = remotePassword.value
     adoptRemote(await systemApi.setRemote(body))
@@ -582,21 +571,11 @@ function logout() {
             </label>
             <div>
               <div class="text-xs text-dim">白名单 IP</div>
-              <textarea
-                v-model="remoteIps"
-                rows="3"
-                placeholder="每行一个 IP 或网段"
-                class="textarea textarea-sm mt-1 w-full resize-y rounded-[0.625rem] font-mono text-xs"
-              ></textarea>
+              <TagInput v-model="remoteIps" data-tag-input="ips" class="mt-1" />
             </div>
             <div>
               <div class="text-xs text-dim">白名单域名</div>
-              <textarea
-                v-model="remoteHosts"
-                rows="3"
-                placeholder="每行一个域名"
-                class="textarea textarea-sm mt-1 w-full resize-y rounded-[0.625rem] font-mono text-xs"
-              ></textarea>
+              <TagInput v-model="remoteHosts" data-tag-input="hosts" class="mt-1" />
             </div>
             <div>
               <div class="text-xs text-dim">访问密码</div>

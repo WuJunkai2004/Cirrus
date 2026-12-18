@@ -2463,6 +2463,7 @@ async function remoteSection(browser, check, errors) {
 
     // 远程访问卡快照；顺带抓 WebDAV 卡的地址列表（随假后端的 remote.enabled 联动）。
     // 地址项是 WebDAV 卡里 button 内的等宽 span；账号行的名字 span 不在 button 里，不会混入。
+    // 白名单读两个标签输入框（data-tag-input）里的胶囊（data-tag 原文）。
     const cardOf = () =>
       page.evaluate(() => {
         const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
@@ -2472,12 +2473,16 @@ async function remoteSection(browser, check, errors) {
           [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'WebDAV'),
         )
         if (!card) return null
-        const texts = [...card.querySelectorAll('textarea')]
+        const tags = (name) =>
+          [...card.querySelectorAll(`[data-tag-input="${name}"] [data-tag]`)].map((el) =>
+            el.getAttribute('data-tag'),
+          )
         return {
           enabled: card.querySelector('input[type="checkbox"]')?.checked ?? null,
           radios: card.querySelectorAll('input[type="radio"]').length,
-          ips: texts[0]?.value ?? null,
-          hosts: texts[1]?.value ?? null,
+          tagInputs: card.querySelectorAll('[data-tag-input]').length,
+          ips: tags('ips'),
+          hosts: tags('hosts'),
           check: !!card.querySelector('div.relative > svg'),
           saveBtn: [...card.querySelectorAll('button')].some(
             (b) => b.textContent.replace(/\s+/g, ' ').trim() === '保存',
@@ -2519,20 +2524,43 @@ async function remoteSection(browser, check, errors) {
       })
     }
 
-    // 设置卡内控件：textarea 按下标配文本（null 不动）
+    // 设置卡内控件：标签框先点掉所有 × 清空，再走组件的真实交互添加条目（传空串就是只清空）。
+    // 注意 input.value 赋值会被浏览器消毒剥掉换行，多行文本必须走 paste 路径（组件在
+    // paste 事件里拦住拆分）；不含分隔符的值走键入路径（派发 input，尾随逗号触发提交）。
+    // 点掉 × 之后等一拍再输入：emit 的更新要等 Vue 刷一轮才变回 props，同一拍里组件看到的
+    // 还是旧列表，会把刚删掉的条目又拼回去。
     async function fillCard({ ips = null, hosts = null, password = null }) {
-      await page.evaluate((f) => {
+      await page.evaluate(async (f) => {
         const card = [...document.querySelectorAll('section.cirrus-glass')].find((s) =>
           [...s.querySelectorAll('h2')].some((h) => h.textContent.trim() === '远程访问'),
         )
-        const set = (el, val) => {
-          el.value = val
+        const fill = async (name, val) => {
+          const box = card.querySelector(`[data-tag-input="${name}"]`)
+          if (!box) return
+          for (const btn of [...box.querySelectorAll('[data-tag-remove]')]) btn.click()
+          await new Promise((r) => setTimeout(r, 0))
+          if (val === '') return
+          const add = box.querySelector('[data-tag-add]')
+          if (/[,;\s]/.test(val)) {
+            // 多行 / 逗号分隔：模拟一次真实粘贴（组件在 paste 里整批拆分提交）
+            const dt = new DataTransfer()
+            dt.setData('text/plain', val)
+            add.dispatchEvent(
+              new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+            )
+          } else {
+            // 单条：等价于键入文本后敲一个分隔符
+            add.value = `${val},`
+            add.dispatchEvent(new Event('input', { bubbles: true }))
+          }
+        }
+        if (f.ips !== null) await fill('ips', f.ips)
+        if (f.hosts !== null) await fill('hosts', f.hosts)
+        if (f.password !== null) {
+          const el = card.querySelector('input[type="password"]')
+          el.value = f.password
           el.dispatchEvent(new Event('input', { bubbles: true }))
         }
-        const texts = [...card.querySelectorAll('textarea')]
-        if (f.ips !== null) set(texts[0], f.ips)
-        if (f.hosts !== null) set(texts[1], f.hosts)
-        if (f.password !== null) set(card.querySelector('input[type="password"]'), f.password)
       }, { ips, hosts, password })
     }
 
@@ -2580,11 +2608,12 @@ async function remoteSection(browser, check, errors) {
       await openSettings('远程访问卡出现')
       const c1 = await cardOf()
       hit(
-        'R1 设置页有「远程访问」卡：启用勾选、两个多行框、密码框、保存按钮；没有监听单选；WebDAV 地址只有回环一项',
+        'R1 设置页有「远程访问」卡：启用勾选、两个标签输入框（初始两条列表为空）、密码框、保存按钮；没有监听单选；WebDAV 地址只有回环一项',
         c1.enabled === false &&
           c1.radios === 0 &&
-          c1.ips === '' &&
-          c1.hosts === '' &&
+          c1.tagInputs === 2 &&
+          c1.ips.length === 0 &&
+          c1.hosts.length === 0 &&
           !c1.check &&
           c1.saveBtn &&
           !c1.plainWarn &&
@@ -2676,6 +2705,79 @@ async function remoteSection(browser, check, errors) {
           c8.davUrls?.length === 1 &&
           c8.davUrls[0].endsWith('/dav/'),
         JSON.stringify({ st: st8, before: c7.davUrls, after: c8.davUrls }),
+      )
+
+      // —— 标签输入框的行为（此时 enabled=false，保存不吃密码 / 白名单校验）——
+
+      // 粘贴多行 / 逗号分隔文本：一次加多条
+      await fillCard({ ips: '203.0.113.7\n198.51.100.0/24, 10.0.0.1' })
+      const t1 = await cardOf()
+      hit(
+        'R8 标签输入框收多行 / 逗号分隔文本：一次加三条，顺序与原文一致',
+        t1.ips.join() === '203.0.113.7,198.51.100.0/24,10.0.0.1',
+        JSON.stringify(t1),
+      )
+
+      // 重复条目只留一条（域名大小写不同也算重复），保留首个写法
+      await fillCard({ hosts: 'Loop.example.com, loop.EXAMPLE.com\napps.example.com, apps.example.com' })
+      const t2 = await cardOf()
+      hit(
+        'R9 标签输入框去重：完全重复与大小写不同都只留一条，保留首个写法',
+        t2.hosts.join() === 'Loop.example.com,apps.example.com' && t2.ips.length === 3,
+        JSON.stringify(t2),
+      )
+
+      // 添加框为空时退格删最后一条（真实键盘事件）
+      await page.focus('[data-tag-input="ips"] [data-tag-add]')
+      await page.keyboard.press('Backspace')
+      const t3 = await cardOf()
+      hit(
+        'R10 添加框为空按退格：删掉最后一条（10.0.0.1）',
+        t3.ips.join() === '203.0.113.7,198.51.100.0/24',
+        JSON.stringify(t3),
+      )
+
+      // × 删指定的一条（其余不动）
+      await page.evaluate(() => {
+        const capsule = [...document.querySelectorAll('[data-tag-input="ips"] [data-tag]')].find(
+          (el) => el.getAttribute('data-tag') === '203.0.113.7',
+        )
+        if (!capsule) throw new Error('找不到胶囊 203.0.113.7')
+        capsule.querySelector('[data-tag-remove]').click()
+      })
+      const t4 = await cardOf()
+      hit(
+        'R11 点胶囊上的 ×：只删那一条（203.0.113.7），其余保留',
+        t4.ips.join() === '198.51.100.0/24',
+        JSON.stringify(t4),
+      )
+
+      // 保存：请求体里 allowed_ips / allowed_hosts 必须是数组，内容与胶囊一致（大小写原样上报）
+      await save()
+      await waitFor(
+        cardOf,
+        (x) => x && x.hosts.length > 0 && x.hosts[0] === 'loop.example.com',
+        '保存成功回读（域名被后端小写化）',
+      )
+      const lastPut = fake.puts[fake.puts.length - 1]
+      hit(
+        'R12 保存请求体：allowed_ips / allowed_hosts 是数组，内容与胶囊一致',
+        Array.isArray(lastPut.allowed_ips) &&
+          Array.isArray(lastPut.allowed_hosts) &&
+          lastPut.allowed_ips.join() === '198.51.100.0/24' &&
+          lastPut.allowed_hosts.join() === 'Loop.example.com,apps.example.com',
+        JSON.stringify(lastPut),
+      )
+
+      // 切走再切回设置页：已有条目回显成胶囊（域名按后端小写化）
+      await reopenSettings()
+      const t6 = await cardOf()
+      hit(
+        'R13 保存后切走再切回设置页：已有条目回显成胶囊，与后端状态一致',
+        t6.tagInputs === 2 &&
+          t6.ips.join() === '198.51.100.0/24' &&
+          t6.hosts.join() === 'loop.example.com,apps.example.com',
+        JSON.stringify(t6),
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
