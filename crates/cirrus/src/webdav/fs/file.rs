@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::state::AppState;
 use crate::util;
 
-use super::meta::{ItemMeta, remote_path_of, resolve_seek};
+use super::meta::{ItemMeta, resolve_seek};
 use super::{cloud_call, fs_err_of, local_io_err, CloudFs};
 
 /// 云端忽略 Range 返回整文件时可接受的最大读取偏移：超过直接报错，不白拉流量。
@@ -105,7 +105,7 @@ impl CloudFs {
         path: &DavPath,
         options: OpenOptions,
     ) -> Result<CloudFile, FsError> {
-        let remote = remote_path_of(path);
+        let remote = self.remote_of(path);
         let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
         let existing = match self.lookup_str(&remote).await {
             Ok(meta) => Some(meta),

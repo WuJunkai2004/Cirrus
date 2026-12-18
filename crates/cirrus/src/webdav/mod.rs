@@ -10,6 +10,7 @@
 pub mod auth;
 pub mod fs;
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,17 +69,8 @@ pub async fn start(state: Arc<AppState>, settings: &WebdavSettings) -> Result<In
         .local_addr()
         .map_err(|e| format!("WebDAV 读取监听地址失败：{e}"))?;
 
-    let mut builder = DavHandler::builder()
-        .filesystem(fs::filesystem(Arc::clone(&state)))
-        .locksystem(FakeLs::new()) // Windows 映射网络盘需要 LOCK / UNLOCK 有处安放
-        .autoindex(false)
-        .read_buf_size(READ_BUF_SIZE);
-    if settings.read_only {
-        builder = builder.methods(method_set(true));
-    }
-    let dav = builder.build_handler();
-
-    let app = build_router(auth, dav);
+    let handlers = handlers_for(&state, settings);
+    let app = build_router(auth, handlers);
     let token = CancellationToken::new();
     let shutdown = token.clone();
     let task = tokio::spawn(async move {
@@ -170,16 +162,71 @@ fn is_lan_candidate(ip: &Ipv4Addr) -> bool {
         && o[0] < 240
 }
 
-/// WebDAV 专用路由：`fallback` 直接接 dav 处理器，外面两层中间件——认证，然后是
-/// [`harden`]（根目录保护 + 目录整体删除）。
+/// 每个可登录账号一个 dav 处理器：文件系统带着各自的根目录前缀，
+/// 只读账号在协议层就没有写方法。认证层解析出用户 id 后按它分发。
+#[derive(Clone)]
+struct UserHandlers {
+    /// 用户 id → 该账号的处理器（主账号也在里面，键是 [`auth::OWNER_USER_ID`]）。
+    map: Arc<HashMap<String, DavHandler>>,
+    /// 兜底处理器（主账号）：**只**给无凭据的 OPTIONS 用——认证层对它免凭据，
+    /// WebDAV 客户端用它探测服务器能力。其余请求拿不到可识别的 id 一律 401，
+    /// 绝不回退到这里（失败时的默认给最小权限）。
+    fallback: DavHandler,
+}
+
+/// 为一个账号构建 dav 处理器：`root` 是它的可见根目录（`/` = 整个云盘），
+/// `read_only` 为真时只挂浏览与下载所需的方法集。
+fn handler_for(state: &Arc<AppState>, root: &str, read_only: bool) -> DavHandler {
+    let mut builder = DavHandler::builder()
+        .filesystem(fs::filesystem(Arc::clone(state), root))
+        .locksystem(FakeLs::new()) // Windows 映射网络盘需要 LOCK / UNLOCK 有处安放
+        .autoindex(false)
+        .read_buf_size(READ_BUF_SIZE);
+    if read_only {
+        builder = builder.methods(method_set(true));
+    }
+    builder.build_handler()
+}
+
+/// 按设置为每个可登录账号各建一个处理器：主账号（根 `/`）+ 全部子用户。
+fn handlers_for(state: &Arc<AppState>, settings: &WebdavSettings) -> UserHandlers {
+    let owner = handler_for(state, "/", settings.read_only);
+    let mut map = HashMap::from([(auth::OWNER_USER_ID.to_string(), owner.clone())]);
+    for user in &settings.users {
+        map.insert(
+            user.id.clone(),
+            handler_for(state, &user.root, user.read_only),
+        );
+    }
+    UserHandlers {
+        fallback: owner,
+        map: Arc::new(map),
+    }
+}
+
+/// WebDAV 专用路由：`fallback` 里按认证解析出的用户 id 选 dav 处理器，
+/// 外面两层中间件——认证，然后是 [`harden`]（根目录保护 + 目录整体删除）。
+///
+/// `harden` 在分发层之上，对每个用户的根目录（DavPath `/`）同样生效：
+/// `DELETE /`、`COPY /x /` 这类请求到不了任何处理器就被拦下。
 ///
 /// 刻意不挂任何别的：没有静态资源、没有 `/api`，也不经过 `guard.rs`
 /// （对端不是浏览器，Host 校验会把所有 WebDAV 请求拦掉）。
-fn build_router(auth: Arc<auth::AuthState>, dav: DavHandler) -> Router {
+fn build_router(auth: Arc<auth::AuthState>, handlers: UserHandlers) -> Router {
     Router::new()
         .fallback(any(move |req: Request| {
-            let dav = dav.clone();
-            async move { dav.handle(req).await }
+            let handlers = handlers.clone();
+            async move {
+                // 认证层解析出的用户 id → 该用户的处理器。查不到时给最小权限：
+                // 只有免凭据的 OPTIONS 落到主账号的兜底处理器上，其余一律 401。
+                let id = req.extensions().get::<auth::AuthedUser>().map(|u| u.id.as_str());
+                let dav = match id.and_then(|id| handlers.map.get(id)) {
+                    Some(dav) => dav,
+                    None if req.method() == Method::OPTIONS => &handlers.fallback,
+                    None => return StatusCode::UNAUTHORIZED.into_response(),
+                };
+                dav.clone().handle(req).await.into_response()
+            }
         }))
         .layer(middleware::from_fn(harden))
         .layer(axum::middleware::from_fn_with_state(auth, auth::require_auth))
@@ -278,24 +325,83 @@ mod tests {
         format!("Basic {}", BASE64.encode(format!("{user}:{password}")))
     }
 
-    /// 测试用认证状态：凭据与真实设置同构（argon2 全进程只跑一次）。
-    fn test_auth() -> Arc<auth::AuthState> {
-        let settings = WebdavSettings {
+    /// 测试用的两份合法密码哈希（argon2 全测试进程只跑一次）。
+    fn sample_hashes() -> (String, String) {
+        static HASHES: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+        HASHES
+            .get_or_init(|| {
+                (
+                    auth::hash_password("secret").expect("hash_password"),
+                    auth::hash_password("sub-secret").expect("hash_password"),
+                )
+            })
+            .clone()
+    }
+
+    /// 测试用设置：凭据与真实设置同构。
+    fn test_settings() -> WebdavSettings {
+        WebdavSettings {
             enabled: true,
             port: 13980,
             username: "user".into(),
-            password_hash: auth::hash_password("secret").expect("hash_password"),
+            password_hash: sample_hashes().0,
+            users: Vec::new(),
             ..WebdavSettings::default()
-        };
-        Arc::new(auth::AuthState::new(&settings).expect("AuthState"))
+        }
+    }
+
+    fn test_auth() -> Arc<auth::AuthState> {
+        Arc::new(auth::AuthState::new(&test_settings()).expect("AuthState"))
+    }
+
+    /// 带一个子用户（`alice` / `sub-secret`，根 `/相册`）的测试设置。
+    fn settings_with_sub_user(read_only: bool) -> WebdavSettings {
+        WebdavSettings {
+            users: vec![crate::config::WebdavUser {
+                id: "subid001".into(),
+                name: "alice".into(),
+                password_hash: sample_hashes().1,
+                root: "/相册".into(),
+                read_only,
+            }],
+            ..test_settings()
+        }
+    }
+
+    /// 单处理器（无子用户）的处理器表：老用例与主账号单用户场景用。
+    fn bare_handlers(owner: DavHandler) -> UserHandlers {
+        UserHandlers {
+            map: Arc::new(HashMap::from([(
+                auth::OWNER_USER_ID.to_string(),
+                owner.clone(),
+            )])),
+            fallback: owner,
+        }
+    }
+
+    /// 主账号 + 一个子用户的处理器表（都不带文件系统，VoidFs 兜底）。
+    fn router_with_sub(settings: &WebdavSettings, sub_handler: DavHandler) -> Router {
+        let auth = Arc::new(auth::AuthState::new(settings).expect("AuthState"));
+        let main = DavHandler::builder()
+            .locksystem(FakeLs::new())
+            .build_handler();
+        build_router(
+            auth,
+            UserHandlers {
+                map: Arc::new(HashMap::from([
+                    (auth::OWNER_USER_ID.to_string(), main.clone()),
+                    ("subid001".to_string(), sub_handler),
+                ])),
+                fallback: main,
+            },
+        )
     }
 
     /// 与生产 [`build_router`] 同一条中间件链，但 dav 处理器不带文件系统
-    /// （`fs::filesystem` 由并行开发；缺省时 dav-server 用 VoidFs 兜底，
-    /// PROPFIND 返回错误状态但不 panic）。
+    /// （缺省时 dav-server 用 VoidFs 兜底，PROPFIND 返回错误状态但不 panic）。
     fn test_router(auth: Arc<auth::AuthState>) -> Router {
         let dav = DavHandler::builder().locksystem(FakeLs::new()).build_handler();
-        build_router(auth, dav)
+        build_router(auth, bare_handlers(dav))
     }
 
     /// 构造一个带 `ConnectInfo`（对端 127.0.0.1:50000）的请求，模拟
@@ -545,7 +651,7 @@ mod tests {
             .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
             .locksystem(FakeLs::new())
             .build_handler();
-        let response = build_router(test_auth(), dav)
+        let response = build_router(test_auth(), bare_handlers(dav))
             .oneshot(delete_request("/a/b/"))
             .await
             .expect("oneshot");
@@ -674,5 +780,174 @@ mod tests {
     async fn authenticated_delete_on_root_is_forbidden() {
         let response = send(test_auth(), "DELETE", Some(&basic("user", "secret"))).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    // ---------- 子用户：分发与根目录保护 ----------
+
+    /// 只读子用户：PUT 在协议层就没有（405，处理器根本没建写方法），
+    /// 浏览类请求照常进入处理器。
+    #[tokio::test]
+    async fn read_only_sub_user_has_no_write_methods() {
+        let settings = settings_with_sub_user(true);
+        let sub = DavHandler::builder()
+            .locksystem(FakeLs::new())
+            .methods(method_set(true))
+            .build_handler();
+        let router = router_with_sub(&settings, sub);
+        let peer_basic = basic("alice", "sub-secret");
+        // 只读子用户的 PUT → 405（不是认证问题）。
+        let mut request = HttpRequest::builder()
+            .method("PUT")
+            .uri("/x.txt")
+            .header(header::AUTHORIZATION, peer_basic.clone())
+            .body(Body::from("hi"))
+            .expect("构造请求");
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            50_000,
+        ))));
+        let response = router.clone().oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        // 同一请求走主账号 → 到得了处理器（VoidFs 兜底，不是 405）。
+        let mut request = HttpRequest::builder()
+            .method("PUT")
+            .uri("/x.txt")
+            .header(header::AUTHORIZATION, basic("user", "secret"))
+            .body(Body::from("hi"))
+            .expect("构造请求");
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            50_000,
+        ))));
+        let response = router.oneshot(request).await.expect("oneshot");
+        assert_ne!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// 子用户认证通过后被分发到自己的处理器；主账号同样可过认证。
+    #[tokio::test]
+    async fn dispatches_sub_user_to_its_own_handler() {
+        let settings = settings_with_sub_user(false);
+        let sub = DavHandler::builder().locksystem(FakeLs::new()).build_handler();
+        let router = router_with_sub(&settings, sub);
+        for (name, password) in [("alice", "sub-secret"), ("user", "secret")] {
+            let response = send_with_router(
+                &router,
+                "PROPFIND",
+                Some(&basic(name, password)),
+                "/",
+            )
+            .await;
+            assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+            assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
+        }
+    }
+
+    /// 失败时的默认给最小权限：处理器表里查不到认证出的用户 id 时，非 OPTIONS
+    /// 请求一律 401，绝不落到主账号的兜底处理器上；无凭据的 OPTIONS 仍交给兜底
+    /// 处理器（客户端用它探测能力）。
+    #[tokio::test]
+    async fn unknown_user_never_falls_back_to_owner_handler() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let owner = DavHandler::builder()
+            .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
+            .locksystem(FakeLs::new())
+            .build_handler();
+        let router = build_router(
+            test_auth(),
+            UserHandlers {
+                // 空表：连主账号的 id 都查不到。
+                map: Arc::new(HashMap::new()),
+                fallback: owner,
+            },
+        );
+        // 主账号凭据通过认证，但分发不到处理器 → 401，兜底处理器一次都没被碰。
+        let response = send_with_router(
+            &router,
+            "DELETE",
+            Some(&basic("user", "secret")),
+            "/a/b",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(calls.lock().unwrap().is_empty());
+        // 无凭据的 OPTIONS → 不是 401。
+        let response = send_with_router(&router, "OPTIONS", None, "/").await;
+        assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// `harden` 在分发层之上：子用户的根目录保护与「整体删除」照常生效——
+    /// `DELETE /`（= 它的根文件夹 `/相册`）403，`DELETE /a/b/` 只调一次 `remove_dir`。
+    #[tokio::test]
+    async fn harden_applies_to_sub_users() {
+        let settings = settings_with_sub_user(false);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sub = DavHandler::builder()
+            .filesystem(Box::new(RecordingFs { calls: Arc::clone(&calls) }))
+            .locksystem(FakeLs::new())
+            .build_handler();
+        let router = router_with_sub(&settings, sub);
+        let creds = basic("alice", "sub-secret");
+        // 根目录保护：DELETE / 与 COPY 到根目录都 403。
+        for (method, uri, headers) in [
+            ("DELETE", "/", &[] as &[(&'static str, String)]),
+            ("MKCOL", "/", &[]),
+            (
+                "MOVE",
+                "/a.txt",
+                &[("Destination", "http://h/".to_string())],
+            ),
+        ] {
+            let mut builder = HttpRequest::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, creds.clone());
+            for (name, value) in headers {
+                builder = builder.header(*name, value);
+            }
+            let mut request = builder.body(Body::empty()).expect("构造请求");
+            request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                50_000,
+            ))));
+            let response = router
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("oneshot");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        // 目录整体删除：Depth 被改写为 0，dav-server 只调一次 remove_dir。
+        let mut request = HttpRequest::builder()
+            .method("DELETE")
+            .uri("/a/b/")
+            .header(header::AUTHORIZATION, creds)
+            .body(Body::empty())
+            .expect("构造请求");
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            50_000,
+        ))));
+        let response = router.oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(*calls.lock().unwrap(), vec!["remove_dir /a/b".to_string()]);
+    }
+
+    /// 与 [`send`] 相同，但用指定的路由（分发测试用）。
+    async fn send_with_router(
+        router: &Router,
+        method: &'static str,
+        authorization: Option<&str>,
+        uri: &'static str,
+    ) -> Response {
+        let mut builder = HttpRequest::builder().method(method).uri(uri);
+        if let Some(value) = authorization {
+            builder = builder.header(header::AUTHORIZATION, value);
+        }
+        let mut request = builder.body(Body::empty()).expect("构造请求");
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            50_000,
+        ))));
+        router.clone().oneshot(request).await.expect("oneshot")
     }
 }

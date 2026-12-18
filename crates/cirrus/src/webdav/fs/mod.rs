@@ -1,6 +1,7 @@
 //! 云盘 → WebDAV 文件系统适配（实现 dav-server 的 `DavFileSystem` / `DavFile`）。
 //!
-//! WebDAV 根路径 `/` 对应云盘根目录。所有 cloud139 调用都经 `AppState::blocking`，
+//! WebDAV 根路径 `/` 对应文件系统的可见根目录（整个云盘，或某个子用户的
+//! 根文件夹，见 [`join_root`]）。所有 cloud139 调用都经 `AppState::blocking`，
 //! 写操作成功后必须 `state.invalidate_dirs(...)`，否则网页端会看到旧列表。
 //!
 //! - 本文件：[`CloudFs`]（目录级操作与路径解析）；
@@ -28,17 +29,51 @@ use file::{Staging, download_to_staging, upload_staged};
 use meta::{ItemMeta, remote_path_of};
 
 /// 构造挂在 WebDAV 处理器上的云盘文件系统。
-pub fn filesystem(state: Arc<AppState>) -> Box<dyn GuardedFileSystem<()>> {
-    Box::new(CloudFs { state })
+///
+/// `root` 是这个文件系统的可见根目录（云端路径，`/` 表示整个云盘）：
+/// 子用户看到的 `/` 就是它，拼出的任何云端路径都到不了它之上。
+pub fn filesystem(state: Arc<AppState>, root: &str) -> Box<dyn GuardedFileSystem<()>> {
+    Box::new(CloudFs {
+        state,
+        root: root.to_string(),
+    })
+}
+
+/// 把根目录前缀与 WebDAV 相对路径拼成云端路径（纯函数）。
+///
+/// `relative` 是 [`remote_path_of`] 的输出（dav-server 已解码并合并 `.` / `..`，
+/// 以 `/` 开头、无尾部斜杠），`root` 是设置里归一化过的根目录。`root == "/"`
+/// 时原样返回；否则保证结果恰好在根目录之内，不产生 `//` 也爬不出根目录。
+pub(super) fn join_root(root: &str, relative: &str) -> String {
+    let base = root.trim_end_matches('/');
+    let rel = relative.trim_matches('/');
+    if base.is_empty() {
+        // 整个云盘（根目录本身就是 `/`）。
+        if rel.is_empty() {
+            return "/".to_string();
+        }
+        return format!("/{rel}");
+    }
+    if rel.is_empty() {
+        return base.to_string();
+    }
+    format!("{base}/{rel}")
 }
 
 /// 云盘文件系统：无内部状态，靠 `AppState` 的共享客户端与目录列表缓存干活。
 #[derive(Clone)]
 pub struct CloudFs {
     pub(super) state: Arc<AppState>,
+    /// 可见根目录（云端路径，`/` 表示整个云盘）。
+    pub(super) root: String,
 }
 
 impl CloudFs {
+    /// DavPath → 云端路径：先按 dav-server 的规则归一化，再拼上根目录前缀。
+    pub(super) fn remote_of(&self, path: &DavPath) -> String {
+        join_root(&self.root, &remote_path_of(path))
+    }
+
     /// 解析云端路径的条目元数据；根目录返回合成的目录元数据。
     /// 库没有单条目 stat 接口，实现走「列父目录按名查找」。
     async fn lookup_str(&self, remote: &str) -> Result<ItemMeta, FsError> {
@@ -62,7 +97,7 @@ impl CloudFs {
     /// 删除（移入回收站）：文件与目录共用（dav-server 删目录时会先递归
     /// 删空子项，这里每次只面对单个条目；递归选项保底兜住残余子项）。
     async fn remove_entry(&self, path: &DavPath) -> Result<(), FsError> {
-        let remote = remote_path_of(path);
+        let remote = self.remote_of(path);
         if remote == "/" {
             return Err(FsError::Forbidden);
         }
@@ -291,7 +326,7 @@ impl DavFileSystem for CloudFs {
         _meta: ReadDirMeta,
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
         Box::pin(async move {
-            let remote = remote_path_of(path);
+            let remote = self.remote_of(path);
             // 无符号链接，Data 与 DataSymlink 语义相同，元数据直接随条目给出。
             let (_, items) = self
                 .state
@@ -309,7 +344,7 @@ impl DavFileSystem for CloudFs {
 
     fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
         Box::pin(async move {
-            let remote = remote_path_of(path);
+            let remote = self.remote_of(path);
             let meta = self.lookup_str(&remote).await?;
             Ok(Box::new(meta) as Box<dyn DavMetaData>)
         })
@@ -323,7 +358,7 @@ impl DavFileSystem for CloudFs {
 
     fn create_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
-            let remote = remote_path_of(path);
+            let remote = self.remote_of(path);
             if remote == "/" {
                 return Err(FsError::Forbidden);
             }
@@ -357,8 +392,8 @@ impl DavFileSystem for CloudFs {
 
     fn rename<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
-            let source = remote_path_of(from);
-            let target = remote_path_of(to);
+            let source = self.remote_of(from);
+            let target = self.remote_of(to);
             if source == "/" || target == "/" {
                 return Err(FsError::Forbidden);
             }
@@ -420,8 +455,8 @@ impl DavFileSystem for CloudFs {
 
     fn copy<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
-            let source = remote_path_of(from);
-            let target = remote_path_of(to);
+            let source = self.remote_of(from);
+            let target = self.remote_of(to);
             if source == "/" || target == "/" {
                 return Err(FsError::Forbidden);
             }
@@ -529,6 +564,72 @@ mod tests {
         // → GuardedFileSystem<()>）依赖这三个自动 trait，编译期守住。
         fn assert_ok<T: Clone + Send + Sync>() {}
         assert_ok::<CloudFs>();
+    }
+
+    // ---------- join_root：子用户根目录前缀的拼接 ----------
+
+    #[test]
+    fn join_root_maps_whole_cloud() {
+        // 根目录是 `/`：相对路径原样返回，不能拼出 `//a`。
+        assert_eq!(join_root("/", "/"), "/");
+        assert_eq!(join_root("/", "/a/b"), "/a/b");
+        assert_eq!(join_root("/", "a/b"), "/a/b");
+        // 输入带首尾斜杠也归一化。
+        assert_eq!(join_root("///", "/a/"), "/a");
+        assert_eq!(join_root("/", ""), "/");
+    }
+
+    #[test]
+    fn join_root_prefixes_sub_user_root() {
+        assert_eq!(join_root("/相册", "/"), "/相册");
+        assert_eq!(join_root("/相册", "/旅行/2026"), "/相册/旅行/2026");
+        // root 带尾部斜杠、relative 带首尾斜杠都不产生 `//`。
+        assert_eq!(join_root("/相册/", "/旅行/"), "/相册/旅行");
+        assert_eq!(join_root("/相册", ""), "/相册");
+    }
+
+    #[test]
+    fn join_root_never_climbs_above_root() {
+        // 锁住拼接的不变量：对 realistic 的相对路径（`remote_path_of` 的输出形态），
+        // 结果要么是根目录本身、要么在根目录之下。含 `..` 的输入到不了这里
+        // （dav-server 已归一化，见下一条测试）。
+        for root in ["/", "/相册", "/相册/旅行"] {
+            let prefix = format!("{}/", root.trim_end_matches('/'));
+            for relative in ["/", "/a", "/a/b", "/中文/文件.txt"] {
+                let joined = join_root(root, relative);
+                assert!(
+                    joined == root || joined.starts_with(&prefix),
+                    "root={root:?} relative={relative:?} 越出了根目录：{joined:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn join_root_via_davpath_stays_inside_root() {
+        // 走真实解析链：dav-server 归一化点段之后经 remote_path_of，再拼根目录。
+        // 爬回根目录的 `..`（`/../..`、`/a/../..`）在 `DavPath::new` 就被拒绝
+        // （ForbiddenPath → 400），到不了文件系统。注意 dav-server 的原始输入
+        // 只接受可打印 ASCII，真实请求里的中文是百分号编码。
+        assert!(DavPath::new("/../..").is_err());
+        assert!(DavPath::new("/a/../..").is_err());
+        // 解码后再判定：`/%2e%2e` 与 `..` 同罪，爬回根直接拒绝。
+        assert!(DavPath::new("/%2e%2e").is_err());
+        for raw in ["/", "/a/..", "/%E6%97%85%E8%A1%8C/../%E6%97%85%E8%A1%8C/a.txt"] {
+            let dav = DavPath::new(raw).expect("DavPath");
+            let joined = join_root("/相册", &remote_path_of(&dav));
+            assert!(
+                joined == "/相册" || joined.starts_with("/相册/"),
+                "raw={raw:?} 越出了根目录：{joined:?}"
+            );
+        }
+        // 点段被合并，结果可达子目录（`/a/..` 归一化成根）。
+        let dav = DavPath::new("/a/..").expect("DavPath");
+        assert_eq!(remote_path_of(&dav), "/");
+        assert_eq!(join_root("/相册", &remote_path_of(&dav)), "/相册");
+        let dav = DavPath::new("/%E6%97%85%E8%A1%8C/a.txt").expect("DavPath");
+        assert_eq!(remote_path_of(&dav), "/旅行/a.txt");
+        assert_eq!(join_root("/相册", &remote_path_of(&dav)), "/相册/旅行/a.txt");
     }
 
     #[test]

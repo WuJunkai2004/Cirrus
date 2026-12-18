@@ -73,6 +73,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/system/quit", post(system::quit))
         .route("/api/system/clear-cache", post(system::clear_cache))
         .route("/api/system/webdav", get(webdav::get).put(webdav::put))
+        .route("/api/system/webdav/users", post(webdav::create_user))
+        .route(
+            "/api/system/webdav/users/{id}",
+            axum::routing::put(webdav::update_user).delete(webdav::delete_user),
+        )
         // 各功能模块自带的状态在这里初始化（`router` 只在启动时调用一次）。
         .merge(dialog::router())
         .merge(sync_tasks::router())

@@ -55,6 +55,8 @@ pub struct WebdavSettings {
     pub username: String,
     /// 密码的 argon2id PHC 字符串，不是明文；为空表示尚未设置密码。
     pub password_hash: String,
+    /// 子用户列表（TOML 里的 `[[webdav.users]]`），见 [`WebdavUser`]。
+    pub users: Vec<WebdavUser>,
 }
 
 impl Default for WebdavSettings {
@@ -66,6 +68,7 @@ impl Default for WebdavSettings {
             port: DEFAULT_WEBDAV_PORT,
             username: String::new(),
             password_hash: String::new(),
+            users: Vec::new(),
         }
     }
 }
@@ -74,6 +77,38 @@ impl WebdavSettings {
     /// 是否已设置可用的登录凭据。
     pub fn has_credentials(&self) -> bool {
         !self.username.is_empty() && !self.password_hash.is_empty()
+    }
+}
+
+/// `[webdav]` 段里的一个子用户：名字 + 密码 + 根文件夹 + 只读。
+///
+/// 登录成功后这个用户看到的 `/` 就是它的根文件夹，出不去；设置里的
+/// `username` / `password_hash` 是「主账号」（根目录为整个云盘），不在此列表里。
+/// 旧版 `config.toml` 没有 `users`，按空列表读回，不需要迁移。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebdavUser {
+    /// 稳定 id（8 位小写字母数字，随机生成），编辑 / 删除按它定位。
+    pub id: String,
+    /// 登录名，区分大小写；与主账号用户名及其他子用户大小写不敏感地唯一。
+    pub name: String,
+    /// 密码的 argon2id PHC 字符串，不是明文。
+    pub password_hash: String,
+    /// 根文件夹的云端路径，如 `/相册/旅行`；`/` 表示整个云盘。
+    pub root: String,
+    /// 只读：只允许浏览和下载，拒绝一切写操作。
+    pub read_only: bool,
+}
+
+impl Default for WebdavUser {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            password_hash: String::new(),
+            root: "/".to_string(),
+            read_only: false,
+        }
     }
 }
 
@@ -131,4 +166,53 @@ pub async fn save_credentials(path: PathBuf, config: CloudConfig) -> Result<(), 
     tokio::task::spawn_blocking(move || config.save_to(&path).map_err(|e| e.to_string()))
         .await
         .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 含子用户的 `[webdav]` 段按 `[[webdav.users]]` 序列化，且能原样读回。
+    #[test]
+    fn webdav_users_roundtrip_toml() {
+        let settings = AppSettings {
+            webdav: WebdavSettings {
+                enabled: true,
+                username: "owner".into(),
+                password_hash: "$argon2id$hash".into(),
+                users: vec![WebdavUser {
+                    id: "ab12cd34".into(),
+                    name: "alice".into(),
+                    password_hash: "$argon2id$hash2".into(),
+                    root: "/相册/旅行".into(),
+                    read_only: true,
+                }],
+                ..WebdavSettings::default()
+            },
+            ..AppSettings::default()
+        };
+        let text = toml::to_string_pretty(&settings).expect("序列化");
+        assert!(
+            text.contains("[[webdav.users]]"),
+            "应序列化为数组表：{text}"
+        );
+        let back: AppSettings = toml::from_str(&text).expect("反序列化");
+        assert_eq!(back.webdav.users, settings.webdav.users);
+        assert_eq!(back.webdav.users[0].root, "/相册/旅行");
+    }
+
+    /// 旧版 `config.toml` 没有 `users` 段：按空列表读回。
+    #[test]
+    fn webdav_without_users_reads_as_empty() {
+        let text = r#"
+port = 13900
+[webdav]
+enabled = true
+port = 13980
+username = "owner"
+password_hash = "$argon2id$hash"
+"#;
+        let settings: AppSettings = toml::from_str(text).expect("反序列化");
+        assert!(settings.webdav.users.is_empty());
+    }
 }
