@@ -65,7 +65,7 @@ async function save() {
 </script>
 
 <template>
-  <GlassModal :open="true" :title="req.user ? '编辑子用户' : '添加子用户'" @close="dialogs.close()">
+  <GlassModal :open="true" :title="req.user ? '编辑账号' : '添加账号'" @close="dialogs.close()">
     <div class="flex flex-col gap-3">
       <div>
         <div class="text-xs text-dim">名称</div>

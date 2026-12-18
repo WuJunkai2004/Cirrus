@@ -119,18 +119,18 @@ let loggedIn = true
 const account = 'mock_user@139.com'
 
 // ---------- WebDAV（内存状态） ----------
+// 所有登录账号都是同一种东西：名字 + 密码 + 根文件夹 + 只读；根文件夹为 / 的就是全盘账号
 const webdav = {
   enabled: false,
   public: false,
-  read_only: false,
   port: 13980,
-  username: '',
-  password_set: false,
   users: [],
 }
 function webdavStatus() {
   return {
-    ...webdav,
+    enabled: webdav.enabled,
+    public: webdav.public,
+    port: webdav.port,
     users: webdav.users.map(webdavUserView),
     running: webdav.enabled,
     error: null,
@@ -138,24 +138,23 @@ function webdavStatus() {
   }
 }
 
-// ---------- WebDAV 子用户（校验规则照 crates/cirrus/src/api/webdav.rs 抄） ----------
+// ---------- WebDAV 账号（校验规则照 crates/cirrus/src/api/webdav.rs 抄） ----------
 const MAX_WEBDAV_USERS = 64
 
-/** 子用户响应体：不回传密码，只给 password_set */
+/** 账号响应体：不回传密码，只给 password_set */
 function webdavUserView(u) {
   return { id: u.id, name: u.name, root: u.root, read_only: u.read_only, password_set: u.password_set }
 }
 
-/** 登录名：trim 后非空、不含冒号、与主账号及全部子用户大小写不敏感地唯一 */
+/** 登录名：trim 后非空、不含冒号、全部账号之间大小写不敏感地唯一 */
 function validateUserName(raw, excludeId) {
   const name = String(raw ?? '').trim()
   if (!name) return { error: '用户名不能为空' }
   if (name.includes(':')) return { error: '用户名不能包含冒号' }
   const lower = name.toLowerCase()
-  const clash =
-    webdav.username.toLowerCase() === lower ||
-    webdav.users.some((u) => u.id !== excludeId && u.name.toLowerCase() === lower)
-  if (clash) return { error: '用户名已存在' }
+  if (webdav.users.some((u) => u.id !== excludeId && u.name.toLowerCase() === lower)) {
+    return { error: '用户名已存在' }
+  }
   return { name }
 }
 
@@ -172,7 +171,7 @@ function normalizeRoot(raw) {
   return { root: segments.length ? `/${segments.join('/')}` : '/' }
 }
 
-/** 与现有子用户不冲突的 8 位小写字母数字 id */
+/** 与现有账号不冲突的 8 位小写字母数字 id */
 function freshUserId() {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
   for (;;) {
@@ -795,19 +794,20 @@ const server = createServer(async (req, res) => {
     if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())
     if (p === '/api/system/webdav' && req.method === 'PUT') {
       const body = await readJson(req)
+      // 新契约只认 enabled / public / port，多出来的旧主账号字段一律忽略；
+      // 校验失败时不改动内存状态
       const port = Number(body.port)
-      if (!Number.isInteger(port) || port <= 0 || port > 65535) return bad(res, 400, '端口无效')
-      webdav.enabled = Boolean(body.enabled)
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return bad(res, 400, '端口必须在 1~65535 之间')
+      const enabled = Boolean(body.enabled)
+      if (enabled && !webdav.users.length) return bad(res, 400, '开启服务需要先添加账号')
+      webdav.enabled = enabled
       webdav.public = Boolean(body.public)
-      webdav.read_only = Boolean(body.read_only)
       webdav.port = port
-      webdav.username = String(body.username ?? '')
-      if (typeof body.password === 'string' && body.password) webdav.password_set = true
       return ok(res, webdavStatus())
     }
-    // 子用户：PUT /api/system/webdav 不感知 users（落盘原样保留），这里独立增删改
+    // 账号：PUT /api/system/webdav 不感知 users（落盘原样保留），这里独立增删改
     if (p === '/api/system/webdav/users' && req.method === 'POST') {
-      if (webdav.users.length >= MAX_WEBDAV_USERS) return bad(res, 400, `子用户最多 ${MAX_WEBDAV_USERS} 个`)
+      if (webdav.users.length >= MAX_WEBDAV_USERS) return bad(res, 400, `账号最多 ${MAX_WEBDAV_USERS} 个`)
       const body = await readJson(req)
       if (!String(body.password ?? '')) return bad(res, 400, '密码不能为空')
       const v = validateUserName(body.name, null)
@@ -827,7 +827,7 @@ const server = createServer(async (req, res) => {
     const webdavUserMatch = p.match(/^\/api\/system\/webdav\/users\/([^/]+)$/)
     if (webdavUserMatch) {
       const user = webdav.users.find((u) => u.id === webdavUserMatch[1])
-      if (!user) return bad(res, 404, '子用户不存在')
+      if (!user) return bad(res, 404, '账号不存在')
       if (req.method === 'PUT') {
         const body = await readJson(req)
         let name = user.name
@@ -850,6 +850,10 @@ const server = createServer(async (req, res) => {
         return ok(res, webdavUserView(user))
       }
       if (req.method === 'DELETE') {
+        // 服务开启时至少保留一个账号；没开时允许删到 0 个
+        if (webdav.enabled && webdav.users.length <= 1) {
+          return bad(res, 400, 'WebDAV 开启时至少保留一个账号')
+        }
         webdav.users.splice(webdav.users.indexOf(user), 1)
         return ok(res, { ok: true })
       }

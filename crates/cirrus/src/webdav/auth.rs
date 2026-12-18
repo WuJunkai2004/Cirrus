@@ -41,9 +41,6 @@ const FAILURE_RECORDS_PER_IP: usize = FAILURE_LIMIT * 2;
 
 /// 401 响应携带的 `WWW-Authenticate` 头（RFC 7617：charset 声明凭据按 UTF-8 解码）。
 pub(crate) const WWW_AUTHENTICATE: &str = r#"Basic realm="Cirrus WebDAV", charset="UTF-8""#;
-/// 主账号的稳定用户标识（设置里的用户名 / 密码）：分发层据此选处理器。
-/// 子用户 id 是 8 位随机小写字母数字，不可能与它撞名。
-pub const OWNER_USER_ID: &str = "owner";
 /// 全局同时进行的 argon2 校验上限：每个约占 19 MiB、几十毫秒 CPU，
 /// 不设上限的话未认证的请求就能把 CPU 吃光。
 const ARGON_CONCURRENCY: usize = 8;
@@ -54,9 +51,9 @@ pub struct AuthedUser {
     pub id: String,
 }
 
-/// 一个可登录账号（主账号或子用户）的凭据。
+/// 一个可登录账号的凭据。
 struct Account {
-    /// 用户标识：主账号为 [`OWNER_USER_ID`]，子用户为其稳定 id。
+    /// 账号的稳定 id（分发层据此选处理器）。
     id: String,
     username: String,
     password_hash: Arc<str>,
@@ -64,10 +61,10 @@ struct Account {
 
 /// WebDAV 认证状态：每次启动监听时新建一份。
 ///
-/// 凭据变更（改名 / 改密码 / 用户增删）必然伴随重启监听，旧缓存随旧实例
+/// 凭据变更（改名 / 改密码 / 账号增删）必然伴随重启监听，旧缓存随旧实例
 /// 一起丢弃，不需要额外的失效逻辑。
 pub struct AuthState {
-    /// 主账号 + 全部子用户；用户名精确匹配（区分大小写）。
+    /// 全部登录账号；用户名精确匹配（区分大小写）。
     accounts: Vec<Account>,
     /// 凭据摘要缓存与失败限速表（合用一把锁：都是无 await 的短临界区）。
     inner: Mutex<AuthTables>,
@@ -102,24 +99,18 @@ pub fn hash_password(password: &str) -> Result<String, String> {
 }
 
 impl AuthState {
-    /// 由设置构建认证状态；凭据缺失、密码哈希不合法或用户名冲突时返回 `Err`。
+    /// 由设置构建认证状态；没有账号、密码哈希不合法或用户名冲突时返回 `Err`。
     pub fn new(settings: &WebdavSettings) -> Result<Self, String> {
-        if !settings.has_credentials() {
-            return Err("未设置 WebDAV 用户名或密码，拒绝开启无认证的服务".into());
+        // 一个账号都没有就拒绝启动：Basic 认证是这个端口唯一的防线。
+        if !settings.has_users() {
+            return Err("未设置任何 WebDAV 账号，拒绝开启无认证的服务".into());
         }
-        // 提前校验 PHC 串：配置被改坏时在启动期就暴露，而不是每个请求都 401。
-        if PasswordHash::new(&settings.password_hash).is_err() {
-            return Err("WebDAV 密码哈希不是合法的 PHC 字符串".into());
-        }
-        let mut accounts = vec![Account {
-            id: OWNER_USER_ID.to_string(),
-            username: settings.username.clone(),
-            password_hash: settings.password_hash.as_str().into(),
-        }];
+        let mut accounts = Vec::with_capacity(settings.users.len());
         for user in &settings.users {
+            // 提前校验 PHC 串：配置被改坏时在启动期就暴露，而不是每个请求都 401。
             if PasswordHash::new(&user.password_hash).is_err() {
                 return Err(format!(
-                    "子用户「{}」的密码哈希不是合法的 PHC 字符串",
+                    "账号「{}」的密码哈希不是合法的 PHC 字符串",
                     user.name
                 ));
             }
@@ -136,12 +127,12 @@ impl AuthState {
                 return Err(format!("WebDAV 用户名重复：{}", account.username));
             }
         }
-        // 用户 id 同样要唯一且非空（主账号的保留 id 排在最前）：分发层按 id 选处理器，
-        // 子用户若顶着主账号的 id 就会被分到整个云盘。
+        // 用户 id 同样要唯一且非空：分发层按 id 选处理器，撞车会被分到
+        // 别的账号的根目录。
         let mut ids = std::collections::HashSet::new();
         for account in &accounts {
             if account.id.is_empty() || !ids.insert(account.id.as_str()) {
-                return Err(format!("WebDAV 子用户 id 重复或为空：{}", account.username));
+                return Err(format!("WebDAV 账号 id 重复或为空：{}", account.username));
             }
         }
         Ok(Self {
@@ -385,10 +376,21 @@ mod tests {
         SAMPLE.get_or_init(|| hash_password("secret").expect("hash_password"))
     }
 
+    /// 构造一个测试账号（根 `/`、可写）。
+    fn test_user(id: &str, name: &str, password_hash: &str) -> crate::config::WebdavUser {
+        crate::config::WebdavUser {
+            id: id.into(),
+            name: name.into(),
+            password_hash: password_hash.into(),
+            root: "/".into(),
+            read_only: false,
+        }
+    }
+
+    /// 单账号（`user` / `secret`，id `u1234567`）的测试状态。
     fn test_state() -> AuthState {
         let settings = WebdavSettings {
-            username: "user".into(),
-            password_hash: sample_hash().into(),
+            users: vec![test_user("u1234567", "user", sample_hash())],
             ..WebdavSettings::default()
         };
         AuthState::new(&settings).expect("AuthState")
@@ -505,10 +507,10 @@ mod tests {
         let state = test_state();
         let digest = state.digest("user", "pass");
         let now = Instant::now();
-        state.cache_insert(digest, OWNER_USER_ID.into(), now);
+        state.cache_insert(digest, "u1234567".into(), now);
         assert_eq!(
             state.cache_lookup(digest, now + CACHE_TTL - Duration::from_secs(1)),
-            Some(OWNER_USER_ID.to_string())
+            Some("u1234567".to_string())
         );
     }
 
@@ -517,7 +519,7 @@ mod tests {
         let state = test_state();
         let digest = state.digest("user", "pass");
         let now = Instant::now();
-        state.cache_insert(digest, OWNER_USER_ID.into(), now);
+        state.cache_insert(digest, "u1234567".into(), now);
         assert_eq!(state.cache_lookup(digest, now + CACHE_TTL), None);
     }
 
@@ -526,11 +528,7 @@ mod tests {
         let state = test_state();
         let now = Instant::now();
         for i in 0..CACHE_CAPACITY {
-            state.cache_insert(
-                state.digest(&format!("u{i}"), "p"),
-                OWNER_USER_ID.into(),
-                now,
-            );
+            state.cache_insert(state.digest(&format!("u{i}"), "p"), "u1234567".into(), now);
         }
         for i in 0..CACHE_CAPACITY {
             assert!(
@@ -540,7 +538,7 @@ mod tests {
             );
         }
         // 再插一条：最早写入的被淘汰，新条目命中。
-        state.cache_insert(state.digest("new", "p"), OWNER_USER_ID.into(), now);
+        state.cache_insert(state.digest("new", "p"), "u1234567".into(), now);
         assert!(state.cache_lookup(state.digest("u0", "p"), now).is_none());
         assert!(state.cache_lookup(state.digest("new", "p"), now).is_some());
     }
@@ -644,7 +642,7 @@ mod tests {
             .verify_basic(Some(&basic("user", "secret")), peer)
             .await
             .expect("凭据正确应放行");
-        assert_eq!(id, OWNER_USER_ID, "主账号应解析为固定标识");
+        assert_eq!(id, "u1234567", "应解析出该账号的稳定 id");
     }
 
     #[tokio::test]
@@ -685,19 +683,14 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// 子用户凭据 → 放行并解析出该子用户的 id；密码错误同样 401。
+    /// 两个账号各自的凭据 → 放行并解析出各自的 id；密码错误同样 401。
     #[tokio::test]
-    async fn verify_resolves_sub_user() {
+    async fn verify_resolves_each_account() {
         let settings = WebdavSettings {
-            username: "user".into(),
-            password_hash: sample_hash().into(),
-            users: vec![crate::config::WebdavUser {
-                id: "u1234567".into(),
-                name: "alice".into(),
-                password_hash: sample_hash().into(),
-                root: "/相册".into(),
-                read_only: false,
-            }],
+            users: vec![
+                test_user("u1234567", "user", sample_hash()),
+                test_user("u7654321", "alice", sample_hash()),
+            ],
             ..WebdavSettings::default()
         };
         let state = AuthState::new(&settings).expect("AuthState");
@@ -705,20 +698,20 @@ mod tests {
         let id = state
             .verify_basic(Some(&basic("alice", "secret")), peer)
             .await
-            .expect("子用户凭据正确应放行");
-        assert_eq!(id, "u1234567");
-        // 缓存里存的也是子用户 id。
+            .expect("账号凭据正确应放行");
+        assert_eq!(id, "u7654321");
+        // 缓存里存的也是该账号的 id。
         assert_eq!(
             state.cache_lookup(state.digest("alice", "secret"), Instant::now()),
-            Some("u1234567".to_string())
+            Some("u7654321".to_string())
         );
-        // 主账号照常解析。
+        // 另一个账号照常解析。
         let id = state
             .verify_basic(Some(&basic("user", "secret")), peer)
             .await
-            .expect("主账号凭据正确应放行");
-        assert_eq!(id, OWNER_USER_ID);
-        // 子用户的密码错误 → 401。
+            .expect("账号凭据正确应放行");
+        assert_eq!(id, "u1234567");
+        // 密码错误 → 401。
         let response = state
             .verify_basic(Some(&basic("alice", "wrong")), peer)
             .await
@@ -730,15 +723,10 @@ mod tests {
     #[tokio::test]
     async fn verify_username_is_case_sensitive() {
         let settings = WebdavSettings {
-            username: "user".into(),
-            password_hash: sample_hash().into(),
-            users: vec![crate::config::WebdavUser {
-                id: "u1234567".into(),
-                name: "alice".into(),
-                password_hash: sample_hash().into(),
-                root: "/".into(),
-                read_only: false,
-            }],
+            users: vec![
+                test_user("u1234567", "user", sample_hash()),
+                test_user("u7654321", "alice", sample_hash()),
+            ],
             ..WebdavSettings::default()
         };
         let state = AuthState::new(&settings).expect("AuthState");
@@ -755,62 +743,36 @@ mod tests {
         }
     }
 
-    /// 用户名大小写不敏感地重复（含与主账号撞名）→ 拒绝构建。
+    /// 用户名大小写不敏感地重复 → 拒绝构建。
     #[test]
     fn new_rejects_duplicate_names() {
-        let base = |users: Vec<crate::config::WebdavUser>| WebdavSettings {
-            username: "user".into(),
-            password_hash: sample_hash().into(),
-            users,
+        let settings = WebdavSettings {
+            users: vec![
+                test_user("u1234567", "alice", sample_hash()),
+                test_user("u7654321", "Alice", sample_hash()),
+            ],
             ..WebdavSettings::default()
         };
-        let sub = crate::config::WebdavUser {
-            id: "u1234567".into(),
-            name: "alice".into(),
-            password_hash: sample_hash().into(),
-            root: "/".into(),
-            read_only: false,
-        };
-        // 子用户之间撞名（大小写不同也算）。
-        let mut other = sub.clone();
-        other.id = "u7654321".into();
-        other.name = "Alice".into();
-        assert!(AuthState::new(&base(vec![sub.clone(), other])).is_err());
-        // 与主账号撞名。
-        let mut owner_like = sub.clone();
-        owner_like.name = "USER".into();
-        assert!(AuthState::new(&base(vec![owner_like])).is_err());
+        assert!(AuthState::new(&settings).is_err());
     }
 
-    /// 子用户 id 重复、为空、或顶着主账号的保留 id → 拒绝构建（分发层按 id
-    /// 选处理器，撞车会被分到别的用户的根目录）。
+    /// 账号 id 重复或为空 → 拒绝构建（分发层按 id 选处理器，撞车会被分到
+    /// 别的账号的根目录）。
     #[test]
-    fn new_rejects_duplicate_or_reserved_ids() {
-        let base = |users: Vec<crate::config::WebdavUser>| WebdavSettings {
-            username: "user".into(),
-            password_hash: sample_hash().into(),
+    fn new_rejects_duplicate_or_empty_ids() {
+        let settings = |users: Vec<crate::config::WebdavUser>| WebdavSettings {
             users,
             ..WebdavSettings::default()
         };
-        let sub = crate::config::WebdavUser {
-            id: "u1234567".into(),
-            name: "alice".into(),
-            password_hash: sample_hash().into(),
-            root: "/".into(),
-            read_only: false,
-        };
-        // 两个子用户同一个 id。
-        let mut other = sub.clone();
-        other.name = "bob".into();
-        assert!(AuthState::new(&base(vec![sub.clone(), other])).is_err());
+        // 两个账号同一个 id。
+        let users = vec![
+            test_user("u1234567", "alice", sample_hash()),
+            test_user("u1234567", "bob", sample_hash()),
+        ];
+        assert!(AuthState::new(&settings(users)).is_err());
         // id 为空。
-        let mut empty = sub.clone();
-        empty.id = String::new();
-        assert!(AuthState::new(&base(vec![empty])).is_err());
-        // 顶着主账号的保留 id。
-        let mut reserved = sub;
-        reserved.id = OWNER_USER_ID.into();
-        assert!(AuthState::new(&base(vec![reserved])).is_err());
+        let users = vec![test_user("", "alice", sample_hash())];
+        assert!(AuthState::new(&settings(users)).is_err());
     }
 
     /// 达到失败上限后即使凭据正确也返回 429。
@@ -843,7 +805,7 @@ mod tests {
             .expect("首次校验");
         assert_eq!(
             state.cache_lookup(state.digest("user", "secret"), Instant::now()),
-            Some(OWNER_USER_ID.to_string())
+            Some("u1234567".to_string())
         );
     }
 
@@ -860,35 +822,17 @@ mod tests {
         assert!(phc.starts_with("$argon2id$"), "意外的前缀：{phc}");
     }
 
+    /// 一个账号都没有 → 拒绝构建（Basic 认证是唯一的防线）。
     #[test]
-    fn new_rejects_missing_credentials() {
+    fn new_rejects_no_accounts() {
         assert!(AuthState::new(&WebdavSettings::default()).is_err());
-        let settings = WebdavSettings {
-            username: "u".into(),
-            ..WebdavSettings::default()
-        };
-        assert!(AuthState::new(&settings).is_err());
     }
 
+    /// 账号的密码哈希损坏 → 拒绝构建（配置损坏要在启动期暴露）。
     #[test]
     fn new_rejects_broken_phc() {
         let settings = WebdavSettings {
-            username: "u".into(),
-            password_hash: "not-a-phc".into(),
-            ..WebdavSettings::default()
-        };
-        assert!(AuthState::new(&settings).is_err());
-        // 子用户的哈希损坏同样拒绝启动（配置损坏要在启动期暴露）。
-        let settings = WebdavSettings {
-            username: "u".into(),
-            password_hash: sample_hash().into(),
-            users: vec![crate::config::WebdavUser {
-                id: "u1234567".into(),
-                name: "alice".into(),
-                password_hash: "not-a-phc".into(),
-                root: "/".into(),
-                read_only: false,
-            }],
+            users: vec![test_user("u1234567", "alice", "not-a-phc")],
             ..WebdavSettings::default()
         };
         assert!(AuthState::new(&settings).is_err());

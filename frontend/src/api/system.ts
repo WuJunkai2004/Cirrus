@@ -24,7 +24,7 @@ export const systemApi = {
   clearCache: () => http.post<{ ok?: boolean }>('/api/system/clear-cache'),
   webdav: () => http.get<WebdavStatus>('/api/system/webdav'),
   setWebdav: (body: WebdavSetRequest) => http.put<WebdavStatus>('/api/system/webdav', body),
-  /** 子用户增删改会让后端重启 WebDAV 监听（运行中时）：成功后要重拉 `webdav()` 刷新状态 */
+  /** 账号增删改会让后端重启 WebDAV 监听（运行中时）：成功后要重拉 `webdav()` 刷新状态 */
   createWebdavUser: (body: WebdavUserCreateRequest) =>
     http.post<WebdavUser>('/api/system/webdav/users', body),
   updateWebdavUser: (id: string, body: WebdavUserUpdateRequest) =>

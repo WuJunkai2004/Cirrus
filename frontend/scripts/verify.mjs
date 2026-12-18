@@ -153,7 +153,7 @@ results.settingsVisible = await page.evaluate(() => document.body.innerText.incl
 await page.screenshot({ path: shot('settings') })
 
 // 9–17. 回归九节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 子用户管理 + 远程访问设置 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 账号管理 + 远程访问设置 +
 // 远程会话隐藏本机入口（未设 CIRRUS_VERIFY_REMOTE_BASE 时该节跳过、零计数）
 // （实现在 verify-regressions.mjs / verify-regressions-remote.mjs）。各节跑在独立的隐身上下文里：
 // 预置的 localStorage 与请求拦截都随上下文一起销毁，不影响上面各节、也不会漏到下一遍运行。

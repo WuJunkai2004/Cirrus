@@ -50,11 +50,8 @@ export type OpenResult = { ok: true; mode: 'app' | 'browser' }
 export interface WebdavStatus {
   enabled: boolean
   public: boolean
-  read_only: boolean
   port: number
-  username: string
-  password_set: boolean
-  /** 子用户（登录名 + 密码 + 根文件夹 + 只读） */
+  /** 账号（登录名 + 密码 + 根文件夹 + 只读）；根文件夹为 `/` 的就是全盘账号 */
   users: WebdavUser[]
   running: boolean
   /** 最近一次启停失败的原因 */
@@ -63,7 +60,7 @@ export interface WebdavStatus {
   urls: string[]
 }
 
-/** 子用户的单项形态（不回传密码，只给 password_set） */
+/** 账号的单项形态（不回传密码，只给 password_set） */
 export interface WebdavUser {
   id: string
   name: string
@@ -94,11 +91,7 @@ export interface WebdavUserUpdateRequest {
 export interface WebdavSetRequest {
   enabled: boolean
   public: boolean
-  read_only: boolean
   port: number
-  username: string
-  /** 省略 / 空串 = 不改密码；非空 = 设置新密码 */
-  password?: string
 }
 
 /** `GET /api/system/remote`：远程访问的设置与状态（默认全部关闭） */

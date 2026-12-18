@@ -1,8 +1,8 @@
-//! WebDAV 设置与子用户的读写：校验、持久化、启停服务。
+//! WebDAV 服务设置与登录账号的读写：校验、持久化、启停服务。
 //!
-//! - `GET / PUT /api/system/webdav`：服务设置（子用户列表原样保留）；
+//! - `GET / PUT /api/system/webdav`：服务设置（账号列表原样保留）；
 //! - `POST /api/system/webdav/users`、`PUT / DELETE /api/system/webdav/users/{id}`：
-//!   子用户（名字 + 密码 + 根文件夹 + 只读）的增删改。
+//!   登录账号（名字 + 密码 + 根文件夹 + 只读）的增删改。
 
 use std::sync::Arc;
 
@@ -17,22 +17,20 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::webdav;
 
-/// 子用户数量上限：控制启动时构建的处理器数量，也防手滑把列表撑爆。
+/// 账号数量上限：控制启动时构建的处理器数量，也防手滑把列表撑爆。
 const MAX_WEBDAV_USERS: usize = 64;
 
 /// `PUT /api/system/webdav` 的请求体。
 ///
-/// `password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
+/// 请求里多出来的旧字段（username / password / read_only）由 serde 忽略；
+/// 账号一律走 `/api/system/webdav/users` 接口管理。
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct WebdavSettingsDto {
     pub enabled: bool,
     pub public: bool,
-    pub read_only: bool,
     /// 用宽类型接收，范围由 `build_settings` 校验：serde 层拒绝的话，错误是纯文本而不是统一的 JSON。
     pub port: i64,
-    pub username: String,
-    pub password: Option<String>,
 }
 
 /// `GET /api/system/webdav`：当前设置与运行状态。
@@ -46,15 +44,8 @@ pub async fn put(
     Json(dto): Json<WebdavSettingsDto>,
 ) -> ApiResult<Json<Value>> {
     let current = state.webdav_settings.read().unwrap().clone();
-    // 新密码先过 argon2（可能失败）；构建与校验保持纯函数，便于单测。
-    let next = match dto.password.as_deref() {
-        Some(password) if !password.is_empty() => {
-            let hash = webdav::auth::hash_password(password)
-                .map_err(|e| ApiError::internal(format!("密码哈希失败：{e}")))?;
-            build_settings(&current, &dto, Some(&hash))?
-        }
-        _ => build_settings(&current, &dto, None)?,
-    };
+    // 构建与校验保持纯函数，便于单测。
+    let next = build_settings(&current, &dto)?;
 
     // 先落盘（其他字段原样保留），失败时不做任何状态调整。
     // 读锁的克隆必须先绑定成局部变量：写进 replace_settings 的实参里，守卫会活到语句结束，
@@ -120,9 +111,9 @@ async fn start_and_store(state: &Arc<AppState>, settings: &WebdavSettings) {
     }
 }
 
-// ---------- 子用户（增删改） ----------
+// ---------- 账号（增删改） ----------
 
-/// 子用户接口的请求体（POST 新建 / PUT 更新共用）。
+/// 账号接口的请求体（POST 新建 / PUT 更新共用）。
 ///
 /// 更新时省略 = 不改；`password` 省略 / null / 空串 = 不改密码，非空 = 换新密码。
 #[derive(Default, Deserialize)]
@@ -134,7 +125,7 @@ pub struct WebdavUserDto {
     pub read_only: Option<bool>,
 }
 
-/// `POST /api/system/webdav/users`：新建子用户，返回它的单项形态。
+/// `POST /api/system/webdav/users`：新建账号，返回它的单项形态。
 pub async fn create_user(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<WebdavUserDto>,
@@ -151,11 +142,11 @@ pub async fn create_user(
     let mut users = current.users.clone();
     users.push(user.clone());
     persist_users(&state, &current, users).await?;
-    tracing::info!("WebDAV 子用户已创建：{}（根目录 {}）", user.name, user.root);
+    tracing::info!("WebDAV 账号已创建：{}（根目录 {}）", user.name, user.root);
     Ok(Json(user_json(&user)))
 }
 
-/// `PUT /api/system/webdav/users/{id}`：更新子用户，省略的字段保持不变。
+/// `PUT /api/system/webdav/users/{id}`：更新账号，省略的字段保持不变。
 pub async fn update_user(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -182,20 +173,17 @@ pub async fn update_user(
         })
         .collect();
     persist_users(&state, &current, users).await?;
-    tracing::info!("WebDAV 子用户已更新：{}（{}）", user.name, user.id);
+    tracing::info!("WebDAV 账号已更新：{}（{}）", user.name, user.id);
     Ok(Json(user_json(&user)))
 }
 
-/// `DELETE /api/system/webdav/users/{id}`：删除子用户。
+/// `DELETE /api/system/webdav/users/{id}`：删除账号。
 pub async fn delete_user(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let current = state.webdav_settings.read().unwrap().clone();
-    let removed = current.users.iter().find(|u| u.id == id);
-    let Some(removed) = removed else {
-        return Err(ApiError::not_found("子用户不存在"));
-    };
+    let removed = validate_delete(&current, &id)?;
     let users = current
         .users
         .iter()
@@ -203,11 +191,25 @@ pub async fn delete_user(
         .cloned()
         .collect();
     persist_users(&state, &current, users).await?;
-    tracing::info!("WebDAV 子用户已删除：{}（{}）", removed.name, id);
+    tracing::info!("WebDAV 账号已删除：{}（{}）", removed.name, id);
     Ok(Json(json!({ "ok": true })))
 }
 
-/// 子用户增删改共用的落盘与生效：只替换 `webdav.users`，其余字段原样保留；
+/// 删除账号的校验（纯函数）：找不到 id 返回 404；服务开启时不允许删掉
+/// 最后一个账号（400），服务没开时可以删到 0 个。
+fn validate_delete<'a>(current: &'a WebdavSettings, id: &str) -> Result<&'a WebdavUser, ApiError> {
+    let removed = current
+        .users
+        .iter()
+        .find(|u| u.id == id)
+        .ok_or_else(|| ApiError::not_found("账号不存在"))?;
+    if current.enabled && current.users.len() <= 1 {
+        return Err(ApiError::bad_request("WebDAV 开启时至少保留一个账号"));
+    }
+    Ok(removed)
+}
+
+/// 账号增删改共用的落盘与生效：只替换 `webdav.users`，其余字段原样保留；
 /// 列表确实变化且监听正在运行时重启它，没在运行就只保存（下次启动生效）。
 async fn persist_users(
     state: &Arc<AppState>,
@@ -244,8 +246,8 @@ async fn persist_users(
     Ok(())
 }
 
-/// 校验登录名（纯函数）：trim 后非空、不含冒号、与主账号及所有子用户
-/// 大小写不敏感地唯一（`exclude` 是更新时排除的用户自身）。
+/// 校验登录名（纯函数）：trim 后非空、不含冒号、与所有账号
+/// 大小写不敏感地唯一（`exclude` 是更新时排除的账号自身）。
 fn validate_name(
     current: &WebdavSettings,
     raw: &str,
@@ -259,11 +261,10 @@ fn validate_name(
         return Err(ApiError::bad_request("用户名不能包含冒号"));
     }
     let lower = name.to_lowercase();
-    let clash = current.username.to_lowercase() == lower
-        || current
-            .users
-            .iter()
-            .any(|u| Some(u.id.as_str()) != exclude && u.name.to_lowercase() == lower);
+    let clash = current
+        .users
+        .iter()
+        .any(|u| Some(u.id.as_str()) != exclude && u.name.to_lowercase() == lower);
     if clash {
         return Err(ApiError::bad_request("用户名已存在"));
     }
@@ -293,7 +294,7 @@ fn normalize_root(raw: &str) -> Result<String, ApiError> {
     Ok(format!("/{}", segments.join("/")))
 }
 
-/// 生成一个与现有子用户不冲突的稳定 id（8 位小写字母数字）。
+/// 生成一个与现有账号不冲突的稳定 id（8 位小写字母数字）。
 fn fresh_user_id(current: &WebdavSettings) -> String {
     loop {
         let candidate = Uuid::new_v4().simple().to_string()[..8].to_string();
@@ -303,7 +304,7 @@ fn fresh_user_id(current: &WebdavSettings) -> String {
     }
 }
 
-/// 校验并构建一个新子用户（纯函数）。`password_hash` 是已哈希的密码。
+/// 校验并构建一个新账号（纯函数）。`password_hash` 是已哈希的密码。
 fn build_new_user(
     current: &WebdavSettings,
     dto: &WebdavUserDto,
@@ -311,7 +312,7 @@ fn build_new_user(
 ) -> Result<WebdavUser, ApiError> {
     if current.users.len() >= MAX_WEBDAV_USERS {
         return Err(ApiError::bad_request(format!(
-            "子用户最多 {MAX_WEBDAV_USERS} 个"
+            "账号最多 {MAX_WEBDAV_USERS} 个"
         )));
     }
     let name = validate_name(current, dto.name.as_deref().unwrap_or(""), None)?;
@@ -325,7 +326,7 @@ fn build_new_user(
     })
 }
 
-/// 校验并把更新应用到已有子用户（纯函数）；省略的字段保持不变，
+/// 校验并把更新应用到已有账号（纯函数）；省略的字段保持不变，
 /// `new_password_hash` 为 `Some` 时换新密码。找不到 id 返回 404。
 fn apply_user_update(
     current: &WebdavSettings,
@@ -337,7 +338,7 @@ fn apply_user_update(
         .users
         .iter()
         .find(|u| u.id == id)
-        .ok_or_else(|| ApiError::not_found("子用户不存在"))?;
+        .ok_or_else(|| ApiError::not_found("账号不存在"))?;
     let name = match dto.name.as_deref() {
         Some(raw) => validate_name(current, raw, Some(id))?,
         None => old.name.clone(),
@@ -359,45 +360,24 @@ fn apply_user_update(
 
 /// 根据请求体构建新设置（纯函数）。
 ///
-/// `new_password_hash` 是本次显式提供的新密码的哈希；未提供时沿用当前哈希。
-/// 校验失败返回 400，调用方保证此时不改动任何状态。
+/// 账号不归这个接口管：原样保留当前列表。校验失败返回 400，
+/// 调用方保证此时不改动任何状态。
 fn build_settings(
     current: &WebdavSettings,
     dto: &WebdavSettingsDto,
-    new_password_hash: Option<&str>,
 ) -> Result<WebdavSettings, ApiError> {
     if !(1..=65535).contains(&dto.port) {
         return Err(ApiError::bad_request("端口必须在 1~65535 之间"));
     }
-    let username = dto.username.trim();
-    if username.contains(':') {
-        return Err(ApiError::bad_request("用户名不能包含冒号"));
-    }
-    let password_hash = match new_password_hash {
-        Some(hash) => hash.to_string(),
-        None => current.password_hash.clone(),
-    };
     let next = WebdavSettings {
         enabled: dto.enabled,
         public: dto.public,
-        read_only: dto.read_only,
         port: dto.port as u16,
-        username: username.to_string(),
-        password_hash,
-        // 子用户不归这个接口管：原样保留。
         users: current.users.clone(),
     };
-    if dto.enabled && !next.has_credentials() {
-        let missing = if next.username.is_empty() && next.password_hash.is_empty() {
-            "用户名和密码"
-        } else if next.username.is_empty() {
-            "用户名"
-        } else {
-            "密码"
-        };
-        return Err(ApiError::bad_request(format!(
-            "开启服务需要先设置{missing}"
-        )));
+    // 不变量：开启服务 ⇒ 至少一个账号。
+    if dto.enabled && !next.has_users() {
+        return Err(ApiError::bad_request("开启服务需要先添加账号"));
     }
     Ok(next)
 }
@@ -408,9 +388,6 @@ fn build_settings(
 fn need_restart(old: &WebdavSettings, new: &WebdavSettings) -> bool {
     old.port != new.port
         || old.public != new.public
-        || old.read_only != new.read_only
-        || old.username != new.username
-        || old.password_hash != new.password_hash
         // 任何用户变化（增 / 删 / 改名 / 改密码 / 改根目录 / 改只读）都要
         // 重启：处理器表与凭据表都随监听构建。
         || old.users != new.users
@@ -427,10 +404,7 @@ fn snapshot_json(state: &AppState) -> Value {
     json!({
         "enabled": settings.enabled,
         "public": settings.public,
-        "read_only": settings.read_only,
         "port": settings.port,
-        "username": settings.username,
-        "password_set": !settings.password_hash.is_empty(),
         "users": settings.users.iter().map(user_json).collect::<Vec<_>>(),
         "running": running,
         "error": error,
@@ -438,7 +412,7 @@ fn snapshot_json(state: &AppState) -> Value {
     })
 }
 
-/// 单个子用户的响应体（不外泄密码哈希，只给 `password_set`）。
+/// 单个账号的响应体（不外泄密码哈希，只给 `password_set`）。
 fn user_json(user: &WebdavUser) -> Value {
     json!({
         "id": user.id,
@@ -454,14 +428,11 @@ mod tests {
     use super::*;
     use crate::config;
 
-    fn dto(username: &str, password: Option<&str>) -> WebdavSettingsDto {
+    fn dto() -> WebdavSettingsDto {
         WebdavSettingsDto {
             enabled: true,
             public: false,
-            read_only: false,
             port: i64::from(config::DEFAULT_WEBDAV_PORT),
-            username: username.to_string(),
-            password: password.map(str::to_string),
         }
     }
 
@@ -469,19 +440,14 @@ mod tests {
         WebdavSettings {
             enabled: false,
             public: false,
-            read_only: false,
             port: config::DEFAULT_WEBDAV_PORT,
-            username: String::new(),
-            password_hash: String::new(),
             users: Vec::new(),
         }
     }
 
-    /// 带一个子用户的当前设置（校验规则的测试基座）。
+    /// 带一个账号（`alice`，id `subid001`，根 `/相册`）的当前设置（校验规则的测试基座）。
     fn current_with_user() -> WebdavSettings {
         WebdavSettings {
-            username: "owner".into(),
-            password_hash: "$argon2id$old".into(),
             users: vec![WebdavUser {
                 id: "subid001".into(),
                 name: "alice".into(),
@@ -507,95 +473,63 @@ mod tests {
         }
     }
 
+    // ---------- 服务设置（PUT 的纯函数部分） ----------
+
     #[test]
-    fn builds_valid_settings_and_trims_username() {
-        let mut cur = current();
-        cur.password_hash = "$argon2id$old".to_string();
-        let next = build_settings(&cur, &dto("  me  ", None), None).unwrap();
-        assert_eq!(next.username, "me");
+    fn builds_valid_settings() {
+        let cur = current_with_user();
+        let next = build_settings(&cur, &dto()).unwrap();
         assert_eq!(next.port, config::DEFAULT_WEBDAV_PORT);
         assert!(next.enabled);
         assert!(!next.public);
-        assert!(!next.read_only);
-        assert_eq!(next.password_hash, "$argon2id$old");
-    }
-
-    #[test]
-    fn keeps_existing_hash_without_new_password() {
-        let mut cur = current();
-        cur.password_hash = "$argon2id$old".to_string();
-        let next = build_settings(&cur, &dto("me", None), None).unwrap();
-        assert_eq!(next.password_hash, "$argon2id$old");
-        // 显式空串同样表示不改密码。
-        let next = build_settings(&cur, &dto("me", Some("")), None).unwrap();
-        assert_eq!(next.password_hash, "$argon2id$old");
-    }
-
-    #[test]
-    fn accepts_new_password_hash() {
-        // 新密码的真实哈希走 argon2（webdav::auth::hash_password），单测里直接传哈希值。
-        let next = build_settings(&current(), &dto("me", None), Some("$argon2id$new")).unwrap();
-        assert_eq!(next.password_hash, "$argon2id$new");
+        // 账号不归这个接口管，原样保留。
+        assert_eq!(next.users, cur.users);
     }
 
     #[test]
     fn rejects_zero_port() {
-        let mut d = dto("me", None);
+        let mut d = dto();
         d.port = 0;
-        let err = build_settings(&current(), &d, None).unwrap_err();
+        let err = build_settings(&current(), &d).unwrap_err();
         assert!(err.message.contains("端口"), "实际消息：{}", err.message);
     }
 
     #[test]
     fn rejects_out_of_range_port() {
         for port in [-1, 70000] {
-            let mut d = dto("me", None);
+            let mut d = dto();
             d.port = port;
-            let err = build_settings(&current(), &d, None).unwrap_err();
+            let err = build_settings(&current(), &d).unwrap_err();
             assert!(err.message.contains("端口"), "实际消息：{}", err.message);
         }
     }
 
+    /// 不变量：开启服务 ⇒ 至少一个账号。
     #[test]
-    fn rejects_username_with_colon() {
-        let err = build_settings(&current(), &dto("a:b", None), None).unwrap_err();
-        assert!(err.message.contains("冒号"), "实际消息：{}", err.message);
-    }
-
-    #[test]
-    fn rejects_enable_without_credentials() {
-        // 两者都缺。
-        let err = build_settings(&current(), &dto("", None), None).unwrap_err();
+    fn rejects_enable_without_users() {
+        let err = build_settings(&current(), &dto()).unwrap_err();
         assert!(
-            err.message.contains("用户名和密码"),
-            "实际消息：{}",
-            err.message
-        );
-        // 只缺用户名（密码已设置过）。
-        let mut cur = current();
-        cur.password_hash = "$argon2id$old".to_string();
-        let err = build_settings(&cur, &dto("  ", None), None).unwrap_err();
-        assert!(
-            err.message.contains("用户名") && !err.message.contains("密码"),
-            "实际消息：{}",
-            err.message
-        );
-        // 只缺密码（本次也没提供新密码）。
-        let err = build_settings(&current(), &dto("me", None), None).unwrap_err();
-        assert!(
-            err.message.contains("密码") && !err.message.contains("用户名"),
+            err.message.contains("开启服务需要先添加账号"),
             "实际消息：{}",
             err.message
         );
     }
 
     #[test]
-    fn allows_disable_without_credentials() {
-        let mut d = dto("", None);
+    fn allows_enable_with_users() {
+        let next = build_settings(&current_with_user(), &dto()).unwrap();
+        assert!(next.enabled);
+        assert_eq!(next.users.len(), 1);
+    }
+
+    /// 服务没开时不要求有账号。
+    #[test]
+    fn allows_disable_without_users() {
+        let mut d = dto();
         d.enabled = false;
-        let next = build_settings(&current(), &d, None).unwrap();
+        let next = build_settings(&current(), &d).unwrap();
         assert!(!next.enabled);
-        assert!(next.username.is_empty());
+        assert!(next.users.is_empty());
     }
 
     #[test]
@@ -603,10 +537,7 @@ mod tests {
         let old = WebdavSettings {
             enabled: true,
             public: false,
-            read_only: false,
             port: 13980,
-            username: "me".to_string(),
-            password_hash: "h".to_string(),
             users: Vec::new(),
         };
         // 仅 enabled 变化：由调用方直接启停，不走重启判定。
@@ -620,15 +551,6 @@ mod tests {
         let mut new = old.clone();
         new.public = true;
         assert!(need_restart(&old, &new));
-        let mut new = old.clone();
-        new.read_only = true;
-        assert!(need_restart(&old, &new));
-        let mut new = old.clone();
-        new.username = "you".to_string();
-        assert!(need_restart(&old, &new));
-        let mut new = old.clone();
-        new.password_hash = "h2".to_string();
-        assert!(need_restart(&old, &new));
         // 完全相同：不重启。
         assert!(!need_restart(&old, &old));
     }
@@ -639,7 +561,7 @@ mod tests {
         let old = current_with_user();
         // 无变化。
         assert!(!need_restart(&old, &old));
-        // 新增一个子用户。
+        // 新增一个账号。
         let mut new = old.clone();
         new.users.push(WebdavUser {
             id: "subid002".into(),
@@ -669,15 +591,46 @@ mod tests {
         assert!(need_restart(&old, &new));
     }
 
-    /// 现有 PUT 不感知 users：build_settings 原样保留子用户列表。
+    // ---------- 删除账号的不变量 ----------
+
     #[test]
-    fn settings_build_keeps_users() {
-        let cur = current_with_user();
-        let next = build_settings(&cur, &dto("me", None), None).unwrap();
-        assert_eq!(next.users, cur.users);
+    fn delete_rejects_unknown_id() {
+        let err = validate_delete(&current_with_user(), "nonexist").unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::NOT_FOUND);
     }
 
-    // ---------- 子用户校验（纯函数） ----------
+    /// 服务开启时不允许删掉最后一个账号；还有别的账号时照常允许。
+    #[test]
+    fn delete_rejects_last_account_when_enabled() {
+        let mut cur = current_with_user();
+        cur.enabled = true;
+        let err = validate_delete(&cur, "subid001").unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            err.message.contains("WebDAV 开启时至少保留一个账号"),
+            "实际消息：{}",
+            err.message
+        );
+        cur.users.push(WebdavUser {
+            id: "subid002".into(),
+            name: "bob".into(),
+            password_hash: "h".into(),
+            root: "/".into(),
+            read_only: false,
+        });
+        assert!(validate_delete(&cur, "subid001").is_ok());
+    }
+
+    /// 服务没开时允许删到 0 个；id 不存在仍是 404。
+    #[test]
+    fn delete_allows_last_account_when_disabled() {
+        let cur = current_with_user();
+        assert!(validate_delete(&cur, "subid001").is_ok());
+        let empty = current();
+        assert!(validate_delete(&empty, "nonexist").is_err());
+    }
+
+    // ---------- 账号校验（纯函数） ----------
 
     #[test]
     fn creates_user_with_defaults() {
@@ -719,16 +672,11 @@ mod tests {
     #[test]
     fn rejects_duplicate_name_case_insensitive() {
         let cur = current_with_user();
-        // 与子用户撞名（大小写不同也算）。
         for name in ["alice", "Alice", "ALICE"] {
             let err = build_new_user(&cur, &user_dto(Some(name), Some("pw"), None, None), "h")
                 .unwrap_err();
             assert!(err.message.contains("已存在"), "实际消息：{}", err.message);
         }
-        // 与主账号撞名。
-        let err = build_new_user(&cur, &user_dto(Some("Owner"), Some("pw"), None, None), "h")
-            .unwrap_err();
-        assert!(err.message.contains("已存在"), "实际消息：{}", err.message);
     }
 
     #[test]

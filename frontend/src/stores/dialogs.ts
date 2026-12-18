@@ -56,10 +56,10 @@ export interface UploadLocalRequest {
   remoteDir: string
 }
 
-/** WebDAV 子用户添加 / 编辑对话框请求 */
+/** WebDAV 账号添加 / 编辑对话框请求 */
 export interface WebdavUserRequest {
   kind: 'webdavUser'
-  /** 提供时为编辑该子用户；缺省 = 新建 */
+  /** 提供时为编辑该账号；缺省 = 新建 */
   user?: WebdavUser
   /** 保存成功后回调（父级重拉设置，刷新 running / error / urls 与列表） */
   saved: () => Promise<void> | void

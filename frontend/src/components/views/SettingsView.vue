@@ -159,10 +159,7 @@ const wdLoading = ref(true)
 const wdSaving = ref(false)
 const wdEnabled = ref(false)
 const wdPublic = ref(false)
-const wdReadOnly = ref(false)
 const wdPort = ref(13980)
-const wdUsername = ref('')
-const wdPassword = ref('')
 
 async function loadWebdav() {
   wdLoading.value = true
@@ -170,10 +167,7 @@ async function loadWebdav() {
     wd.value = await systemApi.webdav()
     wdEnabled.value = wd.value.enabled
     wdPublic.value = wd.value.public
-    wdReadOnly.value = wd.value.read_only
     wdPort.value = wd.value.port
-    wdUsername.value = wd.value.username
-    wdPassword.value = ''
   } catch {
     wd.value = null
   } finally {
@@ -181,7 +175,7 @@ async function loadWebdav() {
   }
 }
 
-/** 密码留空 = 不改；保存会启停服务，启停失败体现在响应的 error 字段 */
+/** 保存会启停服务，启停失败体现在响应的 error 字段 */
 async function saveWebdav() {
   if (!wd.value) return
   wdSaving.value = true
@@ -189,14 +183,10 @@ async function saveWebdav() {
     const body: WebdavSetRequest = {
       enabled: wdEnabled.value,
       public: wdPublic.value,
-      read_only: wdReadOnly.value,
       port: wdPort.value,
-      username: wdUsername.value.trim(),
     }
-    if (wdPassword.value) body.password = wdPassword.value
     wd.value = await systemApi.setWebdav(body)
-    wdPassword.value = ''
-    // 设置已落盘，但服务可能没起来（端口被占用等）：这时提示原因，不报「已保存」
+    // 设置已落盘，但服务可能没起来（端口被占用、没有账号等）：这时提示原因，不报「已保存」
     if (wd.value.error) toast.error(wd.value.error)
     else toast.success('已保存')
   } catch {
@@ -215,7 +205,7 @@ async function copyWebdavUrl(url: string) {
   }
 }
 
-/** 打开添加 / 编辑子用户对话框（user 缺省 = 新建）；保存成功后重拉设置刷新状态 */
+/** 打开添加 / 编辑账号对话框（user 缺省 = 新建）；保存成功后重拉设置刷新状态 */
 function openUserDialog(user?: WebdavUser) {
   dialogs.open({
     kind: 'webdavUser',
@@ -227,8 +217,8 @@ function openUserDialog(user?: WebdavUser) {
 function deleteUser(u: WebdavUser) {
   dialogs.open({
     kind: 'confirm',
-    title: '删除子用户',
-    message: `删除子用户「${u.name}」？`,
+    title: '删除账号',
+    message: `删除账号「${u.name}」？`,
     detail: '持有该账号的客户端将无法登录。',
     confirmText: '删除',
     danger: true,
@@ -534,15 +524,6 @@ function logout() {
               />
               公网访问
             </label>
-            <label class="flex items-center gap-2" :class="wdEnabled ? 'cursor-pointer' : 'opacity-50'">
-              <input
-                v-model="wdReadOnly"
-                type="checkbox"
-                class="checkbox checkbox-sm checkbox-primary"
-                :disabled="!wdEnabled"
-              />
-              只读
-            </label>
           </div>
 
           <div class="mt-4 grid gap-3 sm:grid-cols-2">
@@ -556,30 +537,6 @@ function logout() {
                 :value="wdPort"
                 @change="(e) => (wdPort = Number((e.target as HTMLInputElement).value))"
               />
-            </div>
-            <div>
-              <div class="text-xs text-dim">账号</div>
-              <input
-                v-model="wdUsername"
-                type="text"
-                class="input input-sm mt-1 h-7 min-h-0 w-full rounded-[0.625rem] text-xs"
-              />
-            </div>
-            <div class="sm:col-span-2">
-              <div class="text-xs text-dim">密码</div>
-              <div class="relative mt-1">
-                <input
-                  v-model="wdPassword"
-                  type="password"
-                  autocomplete="new-password"
-                  class="input input-sm h-7 min-h-0 w-full rounded-[0.625rem] text-xs"
-                />
-                <Check
-                  v-if="wd.password_set"
-                  :size="14"
-                  class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-success"
-                />
-              </div>
             </div>
           </div>
 
@@ -617,16 +574,16 @@ function logout() {
             </button>
           </div>
 
-          <!-- 子用户：独立的登录账号，不受上面的「启用」影响（没启用服务也能先建） -->
+          <!-- 账号：开启服务需要至少一个账号；没启用服务也能先建 -->
           <div class="mt-4 border-t border-base-border pt-4">
             <div class="flex items-center justify-between">
-              <div class="text-xs text-dim">子用户</div>
+              <div class="text-xs text-dim">账号</div>
               <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="openUserDialog()">
                 <Plus :size="14" />
-                添加子用户
+                添加账号
               </button>
             </div>
-            <div v-if="!wd.users.length" class="mt-2 text-xs text-faint">没有子用户</div>
+            <div v-if="!wd.users.length" class="mt-2 text-xs text-faint">没有账号</div>
             <div v-else class="mt-1 space-y-0.5">
               <div
                 v-for="u in wd.users"
