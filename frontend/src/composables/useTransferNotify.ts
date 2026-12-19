@@ -49,7 +49,7 @@ export function startTransferNotify(): void {
       if ((pending.done > 0 || pending.failed > 0) && !timer) {
         timer = window.setTimeout(flush, 2000)
       }
-    },
+    }
   )
 
   /** 合并窗口结束：尽量短的文案，同 tag 通知自动替换上一条 */

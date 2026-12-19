@@ -19,7 +19,7 @@ const ui = useUiStore()
 /** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：每按一次重新拉一遍任务列表 */
 watch(
   () => ui.viewRefresh,
-  () => void store.load(),
+  () => void store.load()
 )
 
 /** null = 新建 */
@@ -73,9 +73,7 @@ function removeTask(t: SyncTaskView) {
   })
 }
 
-const previewHasDelete = computed(
-  () => previewState.value?.plan.actions.some((a) => a.action === 'delete') ?? false,
-)
+const previewHasDelete = computed(() => previewState.value?.plan.actions.some((a) => a.action === 'delete') ?? false)
 
 async function executePreview() {
   const p = previewState.value
@@ -110,9 +108,7 @@ async function executePreview() {
 
     <!-- 任务卡两列平铺，整个区域滚动 -->
     <div class="sync-scroll min-h-0 flex-1 overflow-y-auto">
-      <div v-if="store.loading && !store.tasks.length" class="py-14 text-center text-xs text-faint">
-        加载中…
-      </div>
+      <div v-if="store.loading && !store.tasks.length" class="py-14 text-center text-xs text-faint">加载中…</div>
       <div v-else-if="!store.tasks.length" class="flex flex-col items-center gap-3 py-14 text-xs text-faint">
         <FolderSync :size="28" class="opacity-30" :stroke-width="1.4" />
         暂无同步任务

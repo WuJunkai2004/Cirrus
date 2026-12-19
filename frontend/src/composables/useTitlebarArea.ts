@@ -9,8 +9,7 @@ interface WindowControlsOverlayLike {
 
 function getWco(): WindowControlsOverlayLike | null {
   if (!('windowControlsOverlay' in navigator)) return null
-  return (navigator as Navigator & { windowControlsOverlay: WindowControlsOverlayLike })
-    .windowControlsOverlay
+  return (navigator as Navigator & { windowControlsOverlay: WindowControlsOverlayLike }).windowControlsOverlay
 }
 
 /** 模块级单例：标题栏可用区域几何信息 */
@@ -37,9 +36,7 @@ function refreshRect() {
 /** 预留宽度 = 窗口内宽 − 标题栏可用区右边界；窗口按钮没有叠上来（原生标题栏在 / 浏览器标签页）就不预留 */
 function refreshInset() {
   const raw =
-    wcoSupported.value && rect.value
-      ? Math.max(0, Math.round(window.innerWidth - rect.value.x - rect.value.width))
-      : 0
+    wcoSupported.value && rect.value ? Math.max(0, Math.round(window.innerWidth - rect.value.x - rect.value.width)) : 0
   // 兜底上限：无论浏览器报什么几何，都不能把标签条挤没
   controlsInset.value = Math.min(raw, Math.floor(window.innerWidth * 0.4))
 }

@@ -45,11 +45,7 @@ async function submit() {
         @keydown.enter="submit"
       />
       <label v-if="showForce" class="flex cursor-pointer items-center gap-2 text-sm">
-        <input
-          v-model="force"
-          type="checkbox"
-          class="checkbox checkbox-sm checkbox-primary"
-        />
+        <input v-model="force" type="checkbox" class="checkbox checkbox-sm checkbox-primary" />
         {{ req.forceLabel ?? '覆盖同名文件' }}
       </label>
       <p v-if="error" class="text-xs text-error">{{ error }}</p>

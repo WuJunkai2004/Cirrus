@@ -52,7 +52,7 @@ await new Promise((r) => setTimeout(r, 800))
 results.title = await page.title()
 // Explorer 式外壳：页面渲染 = 侧栏导航与标签条都在（旧探针找的「Cirrus」字样已不在界面上）
 results.heroVisible = await page.evaluate(
-  () => !!document.querySelector('aside nav button') && document.querySelectorAll('.tab-pill').length > 0,
+  () => !!document.querySelector('aside nav button') && document.querySelectorAll('.tab-pill').length > 0
 )
 await page.screenshot({ path: shot('home') })
 
@@ -83,14 +83,12 @@ results.subdirItems = await page.evaluate(() => document.querySelectorAll('[data
 results.ctxOpened = await page.evaluate(() => {
   const el = document.querySelector('[data-file-item]')
   if (!el) return false
-  el.dispatchEvent(
-    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }),
-  )
+  el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }))
   return true
 })
 await new Promise((r) => setTimeout(r, 400))
 results.contextMenuItems = await page.evaluate(() =>
-  [...document.querySelectorAll('.menu-item')].map((el) => el.textContent?.trim()).filter(Boolean),
+  [...document.querySelectorAll('.menu-item')].map((el) => el.textContent?.trim()).filter(Boolean)
 )
 await page.screenshot({ path: shot('context-menu') })
 await page.keyboard.press('Escape')
@@ -112,7 +110,7 @@ const crumbsOf = () =>
   page.evaluate(() => {
     // 地址栏 = 含「根目录」按钮的那个 .no-scrollbar 容器（标签条也用了这个类）
     const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
-      [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录'),
+      [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录')
     )
     return bar
       ? [...bar.querySelectorAll('button')]
@@ -134,9 +132,7 @@ results.crumbFollowsFocused = (await crumbsOf()) === '根目录>文档>项目报
 results.focusMarkRight = await page.evaluate(() => {
   const roots = document.querySelectorAll('[data-pane-root]')
   return (
-    roots.length === 2 &&
-    !roots[0].classList.contains('pane-focused') &&
-    roots[1].classList.contains('pane-focused')
+    roots.length === 2 && !roots[0].classList.contains('pane-focused') && roots[1].classList.contains('pane-focused')
   )
 })
 results.leftPaneDown = await page.evaluate(() => {
@@ -150,9 +146,7 @@ await new Promise((r) => setTimeout(r, 300))
 results.focusMarkLeft = await page.evaluate(() => {
   const roots = document.querySelectorAll('[data-pane-root]')
   return (
-    roots.length === 2 &&
-    roots[0].classList.contains('pane-focused') &&
-    !roots[1].classList.contains('pane-focused')
+    roots.length === 2 && roots[0].classList.contains('pane-focused') && !roots[1].classList.contains('pane-focused')
   )
 })
 results.crumbBackLeft = (await crumbsOf()) === '根目录>文档'
@@ -165,9 +159,7 @@ results.openPreview = await page.evaluate(() => {
   return true
 })
 await new Promise((r) => setTimeout(r, 900))
-results.previewText = await page.evaluate(() =>
-  document.body.innerText.includes('Cirrus mock 预览内容'),
-)
+results.previewText = await page.evaluate(() => document.body.innerText.includes('Cirrus mock 预览内容'))
 await page.screenshot({ path: shot('preview') })
 await page.keyboard.press('Escape')
 await new Promise((r) => setTimeout(r, 500))
@@ -201,9 +193,7 @@ await new Promise((r) => setTimeout(r, 400))
 
 // 7. 传输页 + dock 展开（SSE 驱动的任务列表）
 results.navTransfer = await page.evaluate(() => {
-  const btn = [...document.querySelectorAll('button.nav-item')].find((b) =>
-    b.textContent?.includes('传输'),
-  )
+  const btn = [...document.querySelectorAll('button.nav-item')].find((b) => b.textContent?.includes('传输'))
   if (!btn) return false
   btn.click()
   return true
@@ -250,9 +240,7 @@ await new Promise((r) => setTimeout(r, 400))
 // 稳的判据：外观面板锚点在 + 正文有「透明度」（旧文案「玻璃模糊强度」已改成「模糊」，
 // 「模糊」两个字太泛、不能当判据）
 results.settingsVisible = await page.evaluate(
-  () =>
-    !!document.querySelector('[data-settings-group="appearance"]') &&
-    document.body.innerText.includes('透明度'),
+  () => !!document.querySelector('[data-settings-group="appearance"]') && document.body.innerText.includes('透明度')
 )
 await page.screenshot({ path: shot('settings') })
 
@@ -320,15 +308,14 @@ results.sidebarDragPersist = (await page.evaluate(() => localStorage.getItem('ci
 await dragEdge(-80) // 拖回 220，不把加宽状态留给后面
 const a2 = await asideBox()
 results.sidebarDragRestored = Math.abs(a2.w - 220) <= 0.5
-results.sidebarDragPersistBack =
-  (await page.evaluate(() => localStorage.getItem('cirrus.sidebarWidth'))) === '220'
+results.sidebarDragPersistBack = (await page.evaluate(() => localStorage.getItem('cirrus.sidebarWidth'))) === '220'
 
 // 8.3 护栏：导航按钮（后退 / 前进 / 上级 / 刷新）在所有页面同一组、同一位置。
 // 功能页上：上级恒禁用；后退回到来之前的文件页（目录原样）；前进再回去；刷新让当前页重新拉数据
 const navState = () =>
   page.evaluate(() => {
     const btns = ['后退', '前进', '上级目录', '刷新'].map((t) =>
-      document.querySelector(`[data-header-row] button[title="${t}"]`),
+      document.querySelector(`[data-header-row] button[title="${t}"]`)
     )
     return {
       all: btns.every((b) => !!b),

@@ -87,10 +87,13 @@ onMounted(() => {
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 // 翻页后清掉上一张的加载错误，文本内容跟着换（列表全为图片/视频，文本分支仅兜底）
-watch(() => entry.value.path, () => {
-  textError.value = ''
-  void loadText()
-})
+watch(
+  () => entry.value.path,
+  () => {
+    textError.value = ''
+    void loadText()
+  }
+)
 
 function download() {
   void transfer.createDownload(entry.value.path, entry.value.name)
@@ -133,7 +136,7 @@ function download() {
         <pre
           v-else-if="kind === 'text'"
           class="max-h-[60vh] w-full overflow-auto rounded-lg p-3 font-mono text-xs leading-5"
-        >{{ textContent ?? (loadingText ? '加载中…' : textError) }}</pre>
+          >{{ textContent ?? (loadingText ? '加载中…' : textError) }}</pre>
 
         <!-- 其他类型：仅提供下载 -->
         <div v-else class="flex flex-col items-center gap-2 text-sm text-dim">
@@ -141,20 +144,10 @@ function download() {
         </div>
 
         <!-- 两侧翻页按钮（列表模式） -->
-        <button
-          v-if="count > 1"
-          class="preview-nav left-1"
-          title="上一项"
-          @click="step(-1)"
-        >
+        <button v-if="count > 1" class="preview-nav left-1" title="上一项" @click="step(-1)">
           <ChevronLeft :size="18" />
         </button>
-        <button
-          v-if="count > 1"
-          class="preview-nav right-1"
-          title="下一项"
-          @click="step(1)"
-        >
+        <button v-if="count > 1" class="preview-nav right-1" title="下一项" @click="step(1)">
           <ChevronRight :size="18" />
         </button>
       </div>

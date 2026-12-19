@@ -38,13 +38,56 @@ export function extname(name: string): string {
   return i <= 0 ? '' : name.slice(i + 1).toLowerCase()
 }
 
-export const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'heic', 'heif', 'ico', 'tif', 'tiff'])
+export const IMAGE_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'bmp',
+  'svg',
+  'avif',
+  'heic',
+  'heif',
+  'ico',
+  'tif',
+  'tiff',
+])
 export const VIDEO_EXTS = new Set(['mp4', 'mkv', 'mov', 'avi', 'webm', 'flv', 'm4v', 'ts', 'wmv', 'mpg', 'mpeg'])
 export const AUDIO_EXTS = new Set(['mp3', 'flac', 'm4a', 'aac', 'ogg', 'wav', 'wma', 'ape', 'opus'])
 export const TEXT_EXTS = new Set([
-  'txt', 'md', 'markdown', 'json', 'js', 'ts', 'css', 'html', 'xml', 'yml', 'yaml', 'csv', 'log',
-  'ini', 'conf', 'toml', 'sh', 'bat', 'ps1', 'py', 'rs', 'go', 'java', 'c', 'cpp', 'h', 'vue',
-  'sql', 'srt', 'lrc', 'gitignore', 'lock',
+  'txt',
+  'md',
+  'markdown',
+  'json',
+  'js',
+  'ts',
+  'css',
+  'html',
+  'xml',
+  'yml',
+  'yaml',
+  'csv',
+  'log',
+  'ini',
+  'conf',
+  'toml',
+  'sh',
+  'bat',
+  'ps1',
+  'py',
+  'rs',
+  'go',
+  'java',
+  'c',
+  'cpp',
+  'h',
+  'vue',
+  'sql',
+  'srt',
+  'lrc',
+  'gitignore',
+  'lock',
 ])
 
 export type FileKind = 'dir' | 'image' | 'video' | 'audio' | 'text' | 'file'

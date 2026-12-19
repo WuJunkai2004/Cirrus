@@ -22,7 +22,7 @@ watch(
       await nextTick()
       clamp()
     }
-  },
+  }
 )
 
 function clamp() {

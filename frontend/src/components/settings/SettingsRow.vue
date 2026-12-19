@@ -12,13 +12,17 @@ defineProps<{
   <div data-settings-row class="py-2 text-xs">
     <div v-if="stack">
       <div class="flex min-h-5 items-center justify-between gap-3">
-        <span class="min-w-0"><slot name="label">{{ label }}</slot></span>
+        <span class="min-w-0"
+          ><slot name="label">{{ label }}</slot></span
+        >
         <slot name="meta" />
       </div>
       <div class="mt-1.5"><slot /></div>
     </div>
     <div v-else class="flex min-h-5 items-center justify-between gap-3">
-      <span class="min-w-0"><slot name="label">{{ label }}</slot></span>
+      <span class="min-w-0"
+        ><slot name="label">{{ label }}</slot></span
+      >
       <div class="flex min-w-0 flex-1 items-center justify-end gap-2"><slot /></div>
     </div>
     <div v-if="$slots.below" class="mt-1.5"><slot name="below" /></div>

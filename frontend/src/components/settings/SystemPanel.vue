@@ -48,11 +48,7 @@ function clearCache() {
 <template>
   <SettingsPanel group="system" title="系统" :icon="Database">
     <template #actions>
-      <button
-        class="btn btn-ghost btn-sm rounded-[0.625rem]"
-        :disabled="clearing || !info"
-        @click="clearCache"
-      >
+      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="clearing || !info" @click="clearCache">
         <LoaderCircle v-if="clearing" :size="14" class="animate-spin" />
         <Trash2 v-else :size="14" />
         清空缓存

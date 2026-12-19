@@ -112,12 +112,12 @@ async function entriesScenario(browser, hit, errors, tag, base, expect) {
     const menuTexts = () =>
       page.evaluate(() =>
         [...document.querySelectorAll('[data-menu-panel] .menu-item')].map((el) =>
-          el.textContent.replace(/\s+/g, ' ').trim(),
-        ),
+          el.textContent.replace(/\s+/g, ' ').trim()
+        )
       )
     const dropdownTexts = () =>
       page.evaluate(() =>
-        [...document.querySelectorAll('.menu-item')].map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
+        [...document.querySelectorAll('.menu-item')].map((el) => el.textContent.replace(/\s+/g, ' ').trim())
       )
     const menuOpen = () => page.evaluate(() => document.querySelectorAll('[data-menu-panel]').length > 0)
     const sideButton = (title) =>
@@ -141,7 +141,7 @@ async function entriesScenario(browser, hit, errors, tag, base, expect) {
       hit(
         T(hidden ? 'R1 远程：文件右键菜单没有「下载到…」' : 'L1 本机：文件右键菜单有「下载到…」'),
         hidden ? !hasExact(fileMenu, '下载到…') : hasExact(fileMenu, '下载到…'),
-        fileMenu.join(' | '),
+        fileMenu.join(' | ')
       )
       hit(T('文件右键菜单的「下载」（流式下发）保留'), hasExact(fileMenu, '下载'), fileMenu.join(' | '))
       await page.screenshot({ path: tmpShot(`remote-${tag}-file-menu.png`) })
@@ -162,10 +162,12 @@ async function entriesScenario(browser, hit, errors, tag, base, expect) {
           T(
             hidden
               ? 'R2 远程：「新建」下拉没有「上传文件」「上传文件夹」'
-              : 'L2 本机：「新建」下拉有「上传文件」「上传文件夹」',
+              : 'L2 本机：「新建」下拉有「上传文件」「上传文件夹」'
           ),
-          hidden ? !hasExact(newMenu, '上传文件') && !hasExact(newMenu, '上传文件夹') : hasExact(newMenu, '上传文件') && hasExact(newMenu, '上传文件夹'),
-          newMenu.join(' | '),
+          hidden
+            ? !hasExact(newMenu, '上传文件') && !hasExact(newMenu, '上传文件夹')
+            : hasExact(newMenu, '上传文件') && hasExact(newMenu, '上传文件夹'),
+          newMenu.join(' | ')
         )
         await page.screenshot({ path: tmpShot(`remote-${tag}-new-menu.png`) })
         // 点空白处收起下拉（Dropdown 靠 onClickOutside 关闭）
@@ -184,7 +186,7 @@ async function entriesScenario(browser, hit, errors, tag, base, expect) {
       hit(
         T(hidden ? 'R3 远程：图片页右键菜单没有「下载到…」' : 'L3 本机：图片页右键菜单有「下载到…」'),
         hidden ? !hasExact(galleryMenu, '下载到…') : hasExact(galleryMenu, '下载到…'),
-        galleryMenu.join(' | '),
+        galleryMenu.join(' | ')
       )
       hit(T('图片页右键菜单的「下载」（流式下发）保留'), hasExact(galleryMenu, '下载'), galleryMenu.join(' | '))
       await page.screenshot({ path: tmpShot(`remote-${tag}-gallery-menu.png`) })
@@ -196,22 +198,23 @@ async function entriesScenario(browser, hit, errors, tag, base, expect) {
       await page.waitForFunction(
         () =>
           [...document.querySelectorAll('button')].some(
-            (b) => b.textContent.replace(/\s+/g, ' ').trim() === '新建同步任务',
+            (b) => b.textContent.replace(/\s+/g, ' ').trim() === '新建同步任务'
           ),
-        { timeout: 20000 },
+        { timeout: 20000 }
       )
       await page.evaluate(() => {
         const btn = [...document.querySelectorAll('button')].find(
-          (b) => b.textContent.replace(/\s+/g, ' ').trim() === '新建同步任务',
+          (b) => b.textContent.replace(/\s+/g, ' ').trim() === '新建同步任务'
         )
         btn.click()
       })
       await page.waitForFunction(
         () => [...document.querySelectorAll('h2')].some((h) => h.textContent.trim() === '新建同步任务'),
-        { timeout: 20000 },
+        { timeout: 20000 }
       )
       const editor = await page.evaluate(() => {
-        const rowOf = (el) => [...el.parentElement.querySelectorAll('button')].map((b) => b.textContent.replace(/\s+/g, ' ').trim())
+        const rowOf = (el) =>
+          [...el.parentElement.querySelectorAll('button')].map((b) => b.textContent.replace(/\s+/g, ' ').trim())
         const local = [...document.querySelectorAll('input')].find((i) => i.placeholder === 'D:\\data')
         const cloud = [...document.querySelectorAll('input')].find((i) => i.placeholder === '/备份')
         return {
@@ -222,12 +225,16 @@ async function entriesScenario(browser, hit, errors, tag, base, expect) {
         }
       })
       hit(T('同步编辑器：本地文件夹路径输入框保留（可手输）'), editor.localInput, JSON.stringify(editor))
-      hit(T('同步编辑器：云端文件夹「浏览」按钮保留（云端选择器不是本机能力）'), editor.cloudInput && editor.cloudButtons?.includes('浏览'), JSON.stringify(editor.cloudButtons))
+      hit(
+        T('同步编辑器：云端文件夹「浏览」按钮保留（云端选择器不是本机能力）'),
+        editor.cloudInput && editor.cloudButtons?.includes('浏览'),
+        JSON.stringify(editor.cloudButtons)
+      )
       hit(
         T(hidden ? 'R4 远程：没有「选择」本机文件夹的按钮' : 'L4 本机：「选择」本机文件夹的按钮在'),
         editor.localButtons != null &&
           (hidden ? editor.localButtons.every((t) => t !== '选择') : editor.localButtons.includes('选择')),
-        JSON.stringify(editor.localButtons),
+        JSON.stringify(editor.localButtons)
       )
       await page.screenshot({ path: tmpShot(`remote-${tag}-sync-editor.png`) })
 
@@ -285,8 +292,8 @@ async function accountScenario(browser, hit, errors) {
     const menuTexts = () =>
       page.evaluate(() =>
         [...document.querySelectorAll('[data-menu-panel] .menu-item')].map((el) =>
-          el.textContent.replace(/\s+/g, ' ').trim(),
-        ),
+          el.textContent.replace(/\s+/g, ' ').trim()
+        )
       )
     const menuOpen = () => page.evaluate(() => document.querySelectorAll('[data-menu-panel]').length > 0)
 
@@ -307,12 +314,12 @@ async function accountScenario(browser, hit, errors) {
       hit(
         'A1 账号会话：侧栏没有「同步」「设置」「回收站」',
         !side.sync && !side.settings && !side.recycle,
-        JSON.stringify(side),
+        JSON.stringify(side)
       )
       hit(
         'A2 账号会话：固定项只显示根文件夹之内的（/相册 在、/手机图片 不在）',
         side.pinRoot && !side.pinOutside,
-        JSON.stringify(side),
+        JSON.stringify(side)
       )
 
       // —— 命令栏：没有「新建」（要 web-manage）——
@@ -321,7 +328,7 @@ async function accountScenario(browser, hit, errors) {
 
       // —— 横幅：上级目录在根处禁用 ——
       const upDisabled = await page.evaluate(
-        () => document.querySelector('[data-header-row] button[title="上级目录"]')?.disabled ?? null,
+        () => document.querySelector('[data-header-row] button[title="上级目录"]')?.disabled ?? null
       )
       hit('A4 账号会话：根处「上级目录」禁用', upDisabled === true, String(upDisabled))
 
@@ -336,7 +343,7 @@ async function accountScenario(browser, hit, errors) {
       hit(
         'A5 账号会话：面包屑首段是根文件夹名「相册」而不是「根目录」',
         crumbs[0] === '相册' && !crumbs.includes('根目录'),
-        JSON.stringify(crumbs),
+        JSON.stringify(crumbs)
       )
       await page.screenshot({ path: tmpShot('account-session-files.png') })
 
@@ -347,12 +354,12 @@ async function accountScenario(browser, hit, errors) {
       hit(
         'A6 账号会话：右键菜单没有「重命名」「删除」「粘贴」',
         !hasExact(fileMenu, '重命名') && !hasExact(fileMenu, '删除') && !hasExact(fileMenu, '粘贴'),
-        fileMenu.join(' | '),
+        fileMenu.join(' | ')
       )
       hit(
         'A7 账号会话：右键菜单没有「上传文件」（账号会话即远程形态，本机选择器上传隐藏），「下载」保留',
         !hasExact(fileMenu, '上传文件') && hasExact(fileMenu, '下载'),
-        fileMenu.join(' | '),
+        fileMenu.join(' | ')
       )
       await page.screenshot({ path: tmpShot('account-session-menu.png') })
       await page.keyboard.press('Escape')
@@ -370,9 +377,13 @@ async function accountScenario(browser, hit, errors) {
       hit(
         'A8 账号会话：fetch /api/files/list?path=/ → 403 且 code=out_of_scope',
         scope.outside.status === 403 && scope.outside.code === 'out_of_scope',
-        JSON.stringify(scope.outside),
+        JSON.stringify(scope.outside)
       )
-      hit('A9 账号会话：fetch /api/files/list?path=/相册 → 200', scope.inside.status === 200, JSON.stringify(scope.inside))
+      hit(
+        'A9 账号会话：fetch /api/files/list?path=/相册 → 200',
+        scope.inside.status === 200,
+        JSON.stringify(scope.inside)
+      )
 
       hit('页面没有非 4xx 的控制台报错', consoleErrors.length === 0, consoleErrors.join(' | '))
     } catch (e) {

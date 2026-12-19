@@ -33,7 +33,7 @@ watch(
       entry = null
     }
   },
-  { immediate: true },
+  { immediate: true }
 )
 
 onMounted(() => window.addEventListener('keydown', onKeydown))

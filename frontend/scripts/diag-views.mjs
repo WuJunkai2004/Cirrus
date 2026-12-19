@@ -50,7 +50,7 @@ try {
         document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('tabs').navigateActive(kind)
         document.documentElement.dataset.theme = theme
       },
-      { kind, theme },
+      { kind, theme }
     )
   const rectOf = (sel) =>
     page.evaluate((s) => {
@@ -96,7 +96,11 @@ try {
   await page.waitForSelector('.gallery-cell img', { timeout: 60000 })
   await sleep(4000)
   const gcard = await cardRect()
-  check('图片页：横幅 3 行通到窗口两边、导航窗格在其下贴左到底、内容卡片四周各留 8px', await shellOk(gcard, 3), JSON.stringify({ card: gcard }))
+  check(
+    '图片页：横幅 3 行通到窗口两边、导航窗格在其下贴左到底、内容卡片四周各留 8px',
+    await shellOk(gcard, 3),
+    JSON.stringify({ card: gcard })
+  )
   const noHScroll = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
   check('页面没有横向滚动', noHScroll)
   const cellGap = await page.evaluate(() => {
@@ -114,17 +118,33 @@ try {
     const c = document.querySelector('.gallery-cell')
     const after = getComputedStyle(c, '::after')
     const img = c.querySelector('img')
-    return { ring: after.boxShadow, transform: img ? getComputedStyle(img).transform : '', shadow: getComputedStyle(c).boxShadow }
+    return {
+      ring: after.boxShadow,
+      transform: img ? getComputedStyle(img).transform : '',
+      shadow: getComputedStyle(c).boxShadow,
+    }
   })
-  check('悬停：描边变主题色（primary 45%）', /0\.407843 0\.396078 0\.776471 \/ 0\.45/.test(hover.ring), hover.ring.slice(0, 80))
+  check(
+    '悬停：描边变主题色（primary 45%）',
+    /0\.407843 0\.396078 0\.776471 \/ 0\.45/.test(hover.ring),
+    hover.ring.slice(0, 80)
+  )
   check('悬停：图片放大', hover.transform !== 'none' && !/matrix\(1, 0, 0, 1,/.test(hover.transform), hover.transform)
-  await page.screenshot({ path: join(OUT, 'gallery-hover.png'), clip: { x: gcard[0], y: gcard[1], width: 700, height: 420 } })
+  await page.screenshot({
+    path: join(OUT, 'gallery-hover.png'),
+    clip: { x: gcard[0], y: gcard[1], width: 700, height: 420 },
+  })
   await page.mouse.move(10, 500)
 
   // 视频角标数量 = 视频数
   const stats = await page.evaluate(() => {
     const g = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('gallery')
-    return { all: g.items.length, video: g.items.filter((i) => i.media === 'video').length, badges: document.querySelectorAll('.gallery-badge').length, months: g.months.map((m) => m.key) }
+    return {
+      all: g.items.length,
+      video: g.items.filter((i) => i.media === 'video').length,
+      badges: document.querySelectorAll('.gallery-badge').length,
+      months: g.months.map((m) => m.key),
+    }
   })
   check('视频格子都有角标', stats.badges === stats.video, `${stats.badges} 个角标 / ${stats.video} 个视频`)
 
@@ -142,7 +162,11 @@ try {
       }
     }, SCROLLER)
   const slot0 = await slotOf()
-  check('月份槽位在滚动区外、紧贴其上，且没有自己的底色', slot0.aboveScroller && slot0.bg === 'rgba(0, 0, 0, 0)', JSON.stringify(slot0))
+  check(
+    '月份槽位在滚动区外、紧贴其上，且没有自己的底色',
+    slot0.aboveScroller && slot0.bg === 'rgba(0, 0, 0, 0)',
+    JSON.stringify(slot0)
+  )
 
   // 槽位文字在 40px 行内垂直居中：外层行居中、内层行负责片段间基线对齐
   const slotCenter = await page.evaluate(() => {
@@ -152,13 +176,18 @@ try {
     const s = slot.getBoundingClientRect()
     const l = line.getBoundingClientRect()
     const spans = [...line.querySelectorAll('span')].map((x) => x.getBoundingClientRect())
-    const u = spans.length ? { top: Math.min(...spans.map((r) => r.top)), bottom: Math.max(...spans.map((r) => r.bottom)) } : null
+    const u = spans.length
+      ? { top: Math.min(...spans.map((r) => r.top)), bottom: Math.max(...spans.map((r) => r.bottom)) }
+      : null
     return { lineGap: [l.top - s.top, s.bottom - l.bottom], spanGap: u ? [u.top - s.top, s.bottom - u.bottom] : null }
   })
   check(
     '槽位文字在 40px 行内垂直居中（内层行与文字 span 的上下留白差都 ≤ 2px）',
-    slotCenter != null && Math.abs(slotCenter.lineGap[0] - slotCenter.lineGap[1]) <= 2 && slotCenter.spanGap != null && Math.abs(slotCenter.spanGap[0] - slotCenter.spanGap[1]) <= 2,
-    JSON.stringify(slotCenter),
+    slotCenter != null &&
+      Math.abs(slotCenter.lineGap[0] - slotCenter.lineGap[1]) <= 2 &&
+      slotCenter.spanGap != null &&
+      Math.abs(slotCenter.spanGap[0] - slotCenter.spanGap[1]) <= 2,
+    JSON.stringify(slotCenter)
   )
 
   // 每月自带标题（滚动区里、随内容滚走）：第一个月没有，后续月份节开头有；静态行、无底色
@@ -175,7 +204,9 @@ try {
               bg: getComputedStyle(h).backgroundColor,
               text: h.textContent.replace(/\s+/g, ' ').trim(),
               // 标题文字相对本节网格左缘的偏移：应为 0（同一列）
-              dx: h.querySelector('span').getBoundingClientRect().left - s.querySelector('.gallery-grid').getBoundingClientRect().left,
+              dx:
+                h.querySelector('span').getBoundingClientRect().left -
+                s.querySelector('.gallery-grid').getBoundingClientRect().left,
             }
           : null
       }),
@@ -186,7 +217,7 @@ try {
     check(
       '后续月份节开头都有自带标题：静态行、无底色、与网格左对齐',
       heads.rest.every((h) => h && h.pos === 'static' && h.bg === 'rgba(0, 0, 0, 0)' && Math.abs(h.dx) <= 1),
-      JSON.stringify(heads.rest),
+      JSON.stringify(heads.rest)
     )
   else console.log('SKIP  每月自带标题（只有一个月份节）')
   if (stats.months.length >= 2) {
@@ -224,8 +255,11 @@ try {
     const lastLabel = `${Number(stats.months[stats.months.length - 1].slice(5, 7))} 月`
     check(
       '压矮窗口后滚到底：槽位按几何规则显示当前月（最后一个月不满一屏时可能是倒数第二个月）',
-      slotBottom.top === slot0.top && expected.reached && slotBottom.text.includes(`${Number(stats.months[expected.idx].slice(5, 7))} 月`) && slotBottom.text !== slot0.text,
-      JSON.stringify({ slotBottom, expected, months: stats.months.length }),
+      slotBottom.top === slot0.top &&
+        expected.reached &&
+        slotBottom.text.includes(`${Number(stats.months[expected.idx].slice(5, 7))} 月`) &&
+        slotBottom.text !== slot0.text,
+      JSON.stringify({ slotBottom, expected, months: stats.months.length })
     )
     check(
       '最后一个月的顶缘滚得到视口顶端时，槽位显示它',
@@ -245,7 +279,7 @@ try {
         const t = await slotOf()
         return t.text.includes(lastLabel)
       })(),
-      lastLabel,
+      lastLabel
     )
     await page.screenshot({ path: join(OUT, 'gallery-scrolled.png') })
     await page.setViewport({ width: vw, height: vh, deviceScaleFactor: 1 })
@@ -253,7 +287,11 @@ try {
     await page.evaluate((sel) => document.querySelector(sel).scrollTo(0, 0), SCROLLER)
     await sleep(600)
     const slotTop = await slotOf()
-    check('滚回顶部：槽位回到第一个月', slotTop.scrollTop === 0 && slotTop.text.includes(`${Number(stats.months[0].slice(5, 7))} 月`), JSON.stringify(slotTop))
+    check(
+      '滚回顶部：槽位回到第一个月',
+      slotTop.scrollTop === 0 && slotTop.text.includes(`${Number(stats.months[0].slice(5, 7))} 月`),
+      JSON.stringify(slotTop)
+    )
 
     // 标签淡入：槽位标签透明度 = 当前月自带标题滚出滚动区顶缘的比例（精确 scrollTo）。
     // 第二个月份节顶缘在滚动内容里的坐标每次现场量（content-visibility 只在远离视口时才
@@ -266,7 +304,7 @@ try {
           const at = sec.getBoundingClientRect().top - cont.getBoundingClientRect().top + cont.scrollTop
           cont.scrollTo(0, at + dy)
         },
-        { sel: SCROLLER, dy },
+        { sel: SCROLLER, dy }
       )
     const fadeState = () =>
       page.evaluate((sel) => {
@@ -284,11 +322,19 @@ try {
     await fadeProbe(42)
     await sleep(500)
     const f1 = await fadeState()
-    check('第二个月标题完全滚出顶缘：槽位显示它、标签透明度 1', f1.label.includes(m1) && f1.opacity === 1, JSON.stringify(f1))
+    check(
+      '第二个月标题完全滚出顶缘：槽位显示它、标签透明度 1',
+      f1.label.includes(m1) && f1.opacity === 1,
+      JSON.stringify(f1)
+    )
     await fadeProbe(20)
     await sleep(500)
     const f2 = await fadeState()
-    check('标题滚出一半：槽位标签透明度 ≈ 0.5', f2.opacity != null && Math.abs(f2.opacity - 0.5) <= 0.15, JSON.stringify(f2))
+    check(
+      '标题滚出一半：槽位标签透明度 ≈ 0.5',
+      f2.opacity != null && Math.abs(f2.opacity - 0.5) <= 0.15,
+      JSON.stringify(f2)
+    )
     await fadeProbe(-80)
     await sleep(500)
     const f3 = await fadeState()
@@ -323,13 +369,24 @@ try {
         currentLine: r(document.querySelector('[data-gallery-rail-tick][data-current="1"] .gallery-rail-line')),
       }
     })
-    check('刻度条：静止时逻辑态 hidden、不可交互', rail0.state === 'hidden' && !rail0.canClick, JSON.stringify({ state: rail0.state, canClick: rail0.canClick }))
+    check(
+      '刻度条：静止时逻辑态 hidden、不可交互',
+      rail0.state === 'hidden' && !rail0.canClick,
+      JSON.stringify({ state: rail0.state, canClick: rail0.canClick })
+    )
     check(
       '刻度条：右缘在滚动条左缘左侧、长刻度不进格子区域',
-      rail0.cont != null && rail0.rail != null && rail0.currentLine != null &&
+      rail0.cont != null &&
+        rail0.rail != null &&
+        rail0.currentLine != null &&
         rail0.rail.right <= rail0.cont.right - rail0.sb - 0.5 &&
         rail0.currentLine.left >= rail0.gridRight - 0.5,
-      JSON.stringify({ railRight: rail0.rail?.right, sbLeft: rail0.cont ? rail0.cont.right - rail0.sb : null, lineLeft: rail0.currentLine?.left, gridRight: rail0.gridRight }),
+      JSON.stringify({
+        railRight: rail0.rail?.right,
+        sbLeft: rail0.cont ? rail0.cont.right - rail0.sb : null,
+        lineLeft: rail0.currentLine?.left,
+        gridRight: rail0.gridRight,
+      })
     )
     await page.mouse.move(rail0.cont.right - 12, rail0.cont.bottom - 60, { steps: 3 })
     await sleep(400)
@@ -341,12 +398,16 @@ try {
     check(
       `刻度条：指针到右缘显示、条数 = 月份数（${stats.months.length}）、当前月 = 第一个月`,
       rail1.state === 'shown' && rail1.count === stats.months.length && rail1.firstCurrent,
-      JSON.stringify(rail1),
+      JSON.stringify(rail1)
     )
     if (rail0.tick2) {
-      await page.mouse.move((rail0.tick2.left + rail0.tick2.right) / 2, (rail0.tick2.top + rail0.tick2.bottom) / 2, { steps: 2 })
+      await page.mouse.move((rail0.tick2.left + rail0.tick2.right) / 2, (rail0.tick2.top + rail0.tick2.bottom) / 2, {
+        steps: 2,
+      })
       await sleep(200)
-      const label = await page.evaluate(() => document.querySelector('[data-gallery-rail-label]')?.textContent.replace(/\s+/g, ' ').trim() ?? null)
+      const label = await page.evaluate(
+        () => document.querySelector('[data-gallery-rail-label]')?.textContent.replace(/\s+/g, ' ').trim() ?? null
+      )
       check('刻度条：悬停第二条出现月份胶囊', label != null && label.includes('月'), label)
       await page.mouse.click((rail0.tick2.left + rail0.tick2.right) / 2, (rail0.tick2.top + rail0.tick2.bottom) / 2)
       await sleep(800)
@@ -364,8 +425,11 @@ try {
       }, SCROLLER)
       check(
         '刻度条：点击第二条后该月自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px，±1px）、槽位完全可见、高亮切过去',
-        Math.abs(jumped.align + 40) <= 1 && jumped.label.includes('月') && Math.abs(jumped.opacity - 1) <= 0.05 && jumped.secondCurrent,
-        JSON.stringify(jumped),
+        Math.abs(jumped.align + 40) <= 1 &&
+          jumped.label.includes('月') &&
+          Math.abs(jumped.opacity - 1) <= 0.05 &&
+          jumped.secondCurrent,
+        JSON.stringify(jumped)
       )
       // 收尾：回顶，把指针移开（后面的筛选 / 预览用例在顶部开始）
       await page.evaluate((sel) => document.querySelector(sel).scrollTo(0, 0), SCROLLER)
@@ -385,20 +449,34 @@ try {
   const HEADER = '[data-view-header-slot]'
   // 还原 / 彻底删除的动作按钮在横幅第 3 行的命令栏里（页头只有标题与数量 / 已选胶囊）
   const COMMAND = '[data-view-command-slot]'
-  const countText = () => page.evaluate((s) => document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(), HEADER)
+  const countText = () =>
+    page.evaluate((s) => document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(), HEADER)
   await clickSeg('视频')
   await sleep(400)
-  const videoState = await page.evaluate((s) => ({
-    cells: document.querySelectorAll('.gallery-cell').length,
-    badges: document.querySelectorAll('.gallery-badge').length,
-    text: document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(),
-  }), HEADER)
-  check('筛「视频」：只剩视频、数量跟随', videoState.cells === stats.video && videoState.badges === stats.video && videoState.text.includes(`${stats.video} 项`), JSON.stringify(videoState))
+  const videoState = await page.evaluate(
+    (s) => ({
+      cells: document.querySelectorAll('.gallery-cell').length,
+      badges: document.querySelectorAll('.gallery-badge').length,
+      text: document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(),
+    }),
+    HEADER
+  )
+  check(
+    '筛「视频」：只剩视频、数量跟随',
+    videoState.cells === stats.video &&
+      videoState.badges === stats.video &&
+      videoState.text.includes(`${stats.video} 项`),
+    JSON.stringify(videoState)
+  )
   await page.screenshot({ path: join(OUT, 'gallery-filter-video.png') })
   await clickSeg('图片')
   await sleep(400)
   const imageCount = await page.evaluate(() => document.querySelectorAll('.gallery-cell').length)
-  check('筛「图片」：数量 = 图片数', imageCount === stats.all - stats.video, `${imageCount} / ${stats.all - stats.video}`)
+  check(
+    '筛「图片」：数量 = 图片数',
+    imageCount === stats.all - stats.video,
+    `${imageCount} / ${stats.all - stats.video}`
+  )
   await clickSeg('全部')
   await sleep(400)
 
@@ -420,15 +498,20 @@ try {
   const rcard = await cardRect()
   check('回收站页：外壳几何与图片页完全一致', await shellOk(rcard, 3), JSON.stringify(rcard))
   const cols = await page.evaluate(() => {
-    const edgesOf = (el) => [...el.children].map((c) => {
-      const b = c.getBoundingClientRect()
-      return [Math.round(b.left * 10) / 10, Math.round(b.right * 10) / 10]
-    })
+    const edgesOf = (el) =>
+      [...el.children].map((c) => {
+        const b = c.getBoundingClientRect()
+        return [Math.round(b.left * 10) / 10, Math.round(b.right * 10) / 10]
+      })
     const head = document.querySelector('[data-recycle-head] .recycle-grid')
     const row = document.querySelector('[data-recycle-row]')
     return { head: edgesOf(head), row: edgesOf(row) }
   })
-  check('列头与行的四列左右缘都对齐（列头补上了滚动条宽度）', cols.head.every((e, i) => e[0] === cols.row[i][0] && e[1] === cols.row[i][1]), JSON.stringify(cols))
+  check(
+    '列头与行的四列左右缘都对齐（列头补上了滚动条宽度）',
+    cols.head.every((e, i) => e[0] === cols.row[i][0] && e[1] === cols.row[i][1]),
+    JSON.stringify(cols)
+  )
   const headGap = await page.evaluate(() => {
     const spans = [...document.querySelectorAll('[data-recycle-head] .recycle-grid span')]
     return Math.round(spans[2].getBoundingClientRect().left - spans[1].getBoundingClientRect().right)
@@ -448,7 +531,11 @@ try {
       }
     }, SCROLLER)
   const head0 = await headState()
-  check('列头在滚动区外、紧贴其上，且没有自己的底色', head0.head < head0.scroller && head0.bg === 'rgba(0, 0, 0, 0)', JSON.stringify(head0))
+  check(
+    '列头在滚动区外、紧贴其上，且没有自己的底色',
+    head0.head < head0.scroller && head0.bg === 'rgba(0, 0, 0, 0)',
+    JSON.stringify(head0)
+  )
   await page.evaluate((sel) => document.querySelector(sel).scrollTo(0, 600), SCROLLER)
   await sleep(500)
   const head1 = await headState()
@@ -459,7 +546,8 @@ try {
 
   // 点选 / Ctrl+A
   const rowCount = await page.evaluate(() => document.querySelectorAll('[data-recycle-row]').length)
-  const headerText = () => page.evaluate((s) => document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(), HEADER)
+  const headerText = () =>
+    page.evaluate((s) => document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(), HEADER)
   await page.click('[data-recycle-row]')
   await sleep(200)
   const t1 = await headerText()
@@ -468,19 +556,29 @@ try {
     return btns.length === 2 && btns.every((b) => !b.disabled)
   }, COMMAND)
   check('点选一行：页头出现「已选 1 项」、命令栏「还原」「彻底删除」可用', t1.includes('已选 1 项') && enabled, t1)
-  await page.screenshot({ path: join(OUT, 'recycle-selected.png'), clip: { x: 0, y: 0, width: vw, height: rcard[1] + 260 } })
+  await page.screenshot({
+    path: join(OUT, 'recycle-selected.png'),
+    clip: { x: 0, y: 0, width: vw, height: rcard[1] + 260 },
+  })
   await page.keyboard.down('Control')
   await page.keyboard.press('a')
   await page.keyboard.up('Control')
   await sleep(300)
   const tAll = await headerText()
   const selectedRows = await page.evaluate(() => document.querySelectorAll('[data-recycle-row].selected').length)
-  check('Ctrl+A：全部选中', tAll.includes(`已选 ${rowCount} 项`) && selectedRows === rowCount, `${selectedRows} / ${rowCount}`)
+  check(
+    'Ctrl+A：全部选中',
+    tAll.includes(`已选 ${rowCount} 项`) && selectedRows === rowCount,
+    `${selectedRows} / ${rowCount}`
+  )
   await page.evaluate((sel) => document.querySelector(sel).click(), SCROLLER)
   await sleep(200)
   const tNone = await headerText()
   check('点空白处清空选区', !tNone.includes('已选'), tNone)
-  check('全程没有弹出确认框', await page.evaluate(() => ![...document.querySelectorAll('h2, h3')].some((h) => /彻底删除/.test(h.textContent))))
+  check(
+    '全程没有弹出确认框',
+    await page.evaluate(() => ![...document.querySelectorAll('h2, h3')].some((h) => /彻底删除/.test(h.textContent)))
+  )
 } catch (e) {
   check('脚本执行中断', false, String(e).slice(0, 300))
 } finally {

@@ -47,9 +47,9 @@ const ev = (fn, arg) =>
       'arg',
       `const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia;
 const tab = pinia._s.get('tabs').activeTab; let n = tab.pane; while (n.type === 'split') n = n.children[0];
-return (${fn.toString()})(arg, { tabs: pinia._s.get('tabs'), clip: pinia._s.get('clip'), viewId: n.view.id });`,
+return (${fn.toString()})(arg, { tabs: pinia._s.get('tabs'), clip: pinia._s.get('clip'), viewId: n.view.id });`
     ),
-    arg,
+    arg
   )
 
 try {
@@ -63,7 +63,15 @@ try {
     toast.push = (kind, message, timeout) => (window.__toast(message), orig(kind, message, timeout))
   })
   // 测试目录没有就建（已存在时后端回 409，忽略）
-  await page.evaluate((p) => fetch('/api/files/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) }).then((x) => x.status), SRC)
+  await page.evaluate(
+    (p) =>
+      fetch('/api/files/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: p }),
+      }).then((x) => x.status),
+    SRC
+  )
   await page.evaluate((dir) => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
     const tabs = pinia._s.get('tabs')
@@ -74,7 +82,10 @@ try {
   // 样本文件不在就自己传一个（走粘贴上传路径，不碰用户的真实文件），等它出现在测试目录里
   let smallest = null
   for (let i = 0; i < 40 && !smallest; i++) {
-    const listing = await page.evaluate((p) => fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500').then((r) => r.json()), SRC)
+    const listing = await page.evaluate(
+      (p) => fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500').then((r) => r.json()),
+      SRC
+    )
     files = listing.items.filter((it) => it.kind === 'file')
     smallest = files.find((it) => it.name === SAMPLE) ?? null
     if (!smallest && i === 0) {
@@ -101,10 +112,22 @@ try {
   await page.keyboard.up('Control')
   await sleep(300)
   const clipAfterCopy = await ev((_, { clip }) => JSON.parse(JSON.stringify(clip.payload ?? null)))
-  check('Ctrl+C 后内部剪贴板有内容', clipAfterCopy?.op === 'copy' && clipAfterCopy.names.includes(smallest.name), JSON.stringify(clipAfterCopy))
+  check(
+    'Ctrl+C 后内部剪贴板有内容',
+    clipAfterCopy?.op === 'copy' && clipAfterCopy.names.includes(smallest.name),
+    JSON.stringify(clipAfterCopy)
+  )
 
   // 2) 新建临时目录并导航过去
-  await page.evaluate((p) => fetch('/api/files/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) }), TMP)
+  await page.evaluate(
+    (p) =>
+      fetch('/api/files/mkdir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: p }),
+      }),
+    TMP
+  )
   await ev((p, { tabs, viewId }) => tabs.navigate(viewId, p), TMP)
   await sleep(3500)
   const pasteBtn = await page.evaluate(() => {
@@ -119,7 +142,10 @@ try {
   await page.keyboard.press('KeyV')
   await page.keyboard.up('Control')
   await sleep(5000)
-  const tmpListing = await page.evaluate((p) => fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500').then((r) => r.json()), TMP)
+  const tmpListing = await page.evaluate(
+    (p) => fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500').then((r) => r.json()),
+    TMP
+  )
   const copied = tmpListing.items.find((i) => i.name === smallest.name)
   check('Ctrl+V 后文件出现在目标目录', !!copied, `${tmpListing.items.length} 项`)
   check('copy 粘贴后剪贴板保留（可继续粘贴）', await ev((_, { clip }) => clip.has))
@@ -131,21 +157,36 @@ try {
   await page.keyboard.press('KeyX')
   await page.keyboard.up('Control')
   await sleep(400)
-  const cutCls = await page.evaluate((name) => document.querySelector(`[data-file-item="${CSS.escape(name)}"]`).classList.contains('cut'), smallest.name)
+  const cutCls = await page.evaluate(
+    (name) => document.querySelector(`[data-file-item="${CSS.escape(name)}"]`).classList.contains('cut'),
+    smallest.name
+  )
   check('Ctrl+X 后条目半透明（cut 类）', cutCls)
   toasts.length = 0
   await page.keyboard.down('Control')
   await page.keyboard.press('KeyV')
   await page.keyboard.up('Control')
   await sleep(1500)
-  const stillOne = await page.evaluate(async (p) => (await (await fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500')).json()).items.length, TMP)
+  const stillOne = await page.evaluate(
+    async (p) =>
+      (await (await fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500')).json()).items.length,
+    TMP
+  )
   check('剪切回源目录被拒绝，不产生副本', stillOne === 1, `${stillOne} 项；提示：${toasts.join(' / ')}`)
   await page.keyboard.press('Escape')
 } catch (e) {
   console.error('脚本异常:', e)
 } finally {
   // 清理：删除临时目录（移入云盘回收站），再把自己的回收站条目按「id + 完整名字 + 是目录」彻底删掉
-  const r = await page.evaluate((p) => fetch('/api/files/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p, recursive: true }) }).then((x) => x.status), TMP)
+  const r = await page.evaluate(
+    (p) =>
+      fetch('/api/files/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: p, recursive: true }),
+      }).then((x) => x.status),
+    TMP
+  )
   await sleep(2500)
   const purged = await page.evaluate(async (name) => {
     // 云端的回收站列表可能滞后，最多等 60 秒；只认「名字精确等于 + 是目录」的条目
@@ -155,7 +196,14 @@ try {
         const q = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
         const r = await fetch(`/api/recycle?limit=100${q}`).then((x) => x.json())
         const hit = (r.items ?? []).find((x) => x.name === name && x.is_dir === true)
-        if (hit) return (await fetch('/api/recycle/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [hit.id] }) })).status
+        if (hit)
+          return (
+            await fetch('/api/recycle/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ids: [hit.id] }),
+            })
+          ).status
         cursor = r.next_cursor
         if (!cursor) break
       }
@@ -165,9 +213,14 @@ try {
   }, TMP_NAME)
   const after = await page.evaluate(async (src) => {
     const root = await (await fetch('/api/files/list?path=' + encodeURIComponent(src) + '&page_size=500')).json()
-    return { files: root.items.filter((i) => i.kind === 'file').length, tmpLeft: root.items.some((i) => i.name.startsWith('cirrus-剪贴板测试')) }
+    return {
+      files: root.items.filter((i) => i.kind === 'file').length,
+      tmpLeft: root.items.some((i) => i.name.startsWith('cirrus-剪贴板测试')),
+    }
   }, SRC)
-  console.log(`清理：删除临时目录 ${r}；回收站条目彻底删除 ${purged ?? '未找到'}；来源目录文件数 ${after.files}，临时目录残留：${after.tmpLeft}`)
+  console.log(
+    `清理：删除临时目录 ${r}；回收站条目彻底删除 ${purged ?? '未找到'}；来源目录文件数 ${after.files}，临时目录残留：${after.tmpLeft}`
+  )
   check('测试数据已清理', r === 200 && !after.tmpLeft && after.files === files.length)
   await browser.close()
 }

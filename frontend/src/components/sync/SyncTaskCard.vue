@@ -30,7 +30,7 @@ const dirIcon = computed(() => (props.task.direction === 'download' ? CloudDownl
 
 /** 名称留空时用云端目录名兜底 */
 const displayName = computed(
-  () => props.task.name || props.task.cloud_dir.split(/[\\/]/).filter(Boolean).pop() || props.task.cloud_dir,
+  () => props.task.name || props.task.cloud_dir.split(/[\\/]/).filter(Boolean).pop() || props.task.cloud_dir
 )
 
 /** 最近一次 run / execute 的传输任务（未终态才有进度） */

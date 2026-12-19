@@ -262,7 +262,10 @@ export const useTabsStore = defineStore('tabs', {
         type: 'split',
         dir,
         ratio: 0.5,
-        children: [{ type: 'leaf', view: v }, { type: 'leaf', view: fresh }],
+        children: [
+          { type: 'leaf', view: v },
+          { type: 'leaf', view: fresh },
+        ],
       }))
       this.focusedPane[tabId] = fresh.id
       this.scheduleSaveSession()
@@ -441,7 +444,10 @@ export const useTabsStore = defineStore('tabs', {
       try {
         const data: SavedSession = {
           tabs: this.tabs.map((t) => ({ kind: t.kind, path: firstLeafView(t.pane).path })),
-          active: Math.max(0, this.tabs.findIndex((t) => t.id === this.activeTabId)),
+          active: Math.max(
+            0,
+            this.tabs.findIndex((t) => t.id === this.activeTabId)
+          ),
         }
         window.localStorage.setItem(SESSION_KEY, JSON.stringify(data))
       } catch {
@@ -462,9 +468,7 @@ export const useTabsStore = defineStore('tabs', {
               // 旧格式只有路径字符串（当时只有文件页）
               const kind = typeof t === 'string' ? 'files' : (t as { kind?: unknown } | null)?.kind
               const path = typeof t === 'string' ? t : (t as { path?: unknown } | null)?.path
-              return isTabKind(kind) && typeof path === 'string' && path.startsWith('/')
-                ? [{ kind, path }]
-                : []
+              return isTabKind(kind) && typeof path === 'string' && path.startsWith('/') ? [{ kind, path }] : []
             })
           }
           if (typeof o.active === 'number' && Number.isInteger(o.active) && o.active >= 0) active = o.active

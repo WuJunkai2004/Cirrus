@@ -98,17 +98,12 @@ async function waitInstance(timeoutMs = 30000) {
  */
 function raw(method, path, { headers = {}, body, port = PORT } = {}) {
   return new Promise((resolveRaw) => {
-    const req = http.request(
-      { host: '127.0.0.1', port, method, path, headers, agent: false },
-      (res) => {
-        let text = ''
-        res.setEncoding('utf8')
-        res.on('data', (c) => (text += c))
-        res.on('end', () =>
-          resolveRaw({ reset: false, status: res.statusCode, headers: res.headers, text }),
-        )
-      },
-    )
+    const req = http.request({ host: '127.0.0.1', port, method, path, headers, agent: false }, (res) => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (c) => (text += c))
+      res.on('end', () => resolveRaw({ reset: false, status: res.statusCode, headers: res.headers, text }))
+    })
     req.on('error', (e) => resolveRaw({ reset: e.code === 'ECONNRESET', error: e.code }))
     if (body !== undefined) req.write(body)
     req.end()
@@ -120,9 +115,7 @@ function raw10(path) {
   return new Promise((resolveRaw) => {
     const socket = net.connect({ host: '127.0.0.1', port: PORT })
     let got = ''
-    socket.on('connect', () =>
-      socket.write(`GET ${path} HTTP/1.0\r\nHost: 127.0.0.1:${PORT}\r\n\r\n`),
-    )
+    socket.on('connect', () => socket.write(`GET ${path} HTTP/1.0\r\nHost: 127.0.0.1:${PORT}\r\n\r\n`))
     socket.on('data', (c) => (got += c))
     socket.on('error', (e) => resolveRaw({ reset: e.code === 'ECONNRESET', error: e.code }))
     socket.on('close', () => resolveRaw({ reset: got === '', got: got.slice(0, 40) }))
@@ -152,7 +145,7 @@ function uploadRaw(remoteDir, extraHeaders, filename) {
       `Content-Disposition: form-data; name="force"\r\n\r\nfalse\r\n` +
       `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="files"; filename="${filename}"\r\n` +
-      `Content-Type: text/plain\r\n\r\ndiag upload\r\n--${boundary}--\r\n`,
+      `Content-Type: text/plain\r\n\r\ndiag upload\r\n--${boundary}--\r\n`
   )
   return raw('POST', '/api/upload', {
     headers: {
@@ -215,7 +208,7 @@ function proxy(port, rewrite) {
         (up) => {
           res.writeHead(up.statusCode, up.statusMessage, up.headers)
           up.pipe(res)
-        },
+        }
       )
       upstream.on('error', () => res.destroy())
       req.pipe(upstream)
@@ -257,7 +250,7 @@ async function apiChecks() {
       r.text.includes('"enabled":false') &&
       r.text.includes('"password_set":false') &&
       !r.text.includes('"listen"'),
-    r.text.slice(0, 80),
+    r.text.slice(0, 80)
   )
 
   console.log('—— 未开启：非本机请求一律重置 ——')
@@ -276,18 +269,38 @@ async function apiChecks() {
   // 开启时的校验先密码后白名单：第一个用例白名单非空、没带密码，报密码那条；
   // 第二个带密码、白名单全空，报白名单那条。
   const cases = [
-    ['开启但没带密码（之前也没设过）→ 400 提示先设密码', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] }, 400, '允许远程连接需要先设置密码'],
-    ['开启但两个白名单都空 → 400 提示要有白名单', { enabled: true, allowed_ips: [], allowed_hosts: [], password: PASSWORD }, 400, '允许远程连接需要至少一项 IP 或域名白名单'],
+    [
+      '开启但没带密码（之前也没设过）→ 400 提示先设密码',
+      { enabled: true, allowed_ips: [], allowed_hosts: [HOST] },
+      400,
+      '允许远程连接需要先设置密码',
+    ],
+    [
+      '开启但两个白名单都空 → 400 提示要有白名单',
+      { enabled: true, allowed_ips: [], allowed_hosts: [], password: PASSWORD },
+      400,
+      '允许远程连接需要至少一项 IP 或域名白名单',
+    ],
     ['非法 IP', { enabled: true, allowed_ips: ['999.1.1.1'], allowed_hosts: [], password: PASSWORD }, 400, 'IP'],
-    ['带端口的域名', { enabled: true, allowed_ips: [], allowed_hosts: [`${HOST}:13900`], password: PASSWORD }, 400, '主机名'],
-    ['带 scheme 的域名', { enabled: true, allowed_ips: [], allowed_hosts: [`https://${HOST}`], password: PASSWORD }, 400, '主机名'],
+    [
+      '带端口的域名',
+      { enabled: true, allowed_ips: [], allowed_hosts: [`${HOST}:13900`], password: PASSWORD },
+      400,
+      '主机名',
+    ],
+    [
+      '带 scheme 的域名',
+      { enabled: true, allowed_ips: [], allowed_hosts: [`https://${HOST}`], password: PASSWORD },
+      400,
+      '主机名',
+    ],
   ]
   for (const [name, value, wantStatus, wantMessage] of cases) {
     r = await json('PUT', '/api/system/remote', value)
     check(
       name,
       !r.reset && r.status === wantStatus && (wantMessage === undefined || r.text.includes(wantMessage)),
-      `${r.status} ${r.text.slice(0, 80)}`,
+      `${r.status} ${r.text.slice(0, 80)}`
     )
   }
   // 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略：
@@ -296,13 +309,13 @@ async function apiChecks() {
   check(
     '请求体多带 listen 字段被忽略 → 200，响应里没有 listen',
     !r.reset && r.status === 200 && r.text.includes('"enabled":false') && !r.text.includes('"listen"'),
-    `${r.status} ${r.text.slice(0, 100)}`,
+    `${r.status} ${r.text.slice(0, 100)}`
   )
   r = await json('GET', '/api/system/remote')
   check(
     '校验失败后设置没变（仍全关、仍无密码）',
     r.text.includes('"enabled":false') && r.text.includes('"password_set":false'),
-    r.text.slice(0, 80),
+    r.text.slice(0, 80)
   )
 
   console.log('—— 开启：域名 + 网段 + 密码（钩子强制实例仍只绑回环）——')
@@ -316,8 +329,11 @@ async function apiChecks() {
   r = await json('GET', '/api/system/remote')
   check(
     '回读：域名转小写、网段原样、password_set 为真、没有 listen',
-    r.text.includes(`"${HOST}"`) && r.text.includes('203.0.113.0/24') && r.text.includes('"password_set":true') && !r.text.includes('"listen"'),
-    r.text.slice(0, 140),
+    r.text.includes(`"${HOST}"`) &&
+      r.text.includes('203.0.113.0/24') &&
+      r.text.includes('"password_set":true') &&
+      !r.text.includes('"listen"'),
+    r.text.slice(0, 140)
   )
   // 开启 = 主服务本该换绑 0.0.0.0；CIRRUS_NO_PUBLIC_LISTEN 钩子让它留在回环。
   if (process.platform === 'win32') {
@@ -325,7 +341,7 @@ async function apiChecks() {
     check(
       '开启远程访问后实例仍只监听 127.0.0.1（CIRRUS_NO_PUBLIC_LISTEN）',
       addrs.includes(`127.0.0.1:${PORT}`) && !addrs.some((a) => a.startsWith('0.0.0.0:')),
-      addrs.join(' ') || '（netstat 里没有这个端口的监听）',
+      addrs.join(' ') || '（netstat 里没有这个端口的监听）'
     )
   } else {
     skip('开启远程访问后实例仍只监听 127.0.0.1', '非 Windows，netstat -ano 不可用')
@@ -338,7 +354,7 @@ async function apiChecks() {
   check(
     '白名单域名、无凭据 → 401 + WWW-Authenticate: Basic',
     !r.reset && r.status === 401 && /basic/i.test(r.headers['www-authenticate'] ?? ''),
-    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`
   )
   r = await json('GET', '/api/system/info', undefined, { ...withHost, ...asBasic(PASSWORD, '用户名随意') })
   check('UTF-8 用户名随意 + 正确密码 → 200', !r.reset && r.status === 200, String(r.status))
@@ -363,7 +379,7 @@ async function apiChecks() {
     check(
       `远程 POST ${name} → 403 local_only`,
       !r.reset && r.status === 403 && r.text.includes('local_only'),
-      `${r.status} ${r.text.slice(0, 50)}`,
+      `${r.status} ${r.text.slice(0, 50)}`
     )
   }
   r = await raw('GET', '/api/system/info', { headers: { host: 'other.example', ...asBasic(PASSWORD) } })
@@ -378,7 +394,12 @@ async function apiChecks() {
   check('转发头 + 本机 Host、127.0.0.1 不在域名白名单 → 连接重置', r.reset, r.reset ? '' : `状态 ${r.status}`)
   r = await raw10('/api/system/info')
   check('HTTP/1.0 + 本机 Host（开启后也不算本机）→ 连接重置', r.reset, r.reset ? '' : `拿到 ${r.got}`)
-  r = await json('PUT', '/api/system/remote', { enabled: false }, { ...withHost, ...asBasic(PASSWORD), origin: 'https://evil.example' })
+  r = await json(
+    'PUT',
+    '/api/system/remote',
+    { enabled: false },
+    { ...withHost, ...asBasic(PASSWORD), origin: 'https://evil.example' }
+  )
   check('远程 + 异源 Origin 的写请求 → 403', !r.reset && r.status === 403, String(r.status))
 }
 
@@ -406,7 +427,7 @@ async function browserChecks(browser) {
     check(
       '经穿透、无凭据 → 要求认证',
       !!err && /ERR_INVALID_AUTH_CREDENTIALS/.test(String(err)),
-      err ? String(err).slice(0, 80) : '页面竟然打开了',
+      err ? String(err).slice(0, 80) : '页面竟然打开了'
     )
     await page.close()
   }
@@ -426,7 +447,10 @@ async function browserChecks(browser) {
     check('经穿透、正确密码打开首页 → 200', resp?.status() === 200, String(resp?.status()))
     const shell = await page
       .waitForFunction(() => !!document.querySelector('aside'), { timeout: 15000 })
-      .then(() => true, () => false)
+      .then(
+        () => true,
+        () => false
+      )
     check('应用外壳已渲染', shell)
     await sleep(1500)
     const { seen, errors } = page.state
@@ -434,10 +458,14 @@ async function browserChecks(browser) {
     check(
       'SSE /api/events 连上（200）',
       sse.length > 0 && sse.every((s) => s.status === 200),
-      JSON.stringify(sse.map((s) => s.status).slice(0, 2)),
+      JSON.stringify(sse.map((s) => s.status).slice(0, 2))
     )
     const challenged = seen.filter((s) => s.challenge)
-    check('页面加载过程中没有「远程密码的 401」（凭据跟着每个请求走）', challenged.length === 0, JSON.stringify(challenged.slice(0, 3)))
+    check(
+      '页面加载过程中没有「远程密码的 401」（凭据跟着每个请求走）',
+      challenged.length === 0,
+      JSON.stringify(challenged.slice(0, 3))
+    )
     const manifest = seen.find((s) => s.url.endsWith('/manifest.webmanifest'))
     check('PWA 清单 → 200', manifest?.status === 200, String(manifest?.status))
     check('控制台没有「清单抓取失败」', !errors.some((e) => /Manifest/i.test(e)))
@@ -445,8 +473,7 @@ async function browserChecks(browser) {
     check('控制台报错不多于本机会话', extra.length === 0, extra.slice(0, 2).join(' | ').slice(0, 160))
     if (takeShots) await page.screenshot({ path: join(SHOTS, 'remote-session.png') })
     const result = await page.evaluate(async () => {
-      const post = (u) =>
-        fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const post = (u) => fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const x = await post('/api/system/open')
       const noCreds = {}
       for (const p of ['/pwa-192x192.png', '/sw.js']) {
@@ -457,12 +484,12 @@ async function browserChecks(browser) {
     check(
       '页面里 POST /api/system/open → 403 local_only',
       result.open[0] === 403 && result.open[1].includes('local_only'),
-      String(result.open[0]),
+      String(result.open[0])
     )
     check(
       '图标免密码（200）、Service Worker 脚本仍要密码（401）',
       result.noCreds['/pwa-192x192.png'] === 200 && result.noCreds['/sw.js'] === 401,
-      JSON.stringify(result.noCreds),
+      JSON.stringify(result.noCreds)
     )
     await page.close()
   }
@@ -478,7 +505,7 @@ async function browserChecks(browser) {
     check(
       'nginx 默认形态（Host 被改写 + 转发头）→ 拿不到任何内容',
       !!err && /ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_CONNECTION_CLOSED/.test(String(err)),
-      err ? String(err).slice(0, 80) : '页面竟然打开了',
+      err ? String(err).slice(0, 80) : '页面竟然打开了'
     )
     await page.close()
   }
@@ -504,22 +531,28 @@ async function davChecks() {
   r = await json('PUT', '/api/system/webdav', { enabled: true })
   check(
     '/dav：服务开启，响应只有 enabled',
-    !r.reset && r.status === 200 && (() => {
-      try {
-        const body = JSON.parse(r.text)
-        return body.enabled === true && Object.keys(body).sort().join() === 'enabled'
-      } catch {
-        return false
-      }
-    })(),
-    `${r.status} ${r.text.slice(0, 80)}`,
+    !r.reset &&
+      r.status === 200 &&
+      (() => {
+        try {
+          const body = JSON.parse(r.text)
+          return body.enabled === true && Object.keys(body).sort().join() === 'enabled'
+        } catch {
+          return false
+        }
+      })(),
+    `${r.status} ${r.text.slice(0, 80)}`
   )
 
   console.log('—— /dav：远程访问未开启时，到不了 /dav ——')
   r = await json('PUT', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
   check('/dav 前置：关闭远程访问 → 200', !r.reset && r.status === 200, String(r.status))
   r = await raw('GET', '/dav/', { headers: { host: 'evil.example' } })
-  check('未开启 + 非白名单 Host 打 /dav/ → 连接重置（一个 HTTP 字节都没有）', r.reset, r.reset ? '' : `状态 ${r.status}`)
+  check(
+    '未开启 + 非白名单 Host 打 /dav/ → 连接重置（一个 HTTP 字节都没有）',
+    r.reset,
+    r.reset ? '' : `状态 ${r.status}`
+  )
 
   console.log('—— /dav：开启后经穿透代理（Host 原样透传）——')
   r = await json('PUT', '/api/system/remote', {
@@ -529,12 +562,16 @@ async function davChecks() {
   })
   check('/dav 前置：重新开启远程访问（密码已在，不重复提供）→ 200', !r.reset && r.status === 200, String(r.status))
   r = await raw('OPTIONS', '/dav/', { port: TUNNEL_PORT })
-  check('经穿透、OPTIONS /dav/ 免凭据 → 200 + DAV 头', !r.reset && r.status === 200 && !!r.headers.dav, `${r.status} dav=${r.headers.dav ?? ''}`)
+  check(
+    '经穿透、OPTIONS /dav/ 免凭据 → 200 + DAV 头',
+    !r.reset && r.status === 200 && !!r.headers.dav,
+    `${r.status} dav=${r.headers.dav ?? ''}`
+  )
   r = await raw('PROPFIND', '/dav/', { port: TUNNEL_PORT, headers: { depth: '0', 'content-length': '0' } })
   check(
     '经穿透、无凭据 PROPFIND /dav/ → 401，挑战头是 WebDAV 的 realm',
     !r.reset && r.status === 401 && /basic realm="Cirrus WebDAV"/i.test(r.headers['www-authenticate'] ?? ''),
-    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`
   )
   r = await raw('PROPFIND', '/dav/', {
     port: TUNNEL_PORT,
@@ -543,7 +580,7 @@ async function davChecks() {
   check(
     '经穿透、只带主服务访问密码 → 仍是 WebDAV 的 401（访问密码对 /dav 无效）',
     !r.reset && r.status === 401 && /basic realm="Cirrus WebDAV"/i.test(r.headers['www-authenticate'] ?? ''),
-    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`
   )
   r = await raw('PROPFIND', '/dav/', {
     port: TUNNEL_PORT,
@@ -552,7 +589,7 @@ async function davChecks() {
   check(
     '经穿透、WebDAV 账号密码 → 穿过认证（无 WWW-Authenticate，状态不是 401/429）',
     !r.reset && !r.headers['www-authenticate'] && r.status !== 401 && r.status !== 429,
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
   r = await raw('GET', '/api/system/info', { port: TUNNEL_PORT, headers: asBasic(PASSWORD) })
   check('对照：同一来源、访问密码打普通接口 → 200', !r.reset && r.status === 200, String(r.status))
@@ -571,7 +608,7 @@ async function davChecks() {
   check(
     '本机直连、跨站 Origin 打 /dav/ → 不被浏览器规则 403，到达 WebDAV 认证',
     !r.reset && r.status === 401 && /basic realm="Cirrus WebDAV"/i.test(r.headers['www-authenticate'] ?? ''),
-    `${r.status} ${r.headers['www-authenticate'] ?? ''}`,
+    `${r.status} ${r.headers['www-authenticate'] ?? ''}`
   )
   r = await raw('POST', '/api/files/mkdir', {
     headers: { origin: 'http://evil.example', 'content-type': 'application/json' },
@@ -582,13 +619,13 @@ async function davChecks() {
   console.log('—— /dav：爬出前缀的路径（裸 socket 原样发出）——')
   for (const target of ['/dav/..', '/dav/../x', '/dav/%2e%2e']) {
     const res = await rawText(
-      `PROPFIND ${target} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+      `PROPFIND ${target} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
     )
     const status = statusOfBytes(res.got)
     check(
       `爬出前缀的路径 ${target} → 4xx 且不是 HTML`,
       status >= 400 && status < 500 && !/<html/i.test(res.got),
-      `状态 ${status}`,
+      `状态 ${status}`
     )
   }
 
@@ -600,13 +637,29 @@ async function davChecks() {
   } catch {
     /* 形态问题由下一行断言报告 */
   }
-  check('/dav：关闭服务 → 200 且 enabled=false', !r.reset && r.status === 200 && offEnabled === false, `${r.status} ${r.text.slice(0, 60)}`)
+  check(
+    '/dav：关闭服务 → 200 且 enabled=false',
+    !r.reset && r.status === 200 && offEnabled === false,
+    `${r.status} ${r.text.slice(0, 60)}`
+  )
   r = await raw('OPTIONS', '/dav/')
-  check('关闭后 OPTIONS /dav/ → 404 空体、不是 HTML', !r.reset && r.status === 404 && r.text === '', `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`)
+  check(
+    '关闭后 OPTIONS /dav/ → 404 空体、不是 HTML',
+    !r.reset && r.status === 404 && r.text === '',
+    `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`
+  )
   r = await raw('GET', '/dav/')
-  check('关闭后 GET /dav/ → 404 空体、不是 HTML', !r.reset && r.status === 404 && r.text === '', `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`)
+  check(
+    '关闭后 GET /dav/ → 404 空体、不是 HTML',
+    !r.reset && r.status === 404 && r.text === '',
+    `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`
+  )
   r = await json('DELETE', `/api/system/accounts/${davUserId}`)
-  check('/dav：临时账号已删除（服务关闭时允许删到 0 个）', !r.reset && r.status === 200, `${r.status} ${r.text.slice(0, 60)}`)
+  check(
+    '/dav：临时账号已删除（服务关闭时允许删到 0 个）',
+    !r.reset && r.status === 200,
+    `${r.status} ${r.text.slice(0, 60)}`
+  )
   // 远程访问保持开启：下一段（错密码限速）要在开启状态下跑，由它的收尾关闭
 }
 
@@ -665,12 +718,12 @@ async function accountChecks() {
       accStatus?.session?.kind === 'account' &&
       accStatus.session.root === ACC_ROOT &&
       JSON.stringify(accStatus.session.permissions) === JSON.stringify(['web']),
-    `${r.status} ${r.text.slice(0, 120)}`,
+    `${r.status} ${r.text.slice(0, 120)}`
   )
   check(
     '账号会话的 account 与 token_expire_time 为 null',
     accStatus?.account === null && accStatus?.token_expire_time === null,
-    r.text.slice(0, 120),
+    r.text.slice(0, 120)
   )
 
   // ② 密码错 → 401
@@ -682,7 +735,10 @@ async function accountChecks() {
   check('没有 web 权限的账号 → 401', !r.reset && r.status === 401, `${r.status} ${r.text.slice(0, 60)}`)
 
   // ④ 主人访问密码配任意用户名照常能过
-  r = await raw('GET', '/api/auth/status', { port: TUNNEL_PORT, headers: { ...withHost, ...asBasic(PASSWORD, '网关用户') } })
+  r = await raw('GET', '/api/auth/status', {
+    port: TUNNEL_PORT,
+    headers: { ...withHost, ...asBasic(PASSWORD, '网关用户') },
+  })
   let ownerSession = null
   try {
     ownerSession = JSON.parse(r.text)?.session ?? null
@@ -697,7 +753,7 @@ async function accountChecks() {
       ownerSession?.root === '/' &&
       JSON.stringify(ownerSession?.permissions) ===
         JSON.stringify(['dav-read', 'dav-write', 'web', 'web-upload', 'web-manage']),
-    `${r.status} ${r.text.slice(0, 120)}`,
+    `${r.status} ${r.text.slice(0, 120)}`
   )
 
   // ⑤ 根文件夹限定
@@ -705,19 +761,19 @@ async function accountChecks() {
   check(
     '根内路径不被根检查拒绝（离线实例过根检查、到业务层失败）',
     !r.reset && !(r.status === 403 && r.text.includes('out_of_scope')),
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
   r = await raw('GET', `/api/files/list?path=${encodeURIComponent('/手机图片')}`, asAccount(webAcc))
   check(
     '根外路径 → 403 out_of_scope',
     !r.reset && r.status === 403 && r.text.includes('out_of_scope'),
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
   r = await raw('GET', `/api/files/list?path=${encodeURIComponent(`${ACC_ROOT}/../手机图片`)}`, asAccount(webAcc))
   check(
     '根内带 .. 爬出根 → 403 out_of_scope',
     !r.reset && r.status === 403 && r.text.includes('out_of_scope'),
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
   r = await raw('GET', '/api/gallery', asAccount(webAcc))
   if (!r.reset && r.status === 200) {
@@ -730,7 +786,10 @@ async function accountChecks() {
     check(
       'gallery 条目全部落在根文件夹内',
       items.every((i) => typeof i.path === 'string' && (i.path === ACC_ROOT || i.path.startsWith(`${ACC_ROOT}/`))),
-      `共 ${items.length} 条 ${items.slice(0, 2).map((i) => i.path).join(' ')}`,
+      `共 ${items.length} 条 ${items
+        .slice(0, 2)
+        .map((i) => i.path)
+        .join(' ')}`
     )
   } else {
     skip('gallery 条目全部落在根文件夹内', `实例未登录 139，/api/gallery → ${r.reset ? '连接重置' : r.status}`)
@@ -742,24 +801,24 @@ async function accountChecks() {
     '/api/files/mkdir',
     { path: `${ACC_ROOT}/no-permission` },
     { ...withHost, ...asBasic(webAcc.password, webAcc.name) },
-    TUNNEL_PORT,
+    TUNNEL_PORT
   )
   check(
     '没有 web-manage：POST /api/files/mkdir → 403 forbidden',
     !r.reset && r.status === 403 && r.text.includes('forbidden'),
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
   r = await raw('GET', '/api/recycle', asAccount(webAcc))
   check(
     '没有 web-manage：GET /api/recycle → 403 forbidden',
     !r.reset && r.status === 403 && r.text.includes('forbidden'),
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
   r = await uploadRaw(`${ACC_ROOT}/`, asAccount(webAcc).headers, 'no-permission.txt')
   check(
     '没有 web-upload：POST /api/upload → 403 forbidden',
     !r.reset && r.status === 403 && r.text.includes('forbidden'),
-    `${r.status} ${r.text.slice(0, 60)}`,
+    `${r.status} ${r.text.slice(0, 60)}`
   )
 
   // ⑦ 账号会话访问管理 / 同步 / 登出接口一律 403 forbidden
@@ -774,7 +833,7 @@ async function accountChecks() {
     check(
       `账号会话 ${label} → 403 forbidden`,
       !r.reset && r.status === 403 && r.text.includes('forbidden'),
-      `${r.status} ${r.text.slice(0, 50)}`,
+      `${r.status} ${r.text.slice(0, 50)}`
     )
   }
 
@@ -787,7 +846,11 @@ async function accountChecks() {
   } catch {
     /* 形态问题由断言报告 */
   }
-  check('主人（本机直连）上传任务创建成功', !r.reset && r.status === 200 && !!ownerTaskId, `${r.status} ${r.text.slice(0, 60)}`)
+  check(
+    '主人（本机直连）上传任务创建成功',
+    !r.reset && r.status === 200 && !!ownerTaskId,
+    `${r.status} ${r.text.slice(0, 60)}`
+  )
   const ownerList = await raw('GET', '/api/transfers')
   let ownerIds = []
   try {
@@ -806,7 +869,7 @@ async function accountChecks() {
   check(
     '账号会话的传输列表不含主人的任务',
     !r.reset && r.status === 200 && !accIds.includes(ownerTaskId),
-    `账号可见 ${accIds.length} 个`,
+    `账号可见 ${accIds.length} 个`
   )
   // 账号有 web-upload 时自己发起的任务在列表里、主人的仍不在
   if (uploadAcc) {
@@ -828,7 +891,7 @@ async function accountChecks() {
       check(
         '账号自己的任务在列表里、主人的不在',
         accOwn.includes(accTaskId) && !accOwn.includes(ownerTaskId),
-        `ids=${accOwn.join(',')}`,
+        `ids=${accOwn.join(',')}`
       )
     } else {
       skip('账号自己的任务在列表里、主人的不在', `账号发起上传被拒（${r.status}），无法构造`)
@@ -854,7 +917,7 @@ async function lockoutAndDisable() {
   check(
     '错密码连续失败：先 401、满 10 次后 429',
     statuses.at(-1) === 429 && statuses.includes(401) && statuses.indexOf(429) > statuses.indexOf(401),
-    statuses.join(' '),
+    statuses.join(' ')
   )
   let r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
   check('封禁期间正确密码也 → 429', !r.reset && r.status === 429, String(r.status))
@@ -892,10 +955,7 @@ const configDir = join(tmp, 'config')
 const cacheDir = join(tmp, 'cache')
 mkdirSync(configDir)
 mkdirSync(cacheDir)
-await writeFile(
-  join(configDir, 'config.toml'),
-  `port = ${PORT}\nauto_open = false\nautostart = false\n`,
-)
+await writeFile(join(configDir, 'config.toml'), `port = ${PORT}\nauto_open = false\nautostart = false\n`)
 
 /** 起实例；返回 { child, pid }。stdout / stderr 全丢：顺带验证控制台管道断开不会拖垮请求。 */
 function startInstance() {
@@ -948,7 +1008,7 @@ try {
   check(
     '重启后设置仍在：开启、域名在白名单、密码已设置',
     r.text.includes('"enabled":true') && r.text.includes(`"${HOST}"`) && r.text.includes('"password_set":true'),
-    r.text.slice(0, 120),
+    r.text.slice(0, 120)
   )
   // 落盘的 [remote] 段只有 enabled / allowed_ips / allowed_hosts / password_hash：
   // 没有 listen 这个键（两道开关合成一道后已取消）
@@ -956,7 +1016,11 @@ try {
   check(
     '落盘的 config.toml 有 enabled 且没有 listen 键',
     configText.includes('enabled') && !/^\s*listen\s*=/m.test(configText),
-    configText.split('\n').filter((l) => /listen|enabled/.test(l)).join(' ').slice(0, 120),
+    configText
+      .split('\n')
+      .filter((l) => /listen|enabled/.test(l))
+      .join(' ')
+      .slice(0, 120)
   )
   r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
   check('重启后白名单域名 + 密码 → 200（限速表随重启清空）', !r.reset && r.status === 200, String(r.status))
@@ -972,5 +1036,7 @@ try {
     /* Windows 上文件可能还被占着；留在系统临时目录里无害 */
   }
 }
-console.log(`\n合计 ${total} 项，失败 ${failed} 项${skipped.length ? `，跳过 ${skipped.length} 项（${skipped.join('、')}）` : ''}`)
+console.log(
+  `\n合计 ${total} 项，失败 ${failed} 项${skipped.length ? `，跳过 ${skipped.length} 项（${skipped.join('、')}）` : ''}`
+)
 process.exit(failed > 0 || total === 0 ? 1 : 0)

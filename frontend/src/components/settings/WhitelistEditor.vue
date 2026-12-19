@@ -53,7 +53,10 @@ const canAdd = computed(() => /[^\s,;]/.test(draft.value))
  * 大小写不敏感去重、已在表里的不再加（保留已有写法）。没有实际新增就不发 change。
  */
 function commit(text: string) {
-  const parts = text.split(SEPARATOR).map((s) => s.trim()).filter(Boolean)
+  const parts = text
+    .split(SEPARATOR)
+    .map((s) => s.trim())
+    .filter(Boolean)
   if (!parts.length) return
   const nextIps = [...props.ips]
   const nextHosts = [...props.hosts]
@@ -214,7 +217,9 @@ function removeRow(row: { type: 'ip' | 'host'; value: string }) {
           title="切换类型"
           data-whitelist-type
           @click="switchRow(row)"
-        >{{ row.type === 'ip' ? 'IP' : '域名' }}</button>
+        >
+          {{ row.type === 'ip' ? 'IP' : '域名' }}
+        </button>
         <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="row.value">{{ row.value }}</span>
         <button
           type="button"

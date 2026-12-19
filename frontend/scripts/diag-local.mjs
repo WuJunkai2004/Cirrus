@@ -39,7 +39,7 @@ const waitTransfer = async (id, timeoutMs = 300_000) => {
   return { status: 'timeout' }
 }
 const listCloud = async (dir) =>
-  ((await api('GET', `/api/files/list?path=${encodeURIComponent(dir)}&page=1&page_size=500`)).json?.items ?? [])
+  (await api('GET', `/api/files/list?path=${encodeURIComponent(dir)}&page=1&page_size=500`)).json?.items ?? []
 
 const local = mkdtempSync(join(tmpdir(), 'cirrus-local-diag-'))
 const stray = (dir) => readdirSync(dir).filter((n) => n.startsWith('.cirrus-'))
@@ -71,26 +71,44 @@ try {
   const dl = async (paths, localDir, overwrite, timeout) =>
     api('POST', '/api/downloads/local', { paths, local_dir: localDir, overwrite }, timeout)
   let r = await dl([remote], local, false)
-  check('创建任务 → 200 + task_id', r.status === 200 && typeof r.json?.task_id === 'string', `${r.status} ${JSON.stringify(r.json)}`)
+  check(
+    '创建任务 → 200 + task_id',
+    r.status === 200 && typeof r.json?.task_id === 'string',
+    `${r.status} ${JSON.stringify(r.json)}`
+  )
   let t = r.json?.task_id ? await waitTransfer(r.json.task_id) : { status: '?' }
   check('任务成功', t.status === 'finished', JSON.stringify({ status: t.status, error: t.error, note: t.note }))
   const got = join(local, sample.name)
-  check('文件落盘且大小一致', existsSync(got) && statSync(got).size === sample.size, existsSync(got) ? `${statSync(got).size} / ${sample.size}` : '不存在')
+  check(
+    '文件落盘且大小一致',
+    existsSync(got) && statSync(got).size === sample.size,
+    existsSync(got) ? `${statSync(got).size} / ${sample.size}` : '不存在'
+  )
   check('没有跳过备注', t.note == null, String(t.note))
 
   console.log('\n[B 同名跳过]')
   r = await dl([remote], local, false)
   t = await waitTransfer(r.json.task_id)
-  check('再次下载：成功 + 备注说明跳过', t.status === 'finished' && /1 项已存在/.test(t.note ?? ''), JSON.stringify({ status: t.status, note: t.note }))
+  check(
+    '再次下载：成功 + 备注说明跳过',
+    t.status === 'finished' && /1 项已存在/.test(t.note ?? ''),
+    JSON.stringify({ status: t.status, note: t.note })
+  )
 
   console.log('\n[C 覆盖]')
   writeFileSync(got, 'corrupted')
   r = await dl([remote], local, true)
   t = await waitTransfer(r.json.task_id)
-  check('覆盖下载：成功、大小恢复', t.status === 'finished' && statSync(got).size === sample.size, `${t.status} ${existsSync(got) ? statSync(got).size : '不存在'}`)
+  check(
+    '覆盖下载：成功、大小恢复',
+    t.status === 'finished' && statSync(got).size === sample.size,
+    `${t.status} ${existsSync(got) ? statSync(got).size : '不存在'}`
+  )
   check('没有留下 .cirrus-* 残留', stray(local).length === 0, stray(local).join(', ') || '(无)')
 
-  console.log(`\n[D 下载目录]（${sampleDir ? `/手机图片/${sampleDir.name}，${dirCount} 个文件` : '没找到合适的样本目录'}）`)
+  console.log(
+    `\n[D 下载目录]（${sampleDir ? `/手机图片/${sampleDir.name}，${dirCount} 个文件` : '没找到合适的样本目录'}）`
+  )
   if (sampleDir) {
     const sub = join(local, 'dir-test')
     mkdirSync(sub, { recursive: true })
@@ -98,7 +116,11 @@ try {
     t = await waitTransfer(r.json.task_id, 600_000)
     check('目录任务成功', t.status === 'finished', JSON.stringify({ status: t.status, error: t.error }))
     const out = join(sub, sampleDir.name)
-    check('目录结构与文件数正确', existsSync(out) && walk(out).length === dirCount, existsSync(out) ? `${walk(out).length} / ${dirCount}` : '不存在')
+    check(
+      '目录结构与文件数正确',
+      existsSync(out) && walk(out).length === dirCount,
+      existsSync(out) ? `${walk(out).length} / ${dirCount}` : '不存在'
+    )
   } else {
     console.log('SKIP  没找到只含文件的样本目录')
   }
@@ -123,12 +145,16 @@ try {
     check(
       '选择一个文件夹 → 返回该路径',
       firstRes.status === 200 && firstRes.json?.paths?.length === 1,
-      `${firstRes.status} ${JSON.stringify(firstRes.json?.paths)}`,
+      `${firstRes.status} ${JSON.stringify(firstRes.json?.paths)}`
     )
     const cancelled = pick({ kind: 'folder', title: 'cirrus-diag' })
     console.log('→ 请在弹出的对话框里点取消')
     const cancelRes = await cancelled
-    check('取消 → {paths: []}', cancelRes.status === 200 && firstRes.json?.paths && cancelRes.json?.paths?.length === 0, `${cancelRes.status} ${JSON.stringify(cancelRes.json?.paths)}`)
+    check(
+      '取消 → {paths: []}',
+      cancelRes.status === 200 && firstRes.json?.paths && cancelRes.json?.paths?.length === 0,
+      `${cancelRes.status} ${JSON.stringify(cancelRes.json?.paths)}`
+    )
   }
   const bad = await api('POST', '/api/dialog/pick', { kind: 'nope' })
   check('非法 kind → 400', bad.status === 400, String(bad.status))

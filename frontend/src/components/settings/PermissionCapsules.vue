@@ -52,7 +52,10 @@ function toggle(p: Permission) {
     for (const i of IMPLIED_BY[p] ?? []) next.add(i)
   }
   // 按 PERMISSIONS 的固定顺序输出新数组
-  emit('update:modelValue', PERMISSIONS.filter((x) => next.has(x)))
+  emit(
+    'update:modelValue',
+    PERMISSIONS.filter((x) => next.has(x))
+  )
 }
 </script>
 

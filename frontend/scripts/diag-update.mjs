@@ -50,7 +50,7 @@ async function openControlled(browser) {
       const reg = await navigator.serviceWorker.getRegistration()
       return !!reg && !!navigator.serviceWorker.controller && reg.active?.state === 'activated'
     },
-    { timeout: 30000 },
+    { timeout: 30000 }
   )
   await sleep(1500)
   return { ctx, page, loads: () => loads }

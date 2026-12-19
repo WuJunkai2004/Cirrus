@@ -11,11 +11,7 @@ export function pinMenuItem(item: FileItem, dir: string) {
   const pins = usePinsStore()
   const path = joinPath(dir, item.name)
   const pinned = pins.has(path)
-  return menuItem(
-    pinned ? '从侧边栏取消固定' : '固定到侧边栏',
-    pinned ? PinOff : Pin,
-    () => pins.toggle(path),
-  )
+  return menuItem(pinned ? '从侧边栏取消固定' : '固定到侧边栏', pinned ? PinOff : Pin, () => pins.toggle(path))
 }
 
 /** 「颜色」色板行（一行圆形色块，首项为「无颜色」）；非文件夹返回 null */

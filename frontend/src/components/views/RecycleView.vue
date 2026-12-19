@@ -76,7 +76,7 @@ function reload() {
 /** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：每按一次重新拉一遍 */
 watch(
   () => ui.viewRefresh,
-  () => void load(),
+  () => void load()
 )
 
 /** 追加下一页 */
@@ -285,81 +285,79 @@ function onKeydown(e: KeyboardEvent) {
       @keydown="onKeydown"
       @click="onListClick"
     >
-
-        <!-- 首次加载：骨架行 + 扫光 -->
-        <div v-if="loading && !items.length" class="py-2">
-          <div v-for="i in 8" :key="i" class="recycle-grid mx-3 h-9 items-center px-2">
-            <div class="recycle-skel h-2.5 rounded-full" :style="{ width: skeletonWidths[(i - 1) % skeletonWidths.length] }" />
-            <div class="recycle-skel ml-auto h-2.5 w-10 rounded-full" />
-            <div class="recycle-skel h-2.5 w-24 rounded-full" />
-            <div class="recycle-skel ml-auto h-2.5 w-9 rounded-full" />
-          </div>
+      <!-- 首次加载：骨架行 + 扫光 -->
+      <div v-if="loading && !items.length" class="py-2">
+        <div v-for="i in 8" :key="i" class="recycle-grid mx-3 h-9 items-center px-2">
+          <div
+            class="recycle-skel h-2.5 rounded-full"
+            :style="{ width: skeletonWidths[(i - 1) % skeletonWidths.length] }"
+          />
+          <div class="recycle-skel ml-auto h-2.5 w-10 rounded-full" />
+          <div class="recycle-skel h-2.5 w-24 rounded-full" />
+          <div class="recycle-skel ml-auto h-2.5 w-9 rounded-full" />
         </div>
+      </div>
 
-        <!-- 加载失败 -->
-        <div v-else-if="error && !items.length" class="flex h-full flex-col items-center justify-center gap-3">
-          <div class="flex size-14 items-center justify-center rounded-full bg-error/10 text-error">
-            <Trash2 :size="26" :stroke-width="1.5" />
-          </div>
-          <span class="text-sm font-medium">加载失败</span>
-          <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="reload">重试</button>
+      <!-- 加载失败 -->
+      <div v-else-if="error && !items.length" class="flex h-full flex-col items-center justify-center gap-3">
+        <div class="flex size-14 items-center justify-center rounded-full bg-error/10 text-error">
+          <Trash2 :size="26" :stroke-width="1.5" />
         </div>
+        <span class="text-sm font-medium">加载失败</span>
+        <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="reload">重试</button>
+      </div>
 
-        <!-- 空状态 -->
-        <div v-else-if="!items.length" class="flex h-full flex-col items-center justify-center gap-3">
-          <div class="flex size-14 items-center justify-center rounded-full bg-base-content/6 text-dim">
-            <Trash2 :size="26" :stroke-width="1.5" />
-          </div>
-          <span class="text-sm font-medium">回收站是空的</span>
+      <!-- 空状态 -->
+      <div v-else-if="!items.length" class="flex h-full flex-col items-center justify-center gap-3">
+        <div class="flex size-14 items-center justify-center rounded-full bg-base-content/6 text-dim">
+          <Trash2 :size="26" :stroke-width="1.5" />
         </div>
+        <span class="text-sm font-medium">回收站是空的</span>
+      </div>
 
-        <!-- 条目列表 -->
-        <template v-else>
-          <div class="py-2">
-            <div
-              v-for="(it, idx) in items"
-              :key="it.id"
-              data-recycle-row
-              class="recycle-grid file-item mx-3 h-9 cursor-default select-none items-center px-2 text-sm"
-              :class="{ selected: selection.includes(it.id) }"
-              :title="it.name"
-              @click="onItemClick($event, it, idx)"
-              @contextmenu="onItemMenu($event, it)"
-            >
-              <div class="flex min-w-0 items-center gap-2">
-                <KindIcon :name="it.name" :kind="it.is_dir ? 'dir' : 'file'" :size="17" />
-                <span class="truncate">{{ it.name }}</span>
-              </div>
-              <div class="text-right text-xs text-dim tabular-nums">
-                <span v-if="!it.is_dir">{{ formatBytes(it.size) }}</span>
-                <span v-else>—</span>
-              </div>
-              <div class="truncate text-xs text-dim" :title="it.trashed_at">{{ formatShortTime(it.trashed_at) }}</div>
-              <div class="flex justify-end">
-                <span
-                  v-if="it.remaining_days != null"
-                  class="flex h-[18px] items-center rounded-full px-2 text-[11px] tabular-nums"
-                  :class="remainingClass(it.remaining_days)"
-                >
-                  {{ remainingText(it.remaining_days) }}
-                </span>
-                <span v-else class="text-xs text-faint">—</span>
-              </div>
+      <!-- 条目列表 -->
+      <template v-else>
+        <div class="py-2">
+          <div
+            v-for="(it, idx) in items"
+            :key="it.id"
+            data-recycle-row
+            class="recycle-grid file-item mx-3 h-9 cursor-default select-none items-center px-2 text-sm"
+            :class="{ selected: selection.includes(it.id) }"
+            :title="it.name"
+            @click="onItemClick($event, it, idx)"
+            @contextmenu="onItemMenu($event, it)"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <KindIcon :name="it.name" :kind="it.is_dir ? 'dir' : 'file'" :size="17" />
+              <span class="truncate">{{ it.name }}</span>
+            </div>
+            <div class="text-right text-xs text-dim tabular-nums">
+              <span v-if="!it.is_dir">{{ formatBytes(it.size) }}</span>
+              <span v-else>—</span>
+            </div>
+            <div class="truncate text-xs text-dim" :title="it.trashed_at">{{ formatShortTime(it.trashed_at) }}</div>
+            <div class="flex justify-end">
+              <span
+                v-if="it.remaining_days != null"
+                class="flex h-[18px] items-center rounded-full px-2 text-[11px] tabular-nums"
+                :class="remainingClass(it.remaining_days)"
+              >
+                {{ remainingText(it.remaining_days) }}
+              </span>
+              <span v-else class="text-xs text-faint">—</span>
             </div>
           </div>
+        </div>
 
-          <!-- 游标翻页 -->
-          <div v-if="nextCursor" class="my-3 flex justify-center">
-            <button
-              class="btn btn-ghost btn-sm rounded-[0.625rem]"
-              :disabled="loadingMore"
-              @click="loadMore"
-            >
-              <span v-if="loadingMore" class="loading loading-spinner loading-xs" />
-              <template v-else>加载更多</template>
-            </button>
-          </div>
-        </template>
+        <!-- 游标翻页 -->
+        <div v-if="nextCursor" class="my-3 flex justify-center">
+          <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="loadingMore" @click="loadMore">
+            <span v-if="loadingMore" class="loading loading-spinner loading-xs" />
+            <template v-else>加载更多</template>
+          </button>
+        </div>
+      </template>
     </div>
   </div>
 </template>

@@ -5,7 +5,6 @@ import type { AccountCreateRequest, AccountList, AccountUpdateRequest, AccountVi
 export const accountsApi = {
   list: () => http.get<AccountList>('/api/system/accounts'),
   create: (body: AccountCreateRequest) => http.post<AccountView>('/api/system/accounts', body),
-  update: (id: string, body: AccountUpdateRequest) =>
-    http.put<AccountView>(`/api/system/accounts/${id}`, body),
+  update: (id: string, body: AccountUpdateRequest) => http.put<AccountView>(`/api/system/accounts/${id}`, body),
   remove: (id: string) => http.del<{ ok: boolean }>(`/api/system/accounts/${id}`),
 }

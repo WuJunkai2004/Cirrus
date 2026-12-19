@@ -128,7 +128,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
             if (terminal && prev === false) changed = true
           }
           if (changed) this.scheduleReload()
-        },
+        }
       )
     },
 

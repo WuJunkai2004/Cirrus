@@ -28,7 +28,7 @@ export function menuItem(
   label: string,
   icon: Component | null,
   action: (() => void) | undefined,
-  opts: { danger?: boolean; disabled?: boolean; checked?: boolean } = {},
+  opts: { danger?: boolean; disabled?: boolean; checked?: boolean } = {}
 ): MenuItem {
   return {
     label,
@@ -52,7 +52,7 @@ export function menuSubmenu(label: string, icon: Component | null, children: Men
 export function menuSwatches(
   label: string,
   swatches: MenuSwatch[],
-  onSwatch: (value: string | null) => void,
+  onSwatch: (value: string | null) => void
 ): MenuItem {
   return { label, swatches, onSwatch }
 }

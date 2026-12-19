@@ -16,8 +16,7 @@ export default defineConfig({
   // 首屏直接起不来（"no active Pinia"）。默认按 host 分开；并行的多个 dev 用同一个 host 时
   // （如多个 git worktree 各起一个 localhost 的 dev）以 CIRRUS_VITE_CACHE_DIR 再分开。
   cacheDir:
-    process.env.CIRRUS_VITE_CACHE_DIR ??
-    (host === '127.0.0.1' ? 'node_modules/.vite' : `node_modules/.vite-${host}`),
+    process.env.CIRRUS_VITE_CACHE_DIR ?? (host === '127.0.0.1' ? 'node_modules/.vite' : `node_modules/.vite-${host}`),
   plugins: [
     vue(),
     tailwindcss(),

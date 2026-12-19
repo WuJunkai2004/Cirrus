@@ -16,11 +16,7 @@ defineProps<{
   </div>
 
   <!-- split：可递归任意分割；最小 pane 320×240 -->
-  <div
-    v-else
-    class="flex h-full min-h-0 min-w-0 overflow-auto"
-    :class="node.dir === 'h' ? 'flex-row' : 'flex-col'"
-  >
+  <div v-else class="flex h-full min-h-0 min-w-0 overflow-auto" :class="node.dir === 'h' ? 'flex-row' : 'flex-col'">
     <div
       class="flex min-h-[240px] min-w-[320px] shrink-0 grow-0 basis-0"
       :style="{ flexBasis: `${node.ratio * 100}%` }"

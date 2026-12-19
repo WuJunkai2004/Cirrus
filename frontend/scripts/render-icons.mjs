@@ -174,9 +174,11 @@ const svgFavicon = () =>
 
 const svgTray = (p = placeTray) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>${gradDef('gt')}</defs>` +
-  withPlace(`<path d="${D_SPINE_TRAY} ${D_BOTTOM_TRAY}" fill="url(#gt)"/><path d="${D_ARM_TRAY}" fill="url(#gt)"/>`, p) +
+  withPlace(
+    `<path d="${D_SPINE_TRAY} ${D_BOTTOM_TRAY}" fill="url(#gt)"/><path d="${D_ARM_TRAY}" fill="url(#gt)"/>`,
+    p
+  ) +
   `</svg>`
-
 
 // maskable 两版：浅紫白底 + 渐变 C；品牌紫满幅底 + 白 C。
 // 主体落在中心直径 80% 安全区：C 外接框对角线 ≤ 0.8×512。
@@ -192,7 +194,7 @@ async function shootSvg(page, svg, size, outPath) {
   await page.setViewport({ width: size, height: size, deviceScaleFactor: 1 })
   await page.setContent(
     `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:transparent}svg{display:block}</style>` +
-      svg.replace('<svg ', `<svg width="${size}" height="${size}" `),
+      svg.replace('<svg ', `<svg width="${size}" height="${size}" `)
   )
   await page.screenshot({ path: outPath, omitBackground: true })
 }
@@ -204,12 +206,15 @@ async function shootSvg(page, svg, size, outPath) {
 // renderAll 写盘前有「外框中心偏离画布中心 ≤1%」的硬断言把关。
 async function shootMaskable(page, { bg, fill }, size, outPath) {
   await page.setViewport({ width: size, height: size, deviceScaleFactor: 1 })
-  const inner = (fill === 'url(#g)' ? svgMaster(PLACE_NONE) : svgWhite())
-    .replace('<svg ', `<svg width="${MASKABLE_SIZE}" height="${MASKABLE_SIZE}" `)
+  const inner = (fill === 'url(#g)' ? svgMaster(PLACE_NONE) : svgWhite()).replace(
+    '<svg ',
+    `<svg width="${MASKABLE_SIZE}" height="${MASKABLE_SIZE}" `
+  )
   await page.setContent(
     `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0}` +
       `body{background:${bg};width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center}` +
-      `svg{display:block}</style>` + inner,
+      `svg{display:block}</style>` +
+      inner
   )
   await page.screenshot({ path: outPath, omitBackground: false })
 }
@@ -224,48 +229,61 @@ const svgWhite = () =>
 // 传 bg 时（maskable 有不透明底色）按「与底色差异 > tol」记外接框、归一化差异作权重。
 // 返回 {W,H,x0,x1,y0,y1,cx,cy}，像素坐标，cx/cy 为加权重心。
 async function readPixels(page, dataUrl, bg = null, tol = 24) {
-  return page.evaluate(async (url, bg, tol) => {
-    const img = new Image()
-    img.src = url
-    await img.decode()
-    const W = img.naturalWidth
-    const H = img.naturalHeight
-    const c = document.createElement('canvas')
-    c.width = W
-    c.height = H
-    const ctx = c.getContext('2d', { willReadFrequently: true })
-    ctx.drawImage(img, 0, 0)
-    const data = ctx.getImageData(0, 0, W, H).data
-    let br = 0, bgG = 0, bb = 0
-    if (bg) {
-      const h = bg.replace('#', '')
-      br = parseInt(h.slice(0, 2), 16)
-      bgG = parseInt(h.slice(2, 4), 16)
-      bb = parseInt(h.slice(4, 6), 16)
-    }
-    let x0 = W, x1 = -1, y0 = H, y1 = -1, sw = 0, sx = 0, sy = 0
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        const i = (y * W + x) * 4
-        let w
-        if (bg) {
-          const d = Math.max(Math.abs(data[i] - br), Math.abs(data[i + 1] - bgG), Math.abs(data[i + 2] - bb))
-          if (d <= tol) continue
-          w = Math.min(255, d) / 255
-        } else {
-          if (data[i + 3] < 32) continue
-          w = data[i + 3] / 255
-        }
-        sw += w
-        sx += w * (x + 0.5)
-        sy += w * (y + 0.5)
-        if (x < x0) x0 = x
-        if (x > x1) x1 = x
-        if (y < y0) y0 = y
-        if (y > y1) y1 = y
+  return page.evaluate(
+    async (url, bg, tol) => {
+      const img = new Image()
+      img.src = url
+      await img.decode()
+      const W = img.naturalWidth
+      const H = img.naturalHeight
+      const c = document.createElement('canvas')
+      c.width = W
+      c.height = H
+      const ctx = c.getContext('2d', { willReadFrequently: true })
+      ctx.drawImage(img, 0, 0)
+      const data = ctx.getImageData(0, 0, W, H).data
+      let br = 0,
+        bgG = 0,
+        bb = 0
+      if (bg) {
+        const h = bg.replace('#', '')
+        br = parseInt(h.slice(0, 2), 16)
+        bgG = parseInt(h.slice(2, 4), 16)
+        bb = parseInt(h.slice(4, 6), 16)
       }
-    return { W, H, x0, x1, y0, y1, cx: sw ? sx / sw : 0, cy: sw ? sy / sw : 0 }
-  }, dataUrl, bg, tol)
+      let x0 = W,
+        x1 = -1,
+        y0 = H,
+        y1 = -1,
+        sw = 0,
+        sx = 0,
+        sy = 0
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4
+          let w
+          if (bg) {
+            const d = Math.max(Math.abs(data[i] - br), Math.abs(data[i + 1] - bgG), Math.abs(data[i + 2] - bb))
+            if (d <= tol) continue
+            w = Math.min(255, d) / 255
+          } else {
+            if (data[i + 3] < 32) continue
+            w = data[i + 3] / 255
+          }
+          sw += w
+          sx += w * (x + 0.5)
+          sy += w * (y + 0.5)
+          if (x < x0) x0 = x
+          if (x > x1) x1 = x
+          if (y < y0) y0 = y
+          if (y > y1) y1 = y
+        }
+      return { W, H, x0, x1, y0, y1, cx: sw ? sx / sw : 0, cy: sw ? sy / sw : 0 }
+    },
+    dataUrl,
+    bg,
+    tol
+  )
 }
 
 // SVG 字符串 → 按 size 栅格化 → 摆位数据（不落盘）
@@ -291,13 +309,20 @@ async function opticalPlace(page, svg, k = CENTER_K) {
   const sx = k * (S / 2 - st.cx) * u
   const sy = k * (S / 2 - st.cy) * u
   const M = MIN_MARGIN_FRAC * 64
-  const x0 = st.x0 * u, x1 = (st.x1 + 1) * u, y0 = st.y0 * u, y1 = (st.y1 + 1) * u
-  const s = Math.max(0, Math.min(1,
-    (32 - M + sx) / (32 - x0), // 左：32 + s(x0-32) + sx ≥ M
-    (32 - M - sx) / (x1 - 32), // 右：32 - s(x1-32) - sx ≥ M
-    (32 - M + sy) / (32 - y0), // 上
-    (32 - M - sy) / (y1 - 32), // 下
-  ))
+  const x0 = st.x0 * u,
+    x1 = (st.x1 + 1) * u,
+    y0 = st.y0 * u,
+    y1 = (st.y1 + 1) * u
+  const s = Math.max(
+    0,
+    Math.min(
+      1,
+      (32 - M + sx) / (32 - x0), // 左：32 + s(x0-32) + sx ≥ M
+      (32 - M - sx) / (x1 - 32), // 右：32 - s(x1-32) - sx ≥ M
+      (32 - M + sy) / (32 - y0), // 上
+      (32 - M - sy) / (y1 - 32) // 下
+    )
+  )
   return { sx, sy, s, st }
 }
 
@@ -372,7 +397,7 @@ async function renderAll(browser, { table = false } = {}) {
   console.log(
     `摆位：母版平移 (${placeMaster.sx.toFixed(2)}, ${placeMaster.sy.toFixed(2)}) 单位 ×${placeMaster.s.toFixed(3)}；` +
       `小尺寸版平移 (${placeTray.sx.toFixed(2)}, ${placeTray.sy.toFixed(2)}) 单位 ×${placeTray.s.toFixed(3)}` +
-      `（重心校正 ${CENTER_K * 100}%，64 单位）`,
+      `（重心校正 ${CENTER_K * 100}%，64 单位）`
   )
 
   // 小尺寸版各尺寸（favicon 几何）：16px@1x 是验收对象，32px 供托盘 / ICO，20/24 供对照图
@@ -398,12 +423,16 @@ async function renderAll(browser, { table = false } = {}) {
   await shootMaskable(page, { bg: MASKABLE_BG_BRAND, fill: '#fff' }, 512, path.join(BUILD_DIR, 'maskable-brand.png'))
   const chosen = MASKABLE_CHOICE === 'brand' ? 'maskable-brand.png' : 'maskable-light.png'
   const maskableBg = MASKABLE_CHOICE === 'brand' ? MASKABLE_BG_BRAND : MASKABLE_BG_LIGHT
-  const mSt = await readPixels(page, 'data:image/png;base64,' + readFileSync(path.join(BUILD_DIR, chosen)).toString('base64'), maskableBg)
+  const mSt = await readPixels(
+    page,
+    'data:image/png;base64,' + readFileSync(path.join(BUILD_DIR, chosen)).toString('base64'),
+    maskableBg
+  )
   const mc = maskableCenter(mSt)
   if (!mc.ok) {
     console.error(
       `maskable 居中断言未通过：外框中心偏移 dx=${(mc.offX * 100).toFixed(2)}% dy=${(mc.offY * 100).toFixed(2)}%` +
-        `（需各 ≤1%）—— 已跳过全部产物写盘`,
+        `（需各 ≤1%）—— 已跳过全部产物写盘`
     )
     process.exitCode = 1
     await page.close()
@@ -484,7 +513,10 @@ async function verify(browser, { table = false } = {}) {
     return st
   }
   // favicon.svg 是矢量：按实际显示尺寸 16px 栅格化再量
-  rows.push({ label: 'favicon.svg@16', ...(await svgStats(page, readFileSync(path.join(PUBLIC, 'favicon.svg'), 'utf8'), 16)) })
+  rows.push({
+    label: 'favicon.svg@16',
+    ...(await svgStats(page, readFileSync(path.join(PUBLIC, 'favicon.svg'), 'utf8'), 16)),
+  })
   await measure('pwa-192x192.png', path.join(PUBLIC, 'pwa-192x192.png'))
   master512Box = await measure('pwa-512x512.png', path.join(PUBLIC, 'pwa-512x512.png'))
   await measure('maskable-512x512.png', path.join(PUBLIC, 'maskable-512x512.png'), MASKABLE_BG_LIGHT)
@@ -499,7 +531,7 @@ async function verify(browser, { table = false } = {}) {
   const mc = maskableCenter(rows.find((r) => r.label.startsWith('maskable')))
   console.log(
     `[摆位断言] maskable 外框中心偏移 dx=${(mc.offX * 100).toFixed(2)}% dy=${(mc.offY * 100).toFixed(2)}%` +
-      `（需各 ≤1%）${mc.ok ? '✓' : ' ✗ 不通过'}`,
+      `（需各 ≤1%）${mc.ok ? '✓' : ' ✗ 不通过'}`
   )
   if (!mc.ok) process.exitCode = 1
 
@@ -513,7 +545,7 @@ async function verify(browser, { table = false } = {}) {
     console.log(
       `${r.label.padEnd(18)} ${String(W).padStart(3)}×${String(H).padStart(3)}  ` +
         `留白 ${x0}/${W - 1 - x1}/${y0}/${H - 1 - y1}px（${pc(x0)}/${pc(W - 1 - x1)}/${pc(y0)}/${pc(H - 1 - y1)}%）  ` +
-        `重心 dx=${dx >= 0 ? '+' : ''}${dx}% dy=${dy >= 0 ? '+' : ''}${dy}%`,
+        `重心 dx=${dx >= 0 ? '+' : ''}${dx}% dy=${dy >= 0 ? '+' : ''}${dy}%`
     )
   }
 }
@@ -552,8 +584,11 @@ async function check16(page, pngPath) {
   const qLB = count(1, 7, 8, 14)
   const qRT = count(8, 14, 1, 7)
   const qRB = count(8, 14, 8, 14)
-  judge('①', qLT >= 8 && qLB >= 8 && qRT >= 8 && qRB >= 8,
-    `象限墨数：左上=${qLT} 左下=${qLB} 右上=${qRT} 右下=${qRB}（各需 ≥8）`)
+  judge(
+    '①',
+    qLT >= 8 && qLB >= 8 && qRT >= 8 && qRB >= 8,
+    `象限墨数：左上=${qLT} 左下=${qLB} 右上=${qRT} 右下=${qRB}（各需 ≥8）`
+  )
 
   // ② 开口通透：右侧中间区域 ≤ 4（C 的口子必须是开的）
   const open = count(10, 15, 6, 9)
@@ -566,7 +601,11 @@ async function check16(page, pngPath) {
   // ④ 左缘竖向连续：x2-4 竖条里 y4..11 每行 ≥1（背脊不能断）
   const rowInk = []
   for (let y = 4; y <= 11; y++) rowInk.push(count(2, 4, y, y))
-  judge('④', rowInk.every((n) => n >= 1), `左缘竖条(x2-4) y4..11 各行墨数=[${rowInk.join(',')}]（需全 ≥1）`)
+  judge(
+    '④',
+    rowInk.every((n) => n >= 1),
+    `左缘竖条(x2-4) y4..11 各行墨数=[${rowInk.join(',')}]（需全 ≥1）`
+  )
 
   // ⑤ 主体占满：总墨 70–130，外接框 ≥12×13 且四边各留 ≥1 格
   // 宽度下限 13→12（2026-12 光学摆位改版重新校准）：13 列的下限隐含「外框居中」前提，
@@ -575,7 +614,10 @@ async function check16(page, pngPath) {
   // 高度仍须 13 行：鼓腹刻意加深填满（见 D_BOTTOM_TRAY），垂直方向不做校正正是为了保住它。
   // 改小尺寸几何后可用 --probe16 扫平移相位，找能通过验收的带。
   let total = 0
-  let bx0 = 16, bx1 = -1, by0 = 16, by1 = -1
+  let bx0 = 16,
+    bx1 = -1,
+    by0 = 16,
+    by1 = -1
   for (let y = 0; y < 16; y++)
     for (let x = 0; x < 16; x++)
       if (ink(x, y)) {
@@ -588,8 +630,11 @@ async function check16(page, pngPath) {
   const bw = bx1 - bx0 + 1
   const bh = by1 - by0 + 1
   const edgeInk = bx0 === 0 || by0 === 0 || bx1 === 15 || by1 === 15
-  judge('⑤', total >= 70 && total <= 130 && bw >= 12 && bh >= 13 && !edgeInk,
-    `总墨=${total}（需 70-130）；外接框 ${bw}×${bh} @(${bx0},${by0})-(${bx1},${by1})（需 ≥12×13）；四边留白=${bx0}/${15 - bx1}/${by0}/${15 - by1} 格（需各 ≥1）`)
+  judge(
+    '⑤',
+    total >= 70 && total <= 130 && bw >= 12 && bh >= 13 && !edgeInk,
+    `总墨=${total}（需 70-130）；外接框 ${bw}×${bh} @(${bx0},${by0})-(${bx1},${by1})（需 ≥12×13）；四边留白=${bx0}/${15 - bx1}/${by0}/${15 - by1} 格（需各 ≥1）`
+  )
 
   return { ok: fails.length === 0, lines, fails }
 }
@@ -685,9 +730,11 @@ async function composeCheck(browser, round) {
   ${group('小尺寸版 16（放大4倍，三衬底）', BGS.map(([, c]) => cell(m16, 16, 4, c)).join(''))}
   ${group('托盘版 32（放大4倍，三衬底）', BGS.map(([, c]) => cell(tray32, 32, 4, c)).join(''))}
   ${group('托盘版 16（放大4倍，三衬底）', BGS.map(([, c]) => cell(tray16, 16, 4, c)).join(''))}
-  ${group('maskable 圆形遮罩预览：左=浅紫白底+渐变C，右=品牌紫底+白C',
+  ${group(
+    'maskable 圆形遮罩预览：左=浅紫白底+渐变C，右=品牌紫底+白C',
     `<div class="row"><div class="circ"><img src="data:image/png;base64,${maskL}" width="256" height="256"></div>` +
-    `<div class="circ"><img src="data:image/png;base64,${maskB}" width="256" height="256"></div></div>`)}
+      `<div class="circ"><img src="data:image/png;base64,${maskB}" width="256" height="256"></div></div>`
+  )}
   `
   const page = await browser.newPage()
   await page.setViewport({ width: 1500, height: 900, deviceScaleFactor: 1 })
@@ -759,7 +806,7 @@ async function composeCompare(browser) {
       .map(
         (t) =>
           `<div class="col"><div class="lbl">${t.label}<br><span class="sub">${name}</span></div>` +
-          `<div class="seq">${sizes.map((px) => cell(b64Of(t), px, bg)).join('')}</div></div>`,
+          `<div class="seq">${sizes.map((px) => cell(b64Of(t), px, bg)).join('')}</div></div>`
       )
       .join('')
   const sizeLbl = (sizes) =>
@@ -779,10 +826,22 @@ async function composeCompare(browser) {
     .zoomed{zoom:3;image-rendering:pixelated;margin-top:8px}
     .cap{color:#666;margin-top:6px}
   </style>
-  ${bgs.map(([bn, bc]) => grp(`母版（PWA / ICO 大帧）· ${bn}`,
-    sizeLbl(masterSizes) + tierRow((t) => t.m512b64, masterSizes, bc, '512 画布'))).join('')}
-  ${bgs.map(([bn, bc]) => grp(`小尺寸版（favicon / 托盘 / ICO 小帧）· ${bn}`,
-    sizeLbl(traySizes) + tierRow((t) => t.t32b64, traySizes, bc, '32px 帧'))).join('')}
+  ${bgs
+    .map(([bn, bc]) =>
+      grp(
+        `母版（PWA / ICO 大帧）· ${bn}`,
+        sizeLbl(masterSizes) + tierRow((t) => t.m512b64, masterSizes, bc, '512 画布')
+      )
+    )
+    .join('')}
+  ${bgs
+    .map(([bn, bc]) =>
+      grp(
+        `小尺寸版（favicon / 托盘 / ICO 小帧）· ${bn}`,
+        sizeLbl(traySizes) + tierRow((t) => t.t32b64, traySizes, bc, '32px 帧')
+      )
+    )
+    .join('')}
   `
   const page2 = await browser.newPage()
   await page2.setViewport({ width: 860, height: 600, deviceScaleFactor: 1 })
@@ -796,11 +855,10 @@ async function composeCompare(browser) {
   const barBtns = tiers
     .map(
       (t, i) =>
-        `<div class="btn${i === 1 ? ' hover' : ''}"><img src="data:image/png;base64,${t.t32b64}" width="24" height="24"></div>`,
+        `<div class="btn${i === 1 ? ' hover' : ''}"><img src="data:image/png;base64,${t.t32b64}" width="24" height="24"></div>`
     )
     .join('')
-  const barRow = (cap) =>
-    `<div class="col"><div class="bar">${barBtns}</div><div class="cap">${cap}</div></div>`
+  const barRow = (cap) => `<div class="col"><div class="bar">${barBtns}</div><div class="cap">${cap}</div></div>`
   const htmlBar = `<!doctype html><meta charset="utf-8"><style>
     body{margin:16px;background:#fff;font:13px/1.4 sans-serif;color:#222}
     .col{width:max-content;margin-bottom:10px}
@@ -887,7 +945,9 @@ async function probe16(browser) {
       await shootSvg(page, svgTray({ sx, sy, s: 1 }), 16, s16)
       const rep = await check16(page, s16)
       const line5 = rep.lines.find((l) => l.includes('⑤'))
-      console.log(`sx=${sx.toFixed(2)} sy=${sy.toFixed(2)}  ${rep.ok ? 'PASS' : 'FAIL'}  ${line5 ? line5.replace('[16px 验收] ⑤ ', '') : ''}`)
+      console.log(
+        `sx=${sx.toFixed(2)} sy=${sy.toFixed(2)}  ${rep.ok ? 'PASS' : 'FAIL'}  ${line5 ? line5.replace('[16px 验收] ⑤ ', '') : ''}`
+      )
     }
   }
   await page.close()
@@ -911,11 +971,17 @@ async function analyze(browser) {
     const { data, width: W, height: H } = ctx.getImageData(0, 0, c.width, c.height)
     // 实心（非白底）判定：饱和度足够或亮度偏低；淡水印（高亮低饱和）不算
     const ink = (i) => {
-      const r = data[i], g = data[i + 1], b = data[i + 2]
-      const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
+      const r = data[i],
+        g = data[i + 1],
+        b = data[i + 2]
+      const mx = Math.max(r, g, b),
+        mn = Math.min(r, g, b)
       return mx - mn > 40 || (r + g + b) / 3 < 180
     }
-    let x0 = W, x1 = 0, y0 = H, y1 = 0
+    let x0 = W,
+      x1 = 0,
+      y0 = H,
+      y1 = 0
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++)
         if (ink((y * W + x) * 4)) {
@@ -960,9 +1026,14 @@ async function analyze(browser) {
     const G = 5
     for (let gy = 0; gy < G; gy++)
       for (let gx = 0; gx < G; gx++) {
-        let r = 0, g = 0, b = 0, n = 0
-        const cx0 = Math.floor(x0 + ((x1 - x0) * gx) / G), cx1 = Math.ceil(x0 + ((x1 - x0) * (gx + 1)) / G)
-        const cy0 = Math.floor(y0 + ((y1 - y0) * gy) / G), cy1 = Math.ceil(y0 + ((y1 - y0) * (gy + 1)) / G)
+        let r = 0,
+          g = 0,
+          b = 0,
+          n = 0
+        const cx0 = Math.floor(x0 + ((x1 - x0) * gx) / G),
+          cx1 = Math.ceil(x0 + ((x1 - x0) * (gx + 1)) / G)
+        const cy0 = Math.floor(y0 + ((y1 - y0) * gy) / G),
+          cy1 = Math.ceil(y0 + ((y1 - y0) * (gy + 1)) / G)
         for (let y = cy0; y < cy1; y++)
           for (let x = cx0; x < cx1; x++)
             if (ink((y * W + x) * 4)) {
@@ -978,7 +1049,8 @@ async function analyze(browser) {
   await page.close()
 
   const [bx0, by0, bx1, by1] = res.bbox
-  const w = bx1 - bx0 + 1, h = by1 - by0 + 1
+  const w = bx1 - bx0 + 1,
+    h = by1 - by0 + 1
   const s = 53.76 / Math.max(w, h) // 主体 84% of 64
   const u = (x) => (32 - (w * s) / 2 + (x - bx0) * s).toFixed(1)
   const v = (y) => (32 - (h * s) / 2 + (y - by0) * s).toFixed(1)

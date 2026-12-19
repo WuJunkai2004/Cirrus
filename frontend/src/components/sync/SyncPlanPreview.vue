@@ -32,7 +32,7 @@ const counts = computed(() => {
 const summary = computed(() =>
   (Object.entries(counts.value) as Array<[CountKey, number]>)
     .filter(([, n]) => n > 0)
-    .map(([key, n]) => ({ key, label: ACTION_LABEL[key], n, danger: key === 'delete' || key === 'conflict' })),
+    .map(([key, n]) => ({ key, label: ACTION_LABEL[key], n, danger: key === 'delete' || key === 'conflict' }))
 )
 
 function badgeClass(action: SyncActionName): string {

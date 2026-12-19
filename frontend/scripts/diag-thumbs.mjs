@@ -88,7 +88,13 @@ const second = await page.evaluate(() => {
     loaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
   }
 })
-console.log('二次进入:', JSON.stringify(second), '| 新增网络请求:', thumbNet - before, thumbNet - before === 0 ? '(浏览器缓存命中 PASS)' : '')
+console.log(
+  '二次进入:',
+  JSON.stringify(second),
+  '| 新增网络请求:',
+  thumbNet - before,
+  thumbNet - before === 0 ? '(浏览器缓存命中 PASS)' : ''
+)
 
 await page.screenshot({ path: 'verify-thumbs2.png' })
 await browser.close()

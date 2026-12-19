@@ -124,12 +124,7 @@ function submitPasswordOnEnter(e: KeyboardEvent) {
           @change="(e) => setEnabled((e.target as HTMLInputElement).checked)"
         />
         <template #below>
-          <div
-            v-if="enabled"
-            class="rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning"
-          >
-            公网访问为明文 HTTP
-          </div>
+          <div v-if="enabled" class="rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning">公网访问为明文 HTTP</div>
         </template>
       </SettingsRow>
       <SettingsRow label="白名单" stack>
@@ -153,10 +148,7 @@ function submitPasswordOnEnter(e: KeyboardEvent) {
         </div>
       </SettingsRow>
 
-      <div
-        v-if="error"
-        class="mt-2 rounded-xl bg-error/10 px-3 py-2 text-xs break-all text-error"
-      >
+      <div v-if="error" class="mt-2 rounded-xl bg-error/10 px-3 py-2 text-xs break-all text-error">
         {{ error }}
       </div>
     </template>

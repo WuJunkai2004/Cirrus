@@ -61,29 +61,32 @@ page.on('console', (msg) => {
 })
 
 // ---------- 1) 框选：挑实际渲染位置相邻的两个文件项，从下方空白起拖 ----------
-const { pair, maxY, kindMap } = await page.evaluate((names) => {
-  const kinds = {}
-  for (const n of names) kinds[n[0]] = n[1]
-  const out = []
-  document.querySelectorAll('[data-file-item]').forEach((el) => {
-    const r = el.getBoundingClientRect()
-    out.push({ name: el.dataset.fileItem, x: r.x, y: r.y, w: r.width, h: r.height })
-  })
-  out.sort((a, b) => a.y - b.y || a.x - b.x)
-  // 从列表末尾（最后一行）往前找相邻文件对：矩形扫描范围最小
-  let pr = null
-  for (let i = out.length - 2; i >= 0; i--) {
-    const a = out[i]
-    const b = out[i + 1]
-    if (kinds[a.name] !== 'file' || kinds[b.name] !== 'file') continue
-    if (Math.abs(a.y - b.y) < 4 && b.x > a.x && b.x - (a.x + a.w) < 12) {
-      pr = [a, b]
-      break
+const { pair, maxY, kindMap } = await page.evaluate(
+  (names) => {
+    const kinds = {}
+    for (const n of names) kinds[n[0]] = n[1]
+    const out = []
+    document.querySelectorAll('[data-file-item]').forEach((el) => {
+      const r = el.getBoundingClientRect()
+      out.push({ name: el.dataset.fileItem, x: r.x, y: r.y, w: r.width, h: r.height })
+    })
+    out.sort((a, b) => a.y - b.y || a.x - b.x)
+    // 从列表末尾（最后一行）往前找相邻文件对：矩形扫描范围最小
+    let pr = null
+    for (let i = out.length - 2; i >= 0; i--) {
+      const a = out[i]
+      const b = out[i + 1]
+      if (kinds[a.name] !== 'file' || kinds[b.name] !== 'file') continue
+      if (Math.abs(a.y - b.y) < 4 && b.x > a.x && b.x - (a.x + a.w) < 12) {
+        pr = [a, b]
+        break
+      }
     }
-  }
-  const bottom = out.reduce((m, o) => Math.max(m, o.y + o.h), 0)
-  return { pair: pr, maxY: bottom, kindMap: kinds }
-}, fileNames.map((n) => [n, listing.items.find((i) => i.name === n)?.kind]))
+    const bottom = out.reduce((m, o) => Math.max(m, o.y + o.h), 0)
+    return { pair: pr, maxY: bottom, kindMap: kinds }
+  },
+  fileNames.map((n) => [n, listing.items.find((i) => i.name === n)?.kind])
+)
 
 if (!pair) throw new Error('找不到相邻文件对')
 const [p1, p2] = pair
@@ -123,23 +126,25 @@ console.log(
   '->',
   selAfterMarquee.length === 2 && selAfterMarquee.includes(p1.name) && selAfterMarquee.includes(p2.name)
     ? 'PASS'
-    : 'FAIL',
+    : 'FAIL'
 )
 
 await page.screenshot({ path: 'verify-marquee.png' })
 
 // ---------- 2) 内部拖拽：把选中的两个文件拖入第一个文件夹 ----------
 const targetDir = '/手机图片/' + dirNames[0]
-await page.evaluate(({ n1, n2, dirName }) => {
-  const mk = (type) =>
-    new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })
-  const src = document.querySelector(`[data-file-item="${CSS.escape(n1)}"]`)
-  const dst = document.querySelector(`[data-file-item="${CSS.escape(dirName)}"]`)
-  src.dispatchEvent(mk('dragstart'))
-  dst.dispatchEvent(mk('dragover'))
-  dst.dispatchEvent(mk('drop'))
-  src.dispatchEvent(mk('dragend'))
-}, { n1: p1.name, n2: p2.name, dirName: dirNames[0] })
+await page.evaluate(
+  ({ n1, n2, dirName }) => {
+    const mk = (type) => new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })
+    const src = document.querySelector(`[data-file-item="${CSS.escape(n1)}"]`)
+    const dst = document.querySelector(`[data-file-item="${CSS.escape(dirName)}"]`)
+    src.dispatchEvent(mk('dragstart'))
+    dst.dispatchEvent(mk('dragover'))
+    dst.dispatchEvent(mk('drop'))
+    src.dispatchEvent(mk('dragend'))
+  },
+  { n1: p1.name, n2: p2.name, dirName: dirNames[0] }
+)
 await new Promise((r) => setTimeout(r, 3000))
 
 const check = await page.evaluate(async (dir) => {
@@ -150,16 +155,19 @@ const movedBoth = check.items.filter((i) => i.name === p1.name || i.name === p2.
 console.log(`拖入 ${dirNames[0]} 后: 命中 ${movedBoth}/2 ->`, movedBoth === 2 ? 'PASS' : 'FAIL')
 
 // ---------- 清理：把拖入的两个文件移回根目录 ----------
-await page.evaluate(async ({ dir, names }) => {
-  await fetch('/api/files/move', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      sources: names.map((n) => dir + '/' + n).filter((p) => p.includes('/手机图片/' + dir.split('/').pop())),
-      target_dir: '/手机图片',
-    }),
-  })
-}, { dir: targetDir, names: [p1.name, p2.name] })
+await page.evaluate(
+  async ({ dir, names }) => {
+    await fetch('/api/files/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sources: names.map((n) => dir + '/' + n).filter((p) => p.includes('/手机图片/' + dir.split('/').pop())),
+        target_dir: '/手机图片',
+      }),
+    })
+  },
+  { dir: targetDir, names: [p1.name, p2.name] }
+)
 await new Promise((r) => setTimeout(r, 1500))
 const root2 = await page.evaluate(async () => {
   const r = await fetch('/api/files/list?path=' + encodeURIComponent('/手机图片') + '&page_size=500')

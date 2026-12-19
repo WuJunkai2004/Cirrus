@@ -79,11 +79,9 @@ export const useSettingsStore = defineStore('settings', {
       } catch {
         /* 忽略 */
       }
-      window
-        .matchMedia('(prefers-color-scheme: dark)')
-        .addEventListener('change', (e) => {
-          this.systemDark = e.matches
-        })
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+        this.systemDark = e.matches
+      })
       this.apply()
     },
     /** data-theme + meta theme-color 同步 */

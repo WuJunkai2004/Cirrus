@@ -19,8 +19,7 @@ function onPointerMove(e: PointerEvent) {
   const parent = el.value?.parentElement
   if (!parent) return
   const rect = parent.getBoundingClientRect()
-  const raw =
-    props.dir === 'h' ? (e.clientX - rect.left) / rect.width : (e.clientY - rect.top) / rect.height
+  const raw = props.dir === 'h' ? (e.clientX - rect.left) / rect.width : (e.clientY - rect.top) / rect.height
   ratio.value = Math.min(0.8, Math.max(0.2, raw))
 }
 function onPointerUp(e: PointerEvent) {

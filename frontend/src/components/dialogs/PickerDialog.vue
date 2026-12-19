@@ -19,9 +19,7 @@ const toast = useToastStore()
 const floor = computed(() => (session.scoped ? session.root : '/'))
 
 /** 当前目录：起始值在根之外（或缺失）时收敛到根；面包屑 / 底部路径 / 「选择此目录」的默认值都跟随它 */
-const dir = ref(
-  props.req.initial && isInRoot(floor.value, props.req.initial) ? props.req.initial : floor.value,
-)
+const dir = ref(props.req.initial && isInRoot(floor.value, props.req.initial) ? props.req.initial : floor.value)
 /**
  * entries 实际所属的目录。行条目的完整路径一律按它拼：加载期间 dir 已指向新目标，
  * 两者会短暂不一致（与 FileView 的 entriesDir 同一思路）
@@ -42,9 +40,9 @@ const dirs = computed(() => entries.value.filter((e) => e.kind === 'dir'))
 
 const crumbs = computed(() => {
   // 账号会话限定根文件夹：首段是根文件夹本身（名字 = 路径最后一段），整个可见范围从它开始
-  const out: Array<{ name: string; path: string }> = [session.scoped
-    ? { name: basename(session.root), path: session.root }
-    : { name: '根目录', path: '/' }]
+  const out: Array<{ name: string; path: string }> = [
+    session.scoped ? { name: basename(session.root), path: session.root } : { name: '根目录', path: '/' },
+  ]
   const base = floor.value
   if (dir.value === base || !dir.value) return out
   const rest = dir.value.startsWith(base) ? dir.value.slice(base.length) : dir.value
@@ -71,8 +69,8 @@ async function goTo(path: string) {
   try {
     const items = await filesApi.listAll(path)
     if (seq !== loadSeq) return
-    entries.value = [...items].sort((a, b) =>
-      Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name, 'zh-Hans-CN'),
+    entries.value = [...items].sort(
+      (a, b) => Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name, 'zh-Hans-CN')
     )
     entriesDir.value = path
   } catch (e) {
@@ -161,16 +159,15 @@ onMounted(() => {
       </div>
 
       <div v-if="creating" class="flex items-center gap-2">
-        <input
-          v-model="newFolderName"
-          class="input input-sm flex-1 rounded-[0.625rem]"
-          @keydown.enter="createFolder"
-        />
+        <input v-model="newFolderName" class="input input-sm flex-1 rounded-[0.625rem]" @keydown.enter="createFolder" />
         <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="createFolder">创建</button>
       </div>
 
       <!-- 目录列表（单击选中，双击进入；加载期间整段替换为加载反馈，旧行不可点） -->
-      <div class="h-64 min-h-0 overflow-auto rounded-[0.625rem] border border-base-border p-1" @click.self="selected = ''">
+      <div
+        class="h-64 min-h-0 overflow-auto rounded-[0.625rem] border border-base-border p-1"
+        @click.self="selected = ''"
+      >
         <div v-if="loading" class="py-10 text-center text-xs text-faint">加载中…</div>
         <div v-else-if="error" class="py-10 text-center text-xs text-error">{{ error }}</div>
         <div v-else-if="!dirs.length" class="py-10 text-center text-xs text-faint">没有子目录</div>
@@ -197,9 +194,7 @@ onMounted(() => {
         <span class="max-w-52 truncate font-mono">{{ dir }}</span>
       </div>
       <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="dialogs.close()">取消</button>
-      <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="submit">
-        选择此目录
-      </button>
+      <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="submit">选择此目录</button>
     </template>
   </GlassModal>
 </template>

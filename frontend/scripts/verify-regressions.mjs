@@ -55,27 +55,30 @@ function installFakeTree(page) {
     const p = url.searchParams.get('path') ?? '/'
     requests.push({ path: p, t: Date.now() })
     const dir = FS[p]
-    setTimeout(() => {
-      try {
-        if (!dir)
-          return req.respond({
-            status: 404,
+    setTimeout(
+      () => {
+        try {
+          if (!dir)
+            return req.respond({
+              status: 404,
+              contentType: 'application/json',
+              body: JSON.stringify({ code: 'not_found', message: '文件不存在' }),
+            })
+          const items = [
+            ...dir.dirs.map((name) => ({ name, kind: 'dir', size: 0, modified: '2026-01-01T00:00:00Z' })),
+            ...dir.files.map((name) => ({ name, kind: 'file', size: 12, modified: '2026-01-01T00:00:00Z' })),
+          ]
+          req.respond({
+            status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ code: 'not_found', message: '文件不存在' }),
+            body: JSON.stringify({ path: p, total: items.length, items }),
           })
-        const items = [
-          ...dir.dirs.map((name) => ({ name, kind: 'dir', size: 0, modified: '2026-01-01T00:00:00Z' })),
-          ...dir.files.map((name) => ({ name, kind: 'file', size: 12, modified: '2026-01-01T00:00:00Z' })),
-        ]
-        req.respond({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ path: p, total: items.length, items }),
-        })
-      } catch {
-        /* 页面已离开，响应无人接 */
-      }
-    }, hold.get(p) ?? delayMs)
+        } catch {
+          /* 页面已离开，响应无人接 */
+        }
+      },
+      hold.get(p) ?? delayMs
+    )
   })
   return {
     requests,
@@ -186,10 +189,9 @@ async function pickerSection(browser, check, errors) {
 
     async function clickButton(text, root = 'button') {
       const handle = await page.evaluateHandle(
-        (t, r) =>
-          [...document.querySelectorAll(r)].find((b) => b.textContent.trim() === t || b.title === t) ?? null,
+        (t, r) => [...document.querySelectorAll(r)].find((b) => b.textContent.trim() === t || b.title === t) ?? null,
         text,
-        root,
+        root
       )
       const el = handle.asElement()
       if (!el) throw new Error(`找不到按钮：${text}`)
@@ -199,10 +201,8 @@ async function pickerSection(browser, check, errors) {
     const rowHandle = async (name) => {
       const h = await page.evaluateHandle(
         (n) =>
-          [...document.querySelectorAll('div.h-64 button.menu-item')].find(
-            (b) => b.textContent.trim() === n,
-          ) ?? null,
-        name,
+          [...document.querySelectorAll('div.h-64 button.menu-item')].find((b) => b.textContent.trim() === n) ?? null,
+        name
       )
       const el = h.asElement()
       if (!el) throw new Error(`找不到行：${name}`)
@@ -260,20 +260,23 @@ async function pickerSection(browser, check, errors) {
       s = await waitFor(
         state,
         (s) => s.crumbs.join() === '根目录,手机图片' && !s.text.includes('加载中'),
-        '进入手机图片',
+        '进入手机图片'
       )
       hit(
         'T2 双击进入 /手机图片（不是 /手机图片/手机图片）',
         s.path === '/手机图片' && names(s) === '初音,截图',
-        `${s.path} | ${names(s)}`,
+        `${s.path} | ${names(s)}`
       )
       hit('T2 /手机图片 只请求一次', count('/手机图片') === 1, `实际 ${count('/手机图片')} 次`)
       hit(
         'T2 没有请求任何嵌套路径',
         !requests.some((r) => r.path.includes('手机图片/手机图片')),
-        requests.map((r) => r.path).join(' '),
+        requests.map((r) => r.path).join(' ')
       )
-      hit('T2 进入后选中已清空', s.rows.every((r) => !r.selected))
+      hit(
+        'T2 进入后选中已清空',
+        s.rows.every((r) => !r.selected)
+      )
 
       // T3 慢网 1500ms + 原地连点。连点必须整个落在「加载中」期间：响应一到列表瞬间
       // 渲染，再点就点中新列表第一行、等于又导航一次（实测踩过两次——只查「点之前在
@@ -306,13 +309,13 @@ async function pickerSection(browser, check, errors) {
       hit(
         'T3 连点后仍停在 /手机图片/初音',
         s.path === '/手机图片/初音' && names(s) === '2026',
-        `${s.path} | ${names(s)}`,
+        `${s.path} | ${names(s)}`
       )
       hit('T3 /手机图片/初音 只请求一次', count('/手机图片/初音') === 1, `实际 ${count('/手机图片/初音')} 次`)
       hit(
         'T3 没有请求嵌套路径',
         !requests.some((r) => r.path.includes('初音/初音')),
-        requests.map((r) => r.path).join(' '),
+        requests.map((r) => r.path).join(' ')
       )
       fake.setDelay(300)
 
@@ -352,21 +355,17 @@ async function pickerSection(browser, check, errors) {
       await waitFor(state, (s) => names(s) === ROOT && !s.text.includes('加载中'), '根目录')
       await page.evaluate(() => {
         const row = [...document.querySelectorAll('div.h-64 button.menu-item')].find(
-          (b) => b.textContent.trim() === '文档',
+          (b) => b.textContent.trim() === '文档'
         )
         row.querySelector('svg:last-child').dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
-      s = await waitFor(
-        state,
-        (s) => s.crumbs.join() === '根目录,文档' && !s.text.includes('加载中'),
-        '箭头进入文档',
-      )
+      s = await waitFor(state, (s) => s.crumbs.join() === '根目录,文档' && !s.text.includes('加载中'), '箭头进入文档')
       hit('T7 行尾箭头单击进入 /文档', s.path === '/文档' && names(s) === '工作', s.path)
 
       // T8 行上回车 = 进入
       await page.evaluate(() => {
         const row = [...document.querySelectorAll('div.h-64 button.menu-item')].find(
-          (b) => b.textContent.trim() === '工作',
+          (b) => b.textContent.trim() === '工作'
         )
         row.focus()
       })
@@ -374,7 +373,7 @@ async function pickerSection(browser, check, errors) {
       s = await waitFor(
         state,
         (s) => s.crumbs.join() === '根目录,文档,工作' && !s.text.includes('加载中'),
-        '回车进入工作',
+        '回车进入工作'
       )
       hit('T8 行上回车进入 /文档/工作', s.path === '/文档/工作', s.path)
 
@@ -385,7 +384,7 @@ async function pickerSection(browser, check, errors) {
       hit(
         'T9 全程没有请求过不存在的路径',
         requests.every((r) => r.path in FS),
-        requests.map((r) => r.path).join(' '),
+        requests.map((r) => r.path).join(' ')
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
@@ -426,7 +425,7 @@ async function pinsSection(browser, check, errors) {
         // 地址栏 = 含有「根目录」按钮的那个 .no-scrollbar 容器——标签条也用了
         // .no-scrollbar 这个类，不能按类名直接取第一个。
         const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
-          [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录'),
+          [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录')
         )
         return {
           pinsActive: [...document.querySelectorAll('aside button.nav-item.active')]
@@ -448,16 +447,13 @@ async function pinsSection(browser, check, errors) {
       await dblClickAt(page, c.x, c.y)
     }
     const clickCrumb = (text) =>
-      page.evaluate(
-        (t) => {
-          // 同 snap()：先按「含根目录按钮」找到地址栏，再点其中的面包屑
-          const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
-            [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录'),
-          )
-          ;[...bar.querySelectorAll('button')].find((b) => b.textContent.trim() === t).click()
-        },
-        text,
-      )
+      page.evaluate((t) => {
+        // 同 snap()：先按「含根目录按钮」找到地址栏，再点其中的面包屑
+        const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
+          [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录')
+        )
+        ;[...bar.querySelectorAll('button')].find((b) => b.textContent.trim() === t).click()
+      }, text)
 
     try {
       await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
@@ -465,7 +461,11 @@ async function pinsSection(browser, check, errors) {
         timeout: 30000,
       })
       let s = await snap()
-      hit('P1 在根目录：没有固定项高亮', s.pinsActive.length === 0 && s.crumbs === '根目录', `${s.pinsActive} | ${s.crumbs}`)
+      hit(
+        'P1 在根目录：没有固定项高亮',
+        s.pinsActive.length === 0 && s.crumbs === '根目录',
+        `${s.pinsActive} | ${s.crumbs}`
+      )
       await page.click('aside button.nav-item[title="/手机图片"]')
       s = await waitFor(snap, (s) => s.crumbs === '根目录 > 手机图片', '进入手机图片')
       hit('P2 点固定项进入 /手机图片：它高亮', s.pinsActive.join() === '/手机图片', `${s.pinsActive} | ${s.crumbs}`)
@@ -477,7 +477,7 @@ async function pinsSection(browser, check, errors) {
       hit(
         'P3 进入子目录 /手机图片/初音：固定项 /手机图片 不再高亮',
         s.pinsActive.length === 0,
-        `${s.pinsActive} | ${s.crumbs}`,
+        `${s.pinsActive} | ${s.crumbs}`
       )
       await page.screenshot({ path: tmpShot('pins-in-subdir.png') })
       await clickCrumb('手机图片')
@@ -577,7 +577,7 @@ async function transfersSection(browser, check, errors) {
           const scope = scopeSel ? document.querySelector(scopeSel) : document
           if (!scope) return null
           const span = [...scope.querySelectorAll('span[title]')].find(
-            (s) => s.title === title && s.textContent.trim() === title,
+            (s) => s.title === title && s.textContent.trim() === title
           )
           if (!span) return null
           const el = span.parentElement.parentElement
@@ -585,7 +585,7 @@ async function transfersSection(browser, check, errors) {
           return { text: el.textContent.replace(/\s+/g, ' ').trim(), width: bar ? bar.style.width : null }
         },
         scopeSel,
-        title,
+        title
       )
     async function waitBlock(scopeSel, title, timeout = 10000) {
       const end = Date.now() + timeout
@@ -602,47 +602,70 @@ async function transfersSection(browser, check, errors) {
       let b = await waitBlock(scopeSel, 'T-done-empty')
       hit(
         `${label} 已完成且无字节：没有 0%、没有字节数，保留「已完成」与备注`,
-        !b.text.includes('0%') && !b.text.includes('0 B') && b.text.includes('已完成') && b.text.includes('已跳过') && b.width === null,
-        b.text,
+        !b.text.includes('0%') &&
+          !b.text.includes('0 B') &&
+          b.text.includes('已完成') &&
+          b.text.includes('已跳过') &&
+          b.width === null,
+        b.text
       )
       b = await waitBlock(scopeSel, 'T-done-full')
-      hit(`${label} 已完成（processed = total）：100%`, b.text.includes('100%') && b.width === '100%', `${b.text} | 条宽 ${b.width}`)
+      hit(
+        `${label} 已完成（processed = total）：100%`,
+        b.text.includes('100%') && b.width === '100%',
+        `${b.text} | 条宽 ${b.width}`
+      )
       b = await waitBlock(scopeSel, 'T-done-short')
-      hit(`${label} 已完成但字节数略少：仍按 100%`, b.text.includes('100%') && b.width === '100%', `${b.text} | 条宽 ${b.width}`)
+      hit(
+        `${label} 已完成但字节数略少：仍按 100%`,
+        b.text.includes('100%') && b.width === '100%',
+        `${b.text} | 条宽 ${b.width}`
+      )
       b = await waitBlock(scopeSel, 'T-failed-empty')
       hit(
         `${label} 失败且无字节：不画条、没有百分比，保留错误`,
-        !b.text.includes('%') && !b.text.includes('0 B') && b.text.includes('失败') && b.text.includes('网络错误') && b.width === null,
-        b.text,
+        !b.text.includes('%') &&
+          !b.text.includes('0 B') &&
+          b.text.includes('失败') &&
+          b.text.includes('网络错误') &&
+          b.width === null,
+        b.text
       )
       b = await waitBlock(scopeSel, 'T-failed-part')
-      hit(`${label} 失败有进度：显示实际 40%`, b.text.includes('40%') && b.width === '40%', `${b.text} | 条宽 ${b.width}`)
+      hit(
+        `${label} 失败有进度：显示实际 40%`,
+        b.text.includes('40%') && b.width === '40%',
+        `${b.text} | 条宽 ${b.width}`
+      )
       b = await waitBlock(scopeSel, 'T-cancelled')
       hit(`${label} 已取消且无字节：没有百分比`, !b.text.includes('%') && b.text.includes('已取消'), b.text)
       b = await waitBlock(scopeSel, 'T-running')
       hit(`${label} 进行中：显示实际 25%`, b.text.includes('25%') && b.width === '25%', `${b.text} | 条宽 ${b.width}`)
       const whole = await page.evaluate(
         (s) => (document.querySelector(s) ?? document.body).textContent.replace(/\s+/g, ' '),
-        scopeSel ?? 'body',
+        scopeSel ?? 'body'
       )
       // 「100%」里天然含有子串「0%」，要匹配独立的 0%（第一版断言就栽在这上面）
       hit(
         `${label} 整个区域不出现独立的「0%」`,
         !/(^|\D)0%/.test(whole),
-        (whole.match(/.{0,12}(^|\D)0%.{0,6}/) ?? [''])[0],
+        (whole.match(/.{0,12}(^|\D)0%.{0,6}/) ?? [''])[0]
       )
     }
 
     try {
       await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 90000 })
       await page.waitForFunction(
-        () => [...document.querySelectorAll('aside button')].some((b) => b.textContent.trim() === '传输' || b.title === '传输'),
-        { timeout: 60000 },
+        () =>
+          [...document.querySelectorAll('aside button')].some(
+            (b) => b.textContent.trim() === '传输' || b.title === '传输'
+          ),
+        { timeout: 60000 }
       )
       await page.evaluate(() =>
         [...document.querySelectorAll('aside button')]
           .find((b) => b.textContent.trim() === '传输' || b.title === '传输')
-          .click(),
+          .click()
       )
       await waitBlock(null, 'T-done-empty')
       await sleep(300)
@@ -661,7 +684,7 @@ async function transfersSection(browser, check, errors) {
       hit(
         '传输页滚动：列头固定不动',
         scrolled > 0 && headBefore === headAfter,
-        `scrollTop ${scrolled} | 列头 y ${headBefore} → ${headAfter}`,
+        `scrollTop ${scrolled} | 列头 y ${headBefore} → ${headAfter}`
       )
       await page.evaluate(() => {
         document.querySelector('[data-transfer-scroll]').scrollTop = 0
@@ -722,16 +745,14 @@ async function transfersSection(browser, check, errors) {
       hit(
         '传输页取消：进行中的行变「已取消」、按钮消失',
         !!cancelledRow && cancelledRow.text.includes('已取消') && !cancelledRow.hasCancel,
-        cancelledRow ? cancelledRow.text : '超时未变化',
+        cancelledRow ? cancelledRow.text : '超时未变化'
       )
 
       // 清空已完成：终态行全部清掉，进行中的 T-running 保留。
       // 按钮在横幅第 3 行的命令栏（[data-view-command-slot]），不在第 2 行页头里
       await page.evaluate(() => {
         const slot = document.querySelector('[data-view-command-slot]')
-        const btn = [...(slot?.querySelectorAll('button') ?? [])].find(
-          (b) => b.textContent.trim() === '清空已完成',
-        )
+        const btn = [...(slot?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === '清空已完成')
         if (!btn) throw new Error('找不到命令栏按钮：清空已完成')
         btn.click()
       })
@@ -747,7 +768,7 @@ async function transfersSection(browser, check, errors) {
           afterClear.rows[0] === 'T-running' &&
           !afterClear.empty &&
           afterClear.pill.includes('1 个进行中'),
-        `剩 ${JSON.stringify(afterClear.rows)} | 空态 ${afterClear.empty} | 页头「${afterClear.pill}」`,
+        `剩 ${JSON.stringify(afterClear.rows)} | 空态 ${afterClear.empty} | 页头「${afterClear.pill}」`
       )
       await page.screenshot({ path: tmpShot('transfer-cleared.png') })
     } catch (e) {
@@ -789,10 +810,9 @@ async function escStackSection(browser, check, errors) {
 
     async function clickButton(text, root = 'button') {
       const handle = await page.evaluateHandle(
-        (t, r) =>
-          [...document.querySelectorAll(r)].find((b) => b.textContent.trim() === t || b.title === t) ?? null,
+        (t, r) => [...document.querySelectorAll(r)].find((b) => b.textContent.trim() === t || b.title === t) ?? null,
         text,
-        root,
+        root
       )
       const el = handle.asElement()
       if (!el) throw new Error(`找不到按钮：${text}`)
@@ -844,10 +864,7 @@ async function escStackSection(browser, check, errors) {
       // 曾经的既有行为：Esc 关预览的同时清空选区，Delete 在预览盖着时照常弹删除确认。
       await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
       // E1–E6 顶替过同步页，会话恢复会落回同步页（标签顶替语义）：点「个人云」顶替回文件页
-      await page.waitForFunction(
-        () => !!document.querySelector('aside nav button[title="个人云"]'),
-        { timeout: 30000 },
-      )
+      await page.waitForFunction(() => !!document.querySelector('aside nav button[title="个人云"]'), { timeout: 30000 })
       await page.evaluate(() => {
         document.querySelector('aside nav button[title="个人云"]')?.click()
       })
@@ -872,11 +889,11 @@ async function escStackSection(browser, check, errors) {
       await dblClickAt(page, dc.x, dc.y)
       await page.waitForFunction(
         () => [...document.querySelectorAll('.no-scrollbar button')].some((b) => b.textContent.trim() === '根目录'),
-        { timeout: 15000 },
+        { timeout: 15000 }
       )
       await page.evaluate(() => {
         const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
-          [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录'),
+          [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录')
         )
         ;[...bar.querySelectorAll('button')].find((b) => b.textContent.trim() === '根目录').click()
       })
@@ -891,7 +908,7 @@ async function escStackSection(browser, check, errors) {
           preview: [...document.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'a.txt'),
           confirm: [...document.querySelectorAll('h2')].some((h) => h.textContent.includes('删除')),
           selected: [...document.querySelectorAll('[data-file-item].selected')].map((el) =>
-            el.getAttribute('data-file-item'),
+            el.getAttribute('data-file-item')
           ),
           focusInPane: document.activeElement?.hasAttribute('data-pane-root') === true,
         }))
@@ -899,7 +916,7 @@ async function escStackSection(browser, check, errors) {
       hit(
         'E7 双击文件行打开预览：预览开着、焦点在窗格根、选区仍是该文件',
         f7.focusInPane && f7.selected.join() === 'a.txt',
-        JSON.stringify(f7),
+        JSON.stringify(f7)
       )
       await page.screenshot({ path: tmpShot('esc-stack-preview.png') })
 
@@ -909,12 +926,16 @@ async function escStackSection(browser, check, errors) {
       hit(
         'E8 预览开着按 Delete：预览还在、不弹确认框、不发删除请求',
         f8.preview && !f8.confirm && deletePosts.length === 0,
-        `${JSON.stringify(f8)} | 删除请求 ${deletePosts.length} 次`,
+        `${JSON.stringify(f8)} | 删除请求 ${deletePosts.length} 次`
       )
 
       await page.keyboard.press('Escape')
       const f9 = await waitFor(fsSnap, (f) => !f.preview, 'Esc 关闭预览')
-      hit('E9 Esc 只关预览：选区保持不变', !f9.preview && !f9.confirm && f9.selected.join() === 'a.txt', JSON.stringify(f9))
+      hit(
+        'E9 Esc 只关预览：选区保持不变',
+        !f9.preview && !f9.confirm && f9.selected.join() === 'a.txt',
+        JSON.stringify(f9)
+      )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('esc-stack-error.png') }).catch(() => {})
@@ -1055,7 +1076,7 @@ async function uploadSection(browser, check, errors) {
                     body: JSON.stringify(conf.uploadBody),
                   })
                   .catch(() => {}),
-              conf.uploadDelay,
+              conf.uploadDelay
             )
           }
           if (p === '/api/upload/local' && req.method() === 'POST') {
@@ -1069,7 +1090,7 @@ async function uploadSection(browser, check, errors) {
                     body: JSON.stringify({ task_id: 'loc-1' }),
                   })
                   .catch(() => {}),
-              40,
+              40
             )
           }
           // 绝不能让真正的系统选择框弹到用户桌面上：固定回一个假本机路径
@@ -1107,16 +1128,13 @@ async function uploadSection(browser, check, errors) {
             root.focus()
             const dt = new DataTransfer()
             dt.items.add(new File(['hello'], '新文件.txt', { type: 'text/plain' }))
-            root.dispatchEvent(
-              new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
-            )
+            root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
           }),
         // 展开传输坞；任务行（span[title=名字]）都挂在胶囊按钮的父容器里
         openDock: async () => {
           await page.waitForFunction(
-            () =>
-              [...document.querySelectorAll('button')].some((b) => /个任务|^传输$/.test(b.textContent.trim())),
-            { timeout: 10000 },
+            () => [...document.querySelectorAll('button')].some((b) => /个任务|^传输$/.test(b.textContent.trim())),
+            { timeout: 10000 }
           )
           await page.evaluate(() => {
             const pill = [...document.querySelectorAll('button')]
@@ -1136,16 +1154,13 @@ async function uploadSection(browser, check, errors) {
         },
         // 传输坞里标题为 title 的任务行：数量 + 行文本
         rows: (title) =>
-          page.evaluate(
-            (t) => {
-              const box = document.getElementById('dock-panel')?.parentElement
-              if (!box) return { n: 0, text: '' }
-              const spans = [...box.querySelectorAll('span[title]')].filter((s) => s.title === t)
-              const row = spans[0]?.parentElement?.parentElement
-              return { n: spans.length, text: row ? row.textContent.replace(/\s+/g, ' ').trim() : '' }
-            },
-            title,
-          ),
+          page.evaluate((t) => {
+            const box = document.getElementById('dock-panel')?.parentElement
+            if (!box) return { n: 0, text: '' }
+            const spans = [...box.querySelectorAll('span[title]')].filter((s) => s.title === t)
+            const row = spans[0]?.parentElement?.parentElement
+            return { n: spans.length, text: row ? row.textContent.replace(/\s+/g, ' ').trim() : '' }
+          }, title),
       }
       try {
         await run(helpers)
@@ -1186,7 +1201,11 @@ async function uploadSection(browser, check, errors) {
       hit('U1 响应返回后任务行就位（本地行）', r.n === 1, JSON.stringify(r))
       hit('U1 云端没传完时任务行未完成', r.text.includes('进行中') && !r.text.includes('已完成'), r.text)
       let tm = await h.toastMax()
-      hit('U1 云端没传完时没有「上传完成」提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
+      hit(
+        'U1 云端没传完时没有「上传完成」提示',
+        !Object.keys(tm).some((t) => t.includes('上传完成')),
+        JSON.stringify(tm)
+      )
       hit('U1 云端没传完时目录没有被刷新', h.count('/') === n0, `基线 ${n0}，实际 ${h.count('/')}`)
       await h.ssePush({
         id: 'up-1',
@@ -1228,7 +1247,7 @@ async function uploadSection(browser, check, errors) {
       hit(
         'U1 完成提示恰一次',
         tm['上传完成：新文件.txt'] === 1 && !Object.keys(tm).some((t) => t.includes('上传失败')),
-        JSON.stringify(tm),
+        JSON.stringify(tm)
       )
       r = await h.rows('新文件.txt')
       hit('U1 完成后任务行仍在且只剩一行（后端 id）', r.n === 1 && r.text.includes('已完成'), JSON.stringify(r))
@@ -1237,8 +1256,10 @@ async function uploadSection(browser, check, errors) {
     }
     hit(
       'U1 全程任务只有一行',
-      samples.length > 0 && samples.findIndex((s) => s.n > 0) !== -1 && samples.slice(samples.findIndex((s) => s.n > 0)).every((s) => s.n === 1),
-      JSON.stringify(samples.filter((s) => s.n > 1).slice(0, 3)),
+      samples.length > 0 &&
+        samples.findIndex((s) => s.n > 0) !== -1 &&
+        samples.slice(samples.findIndex((s) => s.n > 0)).every((s) => s.n === 1),
+      JSON.stringify(samples.filter((s) => s.n > 1).slice(0, 3))
     )
   })
 
@@ -1297,8 +1318,10 @@ async function uploadSection(browser, check, errors) {
     }
     hit(
       'U2 全程任务只有一行',
-      samples.length > 0 && samples.findIndex((s) => s.n > 0) !== -1 && samples.slice(samples.findIndex((s) => s.n > 0)).every((s) => s.n === 1),
-      JSON.stringify(samples.filter((s) => s.n > 1).slice(0, 3)),
+      samples.length > 0 &&
+        samples.findIndex((s) => s.n > 0) !== -1 &&
+        samples.slice(samples.findIndex((s) => s.n > 0)).every((s) => s.n === 1),
+      JSON.stringify(samples.filter((s) => s.n > 1).slice(0, 3))
     )
   })
 
@@ -1312,9 +1335,7 @@ async function uploadSection(browser, check, errors) {
     await h.page.click('button[title="新建"]')
     await sleep(150)
     await h.page.evaluate(() => {
-      const item = [...document.querySelectorAll('button.menu-item')].find((b) =>
-        b.textContent.includes('上传文件'),
-      )
+      const item = [...document.querySelectorAll('button.menu-item')].find((b) => b.textContent.includes('上传文件'))
       if (!item) throw new Error('找不到菜单项：上传文件')
       item.click()
     })
@@ -1327,7 +1348,7 @@ async function uploadSection(browser, check, errors) {
           const card = h2?.closest('.cirrus-glass-strong')
           return !!card && card.textContent.includes('本机新文件.txt')
         },
-        { timeout: 5000 },
+        { timeout: 5000 }
       )
     } catch {
       dialogShown = false
@@ -1348,7 +1369,7 @@ async function uploadSection(browser, check, errors) {
     hit(
       'U3 交接后不再弹「已提交本机上传」',
       !Object.keys(tm).some((t) => t.includes('已提交本机上传')),
-      JSON.stringify(tm),
+      JSON.stringify(tm)
     )
     await h.ssePush({
       id: 'loc-1',
@@ -1417,11 +1438,7 @@ async function uploadSection(browser, check, errors) {
       if (Object.keys(tm).some((t) => t.includes('上传失败'))) break
       await sleep(60)
     }
-    hit(
-      'U4 失败提示带原因',
-      tm['上传失败：新文件.txt（云端拒绝写入）'] === 1,
-      JSON.stringify(tm),
-    )
+    hit('U4 失败提示带原因', tm['上传失败：新文件.txt（云端拒绝写入）'] === 1, JSON.stringify(tm))
     hit('U4 失败时没有成功提示', !Object.keys(tm).some((t) => t.includes('上传完成')), JSON.stringify(tm))
     await sleep(400)
     hit('U4 失败也刷新一次目录', h.count('/') > n0, `基线 ${n0}，实际 ${h.count('/')}`)
@@ -1610,11 +1627,15 @@ async function viewsSection(browser, check, errors) {
       await page.waitForFunction(
         (cardSel) => document.querySelectorAll(`${cardSel} .gallery-month .gallery-cell`).length > 0,
         { timeout: 20000 },
-        CARD,
+        CARD
       )
       let s = await gsnap()
       hit('V1 页头标题「图片」', s.title === '图片', s.title)
-      hit('V1 页头在横幅里（位于内容卡片上方）', s.headerTop != null && s.cardTop != null && s.headerTop < s.cardTop, `${s.headerTop} vs ${s.cardTop}`)
+      hit(
+        'V1 页头在横幅里（位于内容卡片上方）',
+        s.headerTop != null && s.cardTop != null && s.headerTop < s.cardTop,
+        `${s.headerTop} vs ${s.cardTop}`
+      )
       hit('V1 数量胶囊「5 项」（mock /api/gallery 不再返回空）', s.pills.includes('5 项'), JSON.stringify(s.pills))
       hit('V2 格子数 = 5（4 图 + 1 视频）', s.cells === 5, `实际 ${s.cells}`)
       await page.screenshot({ path: tmpShot('views-gallery.png') })
@@ -1650,7 +1671,11 @@ async function viewsSection(browser, check, errors) {
       await goView(page, '个人云')
       await goView(page, '图片')
       s = await waitFor(gsnap, (x) => x.cells > 0, '切回图片视图渲染完成')
-      hit('V6 切走再切回：筛选仍是「图片」（4 格）', s.activeSeg === '图片' && s.cells === 4, `${s.activeSeg} | ${s.cells} 格`)
+      hit(
+        'V6 切走再切回：筛选仍是「图片」（4 格）',
+        s.activeSeg === '图片' && s.cells === 4,
+        `${s.activeSeg} | ${s.cells} 格`
+      )
 
       // 预览：点格子打开（GlassModal 传送到 body 的 fixed inset-0 覆盖层），Esc 关闭
       await page.evaluate(() => document.querySelector('.gallery-month .gallery-cell[title="风景.jpg"]')?.click())
@@ -1659,7 +1684,7 @@ async function viewsSection(browser, check, errors) {
         .waitForFunction(() => !!document.querySelector('body > div.fixed.inset-0'), { timeout: 5000 })
         .then(
           () => true,
-          () => false,
+          () => false
         )
       hit('V7 点格子打开预览', previewOpened)
       await page.screenshot({ path: tmpShot('views-gallery-preview.png') })
@@ -1668,13 +1693,13 @@ async function viewsSection(browser, check, errors) {
         .waitForFunction(() => !document.querySelector('body > div.fixed.inset-0'), { timeout: 5000 })
         .then(
           () => true,
-          () => false,
+          () => false
         )
       hit('V7 Esc 关闭预览', previewClosed)
       // 基础数据只有一个月份：月份刻度条不渲染
       hit(
         'V7 只有一个月份时没有月份刻度条（[data-gallery-rail] 不存在）',
-        await page.evaluate(() => document.querySelector('[data-gallery-rail]') === null),
+        await page.evaluate(() => document.querySelector('[data-gallery-rail]') === null)
       )
     } catch (e) {
       hit('图片页：脚本执行中断', false, String(e).slice(0, 300))
@@ -1735,10 +1760,7 @@ async function viewsSection(browser, check, errors) {
           headPos: head ? getComputedStyle(head).position : null,
           headBg: head ? getComputedStyle(head).backgroundColor : null,
           cells: card?.querySelectorAll('.gallery-month .gallery-cell').length ?? 0,
-          label:
-            slot && !slot.classList.contains('is-skeleton')
-              ? slot.textContent.replace(/\s+/g, ' ').trim()
-              : null,
+          label: slot && !slot.classList.contains('is-skeleton') ? slot.textContent.replace(/\s+/g, ' ').trim() : null,
           opacity: line ? Number(getComputedStyle(line).opacity) : null,
           gap:
             slotRect && lineRect
@@ -1768,10 +1790,10 @@ async function viewsSection(browser, check, errors) {
       }, CARD)
 
     const scrollTo = (y) =>
-      page.evaluate(
-        ({ cardSel, y }) => document.querySelector(`${cardSel} .overflow-y-auto`)?.scrollTo(0, y),
-        { cardSel: CARD, y },
-      )
+      page.evaluate(({ cardSel, y }) => document.querySelector(`${cardSel} .overflow-y-auto`)?.scrollTo(0, y), {
+        cardSel: CARD,
+        y,
+      })
 
     try {
       await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
@@ -1779,37 +1801,54 @@ async function viewsSection(browser, check, errors) {
       await page.waitForFunction(
         (cardSel) => document.querySelectorAll(`${cardSel} .gallery-month .gallery-cell`).length > 0,
         { timeout: 20000 },
-        CARD,
+        CARD
       )
       await sleep(200)
       let s = await ssnap()
-      hit('V8 两个月份数据生效：2 个分节、60 个格子', s.months.length === 2 && s.cells === 60, `${s.months.length} 节 ${s.cells} 格`)
+      hit(
+        'V8 两个月份数据生效：2 个分节、60 个格子',
+        s.months.length === 2 && s.cells === 60,
+        `${s.months.length} 节 ${s.cells} 格`
+      )
       hit(
         'V8 第一个月节没有自带标题、第二个月节开头有（key=2026-11）',
         s.months[0]?.headKey === null && s.months[1]?.headKey === '2026-11' && s.months[1]?.headIsFirst === true,
-        JSON.stringify(s.months),
+        JSON.stringify(s.months)
       )
-      hit('V8 自带标题文案含月份与项数（11 月 / 30 项）', s.headText != null && s.headText.includes('11 月') && s.headText.includes('30 项'), s.headText)
+      hit(
+        'V8 自带标题文案含月份与项数（11 月 / 30 项）',
+        s.headText != null && s.headText.includes('11 月') && s.headText.includes('30 项'),
+        s.headText
+      )
       hit(
         'V8 自带标题文字与网格左缘、槽位文字左对齐（差 ≤ 1px）',
-        s.alignX != null && Math.abs(s.alignX.head - s.alignX.grid) <= 1 && Math.abs(s.alignX.head - s.alignX.slot) <= 1,
-        JSON.stringify(s.alignX),
+        s.alignX != null &&
+          Math.abs(s.alignX.head - s.alignX.grid) <= 1 &&
+          Math.abs(s.alignX.head - s.alignX.slot) <= 1,
+        JSON.stringify(s.alignX)
       )
       hit(
         'V8 自带标题是随内容滚走的静态行：position=static、无底色',
         s.headPos === 'static' && s.headBg === 'rgba(0, 0, 0, 0)',
-        `position=${s.headPos} bg=${s.headBg}`,
+        `position=${s.headPos} bg=${s.headBg}`
       )
-      hit('V8 初始槽位显示第一个月（2026 12 月 30 项）', s.label != null && s.label.includes('12 月') && s.label.includes('30 项'), s.label)
+      hit(
+        'V8 初始槽位显示第一个月（2026 12 月 30 项）',
+        s.label != null && s.label.includes('12 月') && s.label.includes('30 项'),
+        s.label
+      )
       hit(
         'V8 槽位是滚动区外的固定行：高 40、无底色',
         s.inScroller === false && s.height != null && Math.abs(s.height - 40) <= 1 && s.bg === 'rgba(0, 0, 0, 0)',
-        JSON.stringify({ inScroller: s.inScroller, height: s.height, bg: s.bg }),
+        JSON.stringify({ inScroller: s.inScroller, height: s.height, bg: s.bg })
       )
       hit(
         'V8 槽位文字在 40px 行内垂直居中（内层行与文字 span 的上下留白差都 ≤ 2px）',
-        s.gap != null && s.gap.spanTop != null && Math.abs(s.gap.lineTop - s.gap.lineBottom) <= 2 && Math.abs(s.gap.spanTop - s.gap.spanBottom) <= 2,
-        JSON.stringify(s.gap),
+        s.gap != null &&
+          s.gap.spanTop != null &&
+          Math.abs(s.gap.lineTop - s.gap.lineBottom) <= 2 &&
+          Math.abs(s.gap.spanTop - s.gap.spanBottom) <= 2,
+        JSON.stringify(s.gap)
       )
       const topBefore = s.top
       await page.screenshot({ path: tmpShot('views-gallery-months.png') })
@@ -1822,12 +1861,12 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9 标题完全滚出顶缘：槽位显示 11 月且标签透明度 1',
         s.scrollTop > 0 && s.label != null && s.label.includes('11 月') && s.opacity === 1,
-        `scrollTop=${s.scrollTop} label=${s.label} opacity=${s.opacity}`,
+        `scrollTop=${s.scrollTop} label=${s.label} opacity=${s.opacity}`
       )
       hit(
         'V9 滚动时槽位纹丝不动（固定行不随内容滚）',
         s.top != null && topBefore != null && Math.abs(s.top - topBefore) <= 1,
-        `before=${topBefore} after=${s.top}`,
+        `before=${topBefore} after=${s.top}`
       )
       await page.screenshot({ path: tmpShot('views-gallery-fade-in.png') })
 
@@ -1839,7 +1878,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9 标题滚出一半：槽位标签透明度 ≈ 0.5（±0.15）',
         s.label != null && s.label.includes('11 月') && s.opacity != null && Math.abs(s.opacity - 0.5) <= 0.15,
-        `label=${s.label} opacity=${s.opacity} scrollTop=${s.scrollTop}`,
+        `label=${s.label} opacity=${s.opacity} scrollTop=${s.scrollTop}`
       )
 
       // 标题还完整在视口里（节顶缘没过滚动区顶缘）：槽位仍显示上一个月
@@ -1850,7 +1889,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9 自带标题还在视口里时槽位仍显示上一个月（12 月）',
         s.label != null && s.label.includes('12 月') && !s.label.includes('11 月'),
-        `label=${s.label} scrollTop=${s.scrollTop}`,
+        `label=${s.label} scrollTop=${s.scrollTop}`
       )
       await page.screenshot({ path: tmpShot('views-gallery-head-visible.png') })
 
@@ -1870,7 +1909,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9 滚到底后槽位切到最后一个月（2026 11 月 30 项）',
         s.scrollTop > 0 && s.label != null && s.label.includes('11 月') && s.label.includes('30 项'),
-        `scrollTop=${s.scrollTop} label=${s.label}`,
+        `scrollTop=${s.scrollTop} label=${s.label}`
       )
       await page.screenshot({ path: tmpShot('views-gallery-sticky.png') })
 
@@ -1884,7 +1923,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9 滚回顶部槽位回到第一个月（12 月）',
         s.scrollTop === 0 && s.label != null && s.label.includes('12 月'),
-        `scrollTop=${s.scrollTop} label=${s.label}`,
+        `scrollTop=${s.scrollTop} label=${s.label}`
       )
 
       // 筛选后槽位跟着当前列表走（筛选结果只剩 12 月的一部分时，槽位仍是所在月份）
@@ -1898,7 +1937,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9 筛选后槽位仍是所在月份（不显示错误月份）',
         s.label != null && s.label.includes('12 月') && s.cells === 1,
-        `label=${s.label} cells=${s.cells}`,
+        `label=${s.label} cells=${s.cells}`
       )
     } catch (e) {
       hit('图片页槽位：脚本执行中断', false, String(e).slice(0, 300))
@@ -1955,7 +1994,11 @@ async function viewsSection(browser, check, errors) {
           currentLine: r(document.querySelector('[data-gallery-rail-tick][data-current="1"] .gallery-rail-line')),
           ticks: ticks.map((t) => {
             const b = t.getBoundingClientRect()
-            return { key: t.getAttribute('data-gallery-rail-tick'), current: t.getAttribute('data-current') === '1', right: b.right }
+            return {
+              key: t.getAttribute('data-gallery-rail-tick'),
+              current: t.getAttribute('data-current') === '1',
+              right: b.right,
+            }
           }),
           label: document.querySelector('[data-gallery-rail-label]')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
           scrollTop: cont?.scrollTop ?? 0,
@@ -1981,7 +2024,7 @@ async function viewsSection(browser, check, errors) {
           const sec = document.querySelectorAll(`${cardSel} .gallery-month`)[i]
           return sec && cont ? sec.getBoundingClientRect().top - cont.getBoundingClientRect().top : null
         },
-        { cardSel: CARD, i },
+        { cardSel: CARD, i }
       )
 
     // 网格与滚动区的 rect 基线（显示前后必须一模一样）
@@ -2005,30 +2048,44 @@ async function viewsSection(browser, check, errors) {
       await page.waitForFunction(
         (cardSel) => document.querySelectorAll(`${cardSel} .gallery-month .gallery-cell`).length > 0,
         { timeout: 20000 },
-        CARD,
+        CARD
       )
       await sleep(300)
 
       // 静止：hidden + 布局基线
       let s = await rsnap()
       const before = await rects()
-      hit('V9R 静止时刻度条逻辑态 hidden（右缘什么都不显示）', s.state === 'hidden' && !s.canClick, `state=${s.state} canClick=${s.canClick}`)
+      hit(
+        'V9R 静止时刻度条逻辑态 hidden（右缘什么都不显示）',
+        s.state === 'hidden' && !s.canClick,
+        `state=${s.state} canClick=${s.canClick}`
+      )
 
       // 指针进右缘区（距右缘 ≤ 24px、滚动区上下范围内；放在刻度带下方避免悬停任何一条）
       const mx = s.scroller.right - 12
       const my = s.scroller.bottom - 60
       await page.mouse.move(mx, my, { steps: 3 })
       await page
-        .waitForFunction(() => document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') === 'shown', { timeout: 3000 })
+        .waitForFunction(() => document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') === 'shown', {
+          timeout: 3000,
+        })
         .catch(() => {})
       s = await rsnap()
-      hit('V9R 指针进右缘区：刻度条 shown、可交互', s.state === 'shown' && s.canClick, `state=${s.state} canClick=${s.canClick}`)
+      hit(
+        'V9R 指针进右缘区：刻度条 shown、可交互',
+        s.state === 'shown' && s.canClick,
+        `state=${s.state} canClick=${s.canClick}`
+      )
       const after = await rects()
-      hit('V9R 显示前后网格与滚动区 rect 一模一样（纯透明度、无布局变化）', sameRects(before, after), JSON.stringify({ before, after }))
+      hit(
+        'V9R 显示前后网格与滚动区 rect 一模一样（纯透明度、无布局变化）',
+        sameRects(before, after),
+        JSON.stringify({ before, after })
+      )
       hit(
         'V9R 条数 = 月份数（2），当前月 = 第一个月',
         s.ticks.length === 2 && s.ticks[0]?.current === true && s.ticks[1]?.current === false,
-        JSON.stringify(s.ticks),
+        JSON.stringify(s.ticks)
       )
 
       // 几何：刻度条与各条可交互区的右缘都在滚动条左缘左侧；长刻度左端不进格子区域
@@ -2036,12 +2093,12 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V9R 刻度条与可交互区右缘都在滚动条左缘左侧（不遮滚动条）',
         s.railRect != null && s.railRect.right <= sbLeft - 0.5 && s.ticks.every((t) => t.right <= sbLeft - 0.5),
-        `rail.right=${s.railRect?.right} ticks=[${s.ticks.map((t) => t.right).join(', ')}] sbLeft=${sbLeft}`,
+        `rail.right=${s.railRect?.right} ticks=[${s.ticks.map((t) => t.right).join(', ')}] sbLeft=${sbLeft}`
       )
       hit(
         'V9R 当前月长刻度左端不进格子区域（≥ 网格右缘）',
         s.currentLine != null && s.currentLine.left >= s.gridRight - 0.5,
-        `line.left=${s.currentLine?.left} grid.right=${s.gridRight}`,
+        `line.left=${s.currentLine?.left} grid.right=${s.gridRight}`
       )
 
       // 悬停第二条：月份胶囊（文字含年份与「11 月」，没有别的文字）
@@ -2053,7 +2110,11 @@ async function viewsSection(browser, check, errors) {
       await page.mouse.move(t2.x, t2.y, { steps: 2 })
       await sleep(150)
       s = await rsnap()
-      hit('V9R 悬停第二条：胶囊出现且只含年份与「11 月」', s.label != null && s.label.includes('2026') && s.label.includes('11 月'), s.label)
+      hit(
+        'V9R 悬停第二条：胶囊出现且只含年份与「11 月」',
+        s.label != null && s.label.includes('2026') && s.label.includes('11 月'),
+        s.label
+      )
 
       // 点击第二条：立即跳月，该月的自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px = 标题行高）
       await page.mouse.click(t2.x, t2.y)
@@ -2061,13 +2122,24 @@ async function viewsSection(browser, check, errors) {
       const align = await secAlign(1)
       const slot = await slotSnap()
       s = await rsnap()
-      hit('V9R 点击第二条：该月自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px，±1px）', align != null && Math.abs(align + 40) <= 1, `align=${align}`)
+      hit(
+        'V9R 点击第二条：该月自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px，±1px）',
+        align != null && Math.abs(align + 40) <= 1,
+        `align=${align}`
+      )
       hit(
         'V9R 跳转后槽位显示 11 月且标签完全可见（与第一个月静止时同一个观感）',
-        slot.label != null && slot.label.includes('11 月') && slot.opacity != null && Math.abs(slot.opacity - 1) <= 0.05,
-        `label=${slot.label} opacity=${slot.opacity}`,
+        slot.label != null &&
+          slot.label.includes('11 月') &&
+          slot.opacity != null &&
+          Math.abs(slot.opacity - 1) <= 0.05,
+        `label=${slot.label} opacity=${slot.opacity}`
       )
-      hit('V9R 跳转后当前月高亮切到第二条', s.ticks[1]?.current === true && s.ticks[0]?.current === false, JSON.stringify(s.ticks.map((t) => t.current)))
+      hit(
+        'V9R 跳转后当前月高亮切到第二条',
+        s.ticks[1]?.current === true && s.ticks[0]?.current === false,
+        JSON.stringify(s.ticks.map((t) => t.current))
+      )
 
       // 点第一条：回顶
       const t1 = await page.evaluate(() => {
@@ -2078,21 +2150,35 @@ async function viewsSection(browser, check, errors) {
       await page.mouse.click(t1.x, t1.y)
       await sleep(400)
       s = await rsnap()
-      hit('V9R 点第一条：回到顶部（scrollTop = 0、当前月 = 第一个月）', s.scrollTop === 0 && s.ticks[0]?.current === true, `scrollTop=${s.scrollTop}`)
+      hit(
+        'V9R 点第一条：回到顶部（scrollTop = 0、当前月 = 第一个月）',
+        s.scrollTop === 0 && s.ticks[0]?.current === true,
+        `scrollTop=${s.scrollTop}`
+      )
 
       // 指针移回卡片中间：约 300ms 后 hidden（160ms 缓冲 + 淡出）
       await page.mouse.move(600, (s.scroller.top + s.scroller.bottom) / 2, { steps: 3 })
       await sleep(400)
       s = await rsnap()
-      hit('V9R 指针移回卡片中间：约 300ms 后 hidden', s.state === 'hidden' && !s.canClick, `state=${s.state} canClick=${s.canClick}`)
+      hit(
+        'V9R 指针移回卡片中间：约 300ms 后 hidden',
+        s.state === 'hidden' && !s.canClick,
+        `state=${s.state} canClick=${s.canClick}`
+      )
 
       // 卡片中间 wheel 滚动：滚动触发显示；停约 1.2s 后 hidden
       await page.mouse.wheel({ deltaY: 200 })
       await page
-        .waitForFunction(() => document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') === 'shown', { timeout: 3000 })
+        .waitForFunction(() => document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') === 'shown', {
+          timeout: 3000,
+        })
         .catch(() => {})
       s = await rsnap()
-      hit('V9R 指针在卡片中间滚动：刻度条 shown（滚动触发、指针不在右缘也不可交互）', s.state === 'shown' && !s.canClick && s.scrollTop > 0, `state=${s.state} canClick=${s.canClick} scrollTop=${s.scrollTop}`)
+      hit(
+        'V9R 指针在卡片中间滚动：刻度条 shown（滚动触发、指针不在右缘也不可交互）',
+        s.state === 'shown' && !s.canClick && s.scrollTop > 0,
+        `state=${s.state} canClick=${s.canClick} scrollTop=${s.scrollTop}`
+      )
       await sleep(1200)
       s = await rsnap()
       hit('V9R 滚动停止约 1.2s 后 hidden（800ms 显示窗 + 淡出）', s.state === 'hidden', `state=${s.state}`)
@@ -2134,13 +2220,17 @@ async function viewsSection(browser, check, errors) {
           pills,
           selected: pills.find((t) => t.startsWith('已选')) ?? null,
           headCols: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.textContent.trim()),
-          headLefts: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.getBoundingClientRect().left),
-          headRights: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.getBoundingClientRect().right),
+          headLefts: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map(
+            (s) => s.getBoundingClientRect().left
+          ),
+          headRights: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map(
+            (s) => s.getBoundingClientRect().right
+          ),
           firstLefts: rows[0] ? [...rows[0].children].map((c) => c.getBoundingClientRect().left) : [],
           firstRights: rows[0] ? [...rows[0].children].map((c) => c.getBoundingClientRect().right) : [],
           rows: rows.length,
           more: [...(card?.querySelectorAll('button') ?? [])].some(
-            (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多',
+            (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多'
           ),
           actions: [...(cmd?.querySelectorAll('button') ?? [])]
             .filter((b) => ['还原', '彻底删除'].includes(b.textContent.replace(/\s+/g, ' ').trim()))
@@ -2162,7 +2252,7 @@ async function viewsSection(browser, check, errors) {
           const pill = cell.querySelector('span')
           return { text: cell.textContent.trim(), cls: pill?.getAttribute('class') ?? '' }
         },
-        { cardSel: CARD, name },
+        { cardSel: CARD, name }
       )
 
     try {
@@ -2171,7 +2261,7 @@ async function viewsSection(browser, check, errors) {
       await page.waitForFunction(
         (cardSel) => document.querySelectorAll(`${cardSel} [data-recycle-row]`).length > 0,
         { timeout: 20000 },
-        CARD,
+        CARD
       )
       await sleep(200)
       let s = await rsnap()
@@ -2181,12 +2271,12 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V12 列头四列：名称 / 大小 / 删除时间 / 剩余',
         s.headCols.join(',') === '名称,大小,删除时间,剩余',
-        s.headCols.join(','),
+        s.headCols.join(',')
       )
       hit(
         'V12 列头是滚动区外的固定行，且没有自己的底色',
         s.headInScroller === false && s.headBg === 'rgba(0, 0, 0, 0)',
-        `inScroller=${s.headInScroller} bg=${s.headBg}`,
+        `inScroller=${s.headInScroller} bg=${s.headBg}`
       )
       const skew =
         s.headLefts.length === 4 && s.firstLefts.length === 4
@@ -2210,7 +2300,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V13 滚动后列头位置不变',
         s.headTop != null && s2.headTop != null && Math.abs(s.headTop - s2.headTop) <= 1 && s2.scrollTop > 0,
-        `before=${s.headTop} after=${s2.headTop} scrollTop=${s2.scrollTop}`,
+        `before=${s.headTop} after=${s2.headTop} scrollTop=${s2.scrollTop}`
       )
       await page.evaluate((cardSel) => {
         const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
@@ -2227,7 +2317,7 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V14 选中后「还原」「彻底删除」可用',
         s.actions.length === 2 && s.actions.every((a) => !a.disabled),
-        JSON.stringify(s.actions),
+        JSON.stringify(s.actions)
       )
 
       // Ctrl+A 全选：键盘事件要焦点在滚动容器上才会到达视图的 keydown 处理器
@@ -2246,7 +2336,7 @@ async function viewsSection(browser, check, errors) {
       // 游标翻页：mock 共 115 条，加载更多后到头、按钮消失
       await page.evaluate((cardSel) => {
         const btn = [...document.querySelector(cardSel).querySelectorAll('button')].find(
-          (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多',
+          (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多'
         )
         if (!btn) throw new Error('找不到按钮：加载更多')
         btn.click()
@@ -2261,19 +2351,19 @@ async function viewsSection(browser, check, errors) {
       hit(
         'V18 remaining_days=3 的行：胶囊「3 天」带警示色',
         r3 != null && r3.text === '3 天' && r3.cls.includes('text-warning'),
-        JSON.stringify(r3),
+        JSON.stringify(r3)
       )
       const r13 = await remainOf('demo-old.mp3')
       hit(
         'V18 remaining_days=13 的行：胶囊「13 天」为灰色档',
         r13 != null && r13.text === '13 天' && r13.cls.includes('text-dim') && !r13.cls.includes('text-warning'),
-        JSON.stringify(r13),
+        JSON.stringify(r13)
       )
       const rnull = await remainOf('壁纸-旧.webp')
       hit(
         'V18 remaining_days=null 的行：显示「—」',
         rnull != null && rnull.text === '—' && rnull.cls.includes('text-faint'),
-        JSON.stringify(rnull),
+        JSON.stringify(rnull)
       )
       await page.screenshot({ path: tmpShot('views-recycle-more.png') })
 
@@ -2288,18 +2378,18 @@ async function viewsSection(browser, check, errors) {
       const confirmShown = await page
         .waitForFunction(
           () => [...document.querySelectorAll('h2')].some((h) => h.textContent.includes('彻底删除 1 项')),
-          { timeout: 5000 },
+          { timeout: 5000 }
         )
         .then(
           () => true,
-          () => false,
+          () => false
         )
       hit('V19 Delete 弹「彻底删除 1 项？」确认框', confirmShown)
       await page.screenshot({ path: tmpShot('views-recycle-confirm.png') })
       await page.keyboard.press('Escape')
       await page.waitForFunction(
         () => ![...document.querySelectorAll('h2')].some((h) => h.textContent.includes('彻底删除 1 项')),
-        { timeout: 5000 },
+        { timeout: 5000 }
       )
       hit('V19 Esc 关掉确认框，未发删除请求', deletePosts.length === 0, `删除请求 ${deletePosts.length} 次`)
     } catch (e) {
@@ -2375,7 +2465,7 @@ async function accountsSection(browser, check, errors) {
       waitFor(
         async () => accountRequests[accountRequests.length - 1] ?? null,
         (r) => !!r && pred(r),
-        label,
+        label
       )
     // 最后一次写请求（POST / PUT）：保存成功后界面会重拉列表，「最后一次请求」
     // 几乎总是那次 GET，断言请求体必须从写请求里找
@@ -2398,18 +2488,14 @@ async function accountsSection(browser, check, errors) {
         return {
           titles: modals.map((m) => m.querySelector('h2')?.textContent.trim() ?? null),
           groups: [...document.querySelectorAll('[data-settings-group]')].map((el) =>
-            el.getAttribute('data-settings-group'),
+            el.getAttribute('data-settings-group')
           ),
           cols: grid
-            ? [...grid.children].map((col) =>
-                [...col.children].map((el) => el.getAttribute('data-settings-group')),
-              )
+            ? [...grid.children].map((col) => [...col.children].map((el) => el.getAttribute('data-settings-group')))
             : null,
           davExists: !!dav,
           addBtn: dav
-            ? [...dav.querySelectorAll('button')].some(
-                (b) => b.textContent.replace(/\s+/g, ' ').trim() === '添加账号',
-              )
+            ? [...dav.querySelectorAll('button')].some((b) => b.textContent.replace(/\s+/g, ' ').trim() === '添加账号')
             : false,
           rows: dav
             ? [...dav.querySelectorAll('span.font-mono')].map((s) => {
@@ -2432,14 +2518,12 @@ async function accountsSection(browser, check, errors) {
           numberInputs:
             (dav ? dav.querySelectorAll('input[type="number"]').length : 0) +
             (wd ? wd.querySelectorAll('input[type="number"]').length : 0),
-          publicCheck:
-            (dav?.textContent ?? '').includes('公网访问') || (wd?.textContent ?? '').includes('公网访问'),
+          publicCheck: (dav?.textContent ?? '').includes('公网访问') || (wd?.textContent ?? '').includes('公网访问'),
           enabledToggle: wd ? !!wd.querySelector('input[type="checkbox"]') : false,
           cardText: dav ? dav.textContent.replace(/\s+/g, '') : '',
           emptyHint: dav ? dav.textContent.includes('没有账号') : false,
           saveBtns: [...document.querySelectorAll('button')].filter(
-            (b) =>
-              !b.closest('div.z-\\[70\\]') && b.textContent.replace(/\s+/g, '').trim() === '保存',
+            (b) => !b.closest('div.z-\\[70\\]') && b.textContent.replace(/\s+/g, '').trim() === '保存'
           ).length,
           footerText: document.body.innerText.includes('仅监听 127.0.0.1'),
         }
@@ -2454,15 +2538,13 @@ async function accountsSection(browser, check, errors) {
         ([g, t]) => {
           const panel = document.querySelector(`[data-settings-group="${g}"]`)
           const btn = panel
-            ? [...panel.querySelectorAll('button')].find(
-                (b) => b.textContent.replace(/\s+/g, ' ').trim() === t,
-              )
+            ? [...panel.querySelectorAll('button')].find((b) => b.textContent.replace(/\s+/g, ' ').trim() === t)
             : null
           if (!btn) return false
           btn.click()
           return true
         },
-        [group, text],
+        [group, text]
       )
       if (!ok) throw new Error(`面板 ${group} 里找不到按钮：${text}`)
     }
@@ -2474,7 +2556,7 @@ async function accountsSection(browser, check, errors) {
         const m = modals[modals.length - 1]
         const btn = m
           ? [...m.querySelectorAll('button')].find(
-              (b) => b.textContent.replace(/\s+/g, ' ').trim() === t || b.title === t,
+              (b) => b.textContent.replace(/\s+/g, ' ').trim() === t || b.title === t
             )
           : null
         if (!btn) return false
@@ -2526,35 +2608,37 @@ async function accountsSection(browser, check, errors) {
 
     // 点某一行（按用户名找）行尾的 icon-btn（title = 编辑 / 删除）
     async function rowButton(userName, title) {
-      const ok = await page.evaluate(([n, t]) => {
-        const dav = document.querySelector('[data-settings-group="dav-users"]')
-        const span = dav
-          ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n)
-          : null
-        const btn = span
-          ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
-          : null
-        if (!btn) return false
-        btn.click()
-        return true
-      }, [userName, title])
+      const ok = await page.evaluate(
+        ([n, t]) => {
+          const dav = document.querySelector('[data-settings-group="dav-users"]')
+          const span = dav ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n) : null
+          const btn = span
+            ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
+            : null
+          if (!btn) return false
+          btn.click()
+          return true
+        },
+        [userName, title]
+      )
       if (!ok) throw new Error(`行 ${userName} 里找不到按钮：${title}`)
     }
 
     // 点某一行（按用户名找）里的权限胶囊（行内即存）
     async function rowCapsule(userName, title) {
-      const ok = await page.evaluate(([n, t]) => {
-        const dav = document.querySelector('[data-settings-group="dav-users"]')
-        const span = dav
-          ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n)
-          : null
-        const btn = span
-          ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
-          : null
-        if (!btn) return false
-        btn.click()
-        return true
-      }, [userName, title])
+      const ok = await page.evaluate(
+        ([n, t]) => {
+          const dav = document.querySelector('[data-settings-group="dav-users"]')
+          const span = dav ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n) : null
+          const btn = span
+            ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
+            : null
+          if (!btn) return false
+          btn.click()
+          return true
+        },
+        [userName, title]
+      )
       if (!ok) throw new Error(`行 ${userName} 里找不到权限胶囊：${title}`)
     }
 
@@ -2601,25 +2685,25 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W0a 七个分组面板都在（锚点齐全）',
         s.groups.join() === 'general,appearance,account,system,network,webdav,dav-users',
-        JSON.stringify(s.groups),
+        JSON.stringify(s.groups)
       )
       hit(
         'W0b 左列与右列的分组顺序正确',
         s.cols?.[0]?.join() === 'general,appearance,account,system' &&
           s.cols?.[1]?.join() === 'network,webdav,dav-users',
-        JSON.stringify(s.cols),
+        JSON.stringify(s.cols)
       )
       hit('W0c 页脚「仅监听 127.0.0.1」已移除', !s.footerText, String(s.footerText))
       hit('W0d 页面上没有「保存」按钮（全部即存）', s.saveBtns === 0, String(s.saveBtns))
       hit(
         'W1 账号面板有「添加账号」，列表里有种子账号 demoUser',
         s.addBtn && s.rows.some((r) => r.name === 'demoUser'),
-        JSON.stringify(s.rows.map((r) => r.name)),
+        JSON.stringify(s.rows.map((r) => r.name))
       )
       hit(
         'W2 账号面板没有密码输入框、也没有任何勾选框（只读勾选已删）',
         s.pwInputs === 0 && s.checkCount === 0,
-        JSON.stringify({ pwInputs: s.pwInputs, checkCount: s.checkCount }),
+        JSON.stringify({ pwInputs: s.pwInputs, checkCount: s.checkCount })
       )
 
       // 添加：名称 / 密码 / 手输根文件夹 / 只带「读 WebDAV」的权限
@@ -2630,7 +2714,7 @@ async function accountsSection(browser, check, errors) {
         name: alice,
         password: 'pw-123456',
         root: '/相册/测试',
-        perms: { '读 WebDAV': true, '写 WebDAV': false, '访问网页': false, '网页上传': false, '网页管理': false },
+        perms: { '读 WebDAV': true, '写 WebDAV': false, 访问网页: false, 网页上传: false, 网页管理: false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === alice), '保存后列表出现该行')
@@ -2638,21 +2722,21 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W4 保存成功：对话框关闭、列表出现该行',
         !s.titles.length && s.rows.some((r) => r.name === alice) && !s.emptyHint,
-        JSON.stringify(s.rows.map((r) => r.name)),
+        JSON.stringify(s.rows.map((r) => r.name))
       )
       hit(
         'W4b 创建请求体：permissions 只带授予的「读 WebDAV」',
         createdReq?.method === 'POST' &&
           createdReq?.body?.name === alice &&
           JSON.stringify(createdReq?.body?.permissions) === JSON.stringify(['dav-read']),
-        JSON.stringify(createdReq?.body ?? null),
+        JSON.stringify(createdReq?.body ?? null)
       )
       hit(
         'W5 行内容：根文件夹路径、读胶囊已授予而写胶囊未授予',
         s.cardText.includes('/相册/测试') &&
           capsOfRow(s, alice)?.['读 WebDAV'] === true &&
           capsOfRow(s, alice)?.['写 WebDAV'] === false,
-        JSON.stringify(capsOfRow(s, alice)),
+        JSON.stringify(capsOfRow(s, alice))
       )
 
       // 编辑：预填 + 密码已设对勾；「选择」叠开选择器；Esc 只关选择器
@@ -2681,46 +2765,38 @@ async function accountsSection(browser, check, errors) {
           prefill.root === '/相册/测试' &&
           prefill.caps['读 WebDAV'] === true &&
           prefill.check,
-        JSON.stringify({ titles: s.titles, ...prefill }),
+        JSON.stringify({ titles: s.titles, ...prefill })
       )
       await modalButton('选择')
-      s = await waitFor(
-        snap,
-        (x) => x.titles.includes('选择云端文件夹') && x.titles.includes('编辑账号'),
-        '选择器叠开',
-      )
+      s = await waitFor(snap, (x) => x.titles.includes('选择云端文件夹') && x.titles.includes('编辑账号'), '选择器叠开')
       hit(
         'W7 「选择」叠开选择器：两层同时可见',
         s.titles.join('|') === '编辑账号|选择云端文件夹',
-        JSON.stringify(s.titles),
+        JSON.stringify(s.titles)
       )
       await page.screenshot({ path: tmpShot('webdav-user-picker.png') })
       await page.keyboard.press('Escape')
       s = await waitFor(
         snap,
         (x) => !x.titles.includes('选择云端文件夹') && x.titles.includes('编辑账号'),
-        'Esc 关选择器',
+        'Esc 关选择器'
       )
       hit(
         'W8 Esc 只关选择器：编辑对话框还在',
         s.titles.length === 1 && s.titles[0] === '编辑账号',
-        JSON.stringify(s.titles),
+        JSON.stringify(s.titles)
       )
 
       // 对话框里勾「网页上传」：隐含项「访问网页」立即自动带上；保存后 PUT + 回填
-      await fillModal({ name: null, password: null, root: null, perms: { '网页上传': true } })
+      await fillModal({ name: null, password: null, root: null, perms: { 网页上传: true } })
       const dlgCaps = await modalCaps()
       hit(
         'W9 对话框里勾「网页上传」：「访问网页」（隐含项）自动带上',
         dlgCaps['网页上传'] === true && dlgCaps['访问网页'] === true,
-        JSON.stringify(dlgCaps),
+        JSON.stringify(dlgCaps)
       )
       await modalButton('保存')
-      s = await waitFor(
-        snap,
-        (x) => !x.titles.length && capsOfRow(x, alice)?.['网页上传'] === true,
-        'W9 保存后回填',
-      )
+      s = await waitFor(snap, (x) => !x.titles.length && capsOfRow(x, alice)?.['网页上传'] === true, 'W9 保存后回填')
       const put9 = lastWrite()
       hit(
         'W9b 保存的 PUT：permissions 是对话框的全量集合（隐含项「访问网页」随勾选带上），后端回填后界面一致',
@@ -2729,7 +2805,7 @@ async function accountsSection(browser, check, errors) {
           capsOfRow(s, alice)?.['访问网页'] === true &&
           capsOfRow(s, alice)?.['读 WebDAV'] === true &&
           capsOfRow(s, alice)?.['网页管理'] === false,
-        JSON.stringify({ put: put9?.body ?? null, caps: capsOfRow(s, alice) }),
+        JSON.stringify({ put: put9?.body ?? null, caps: capsOfRow(s, alice) })
       )
 
       // 负向一：重名（大小写变体）被拒
@@ -2744,7 +2820,7 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W10 重名（大小写变体）被拒：对话框没关、行数不变',
         s.titles.includes('添加账号') && s.rows.length === rowsBefore && !s.rows.some((r) => r.name === variant),
-        JSON.stringify({ titles: s.titles, rows: s.rows.map((r) => r.name) }),
+        JSON.stringify({ titles: s.titles, rows: s.rows.map((r) => r.name) })
       )
 
       // 负向二：密码为空被拒（前端不拦，POST 真的发出去、被后端 400 拒绝）
@@ -2754,7 +2830,7 @@ async function accountsSection(browser, check, errors) {
       const post11 = await waitFor(
         () => accountResponses.filter((r) => r.method === 'POST'),
         (rs) => rs.length > postsBefore11 && rs[rs.length - 1].status === 400,
-        '空密码的 POST 被 400 拒绝',
+        '空密码的 POST 被 400 拒绝'
       )
       const post11Req = lastWrite()
       s = await snap()
@@ -2772,7 +2848,7 @@ async function accountsSection(browser, check, errors) {
           body: post11Req?.body ?? null,
           titles: s.titles,
           rows: s.rows.map((r) => r.name),
-        }),
+        })
       )
       await modalButton('取消')
       s = await waitFor(snap, (x) => !x.titles.length, '关掉添加对话框')
@@ -2784,14 +2860,14 @@ async function accountsSection(browser, check, errors) {
         name: bob,
         password: 'pw-654321',
         root: '/文档',
-        perms: { '读 WebDAV': true, '写 WebDAV': true, '访问网页': true, '网页上传': false, '网页管理': false },
+        perms: { '读 WebDAV': true, '写 WebDAV': true, 访问网页: true, 网页上传: false, 网页管理: false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === bob), '第二个账号出现')
       hit(
         'W12 新建第二个账号（读+写+网页）成功',
         !s.titles.length && s.rows.length === rowsBefore + 1 && s.rows.some((r) => r.name === bob),
-        JSON.stringify(s.rows.map((r) => r.name)),
+        JSON.stringify(s.rows.map((r) => r.name))
       )
 
       // 行内点「网页上传」即存：PUT 带 web-upload，后端补齐后界面回填。
@@ -2801,7 +2877,7 @@ async function accountsSection(browser, check, errors) {
       s = await waitFor(
         snap,
         (x) => capsOfRow(x, bob)?.['网页上传'] === true && busyOfRow(x, bob) === false,
-        '行内「网页上传」保存并回填',
+        '行内「网页上传」保存并回填'
       )
       const putB = lastWrite()
       hit(
@@ -2809,7 +2885,7 @@ async function accountsSection(browser, check, errors) {
         putB?.method === 'PUT' &&
           putB?.body?.permissions?.join() === 'dav-read,dav-write,web,web-upload' &&
           capsOfRow(s, bob)?.['访问网页'] === true,
-        JSON.stringify({ put: putB?.body ?? null, caps: capsOfRow(s, bob) }),
+        JSON.stringify({ put: putB?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
       // 行内关「读 WebDAV」：「写 WebDAV」连带关闭，网页权限保持
@@ -2817,7 +2893,7 @@ async function accountsSection(browser, check, errors) {
       s = await waitFor(
         snap,
         (x) => capsOfRow(x, bob)?.['读 WebDAV'] === false && busyOfRow(x, bob) === false,
-        '行内取消「读 WebDAV」并回填',
+        '行内取消「读 WebDAV」并回填'
       )
       const putC = lastWrite()
       hit(
@@ -2826,7 +2902,7 @@ async function accountsSection(browser, check, errors) {
           capsOfRow(s, bob)?.['写 WebDAV'] === false &&
           capsOfRow(s, bob)?.['访问网页'] === true &&
           capsOfRow(s, bob)?.['网页上传'] === true,
-        JSON.stringify({ put: putC?.body ?? null, caps: capsOfRow(s, bob) }),
+        JSON.stringify({ put: putC?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
       await rowButton(bob, '删除')
@@ -2835,7 +2911,7 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W13 确认框文案：标题、正文（复述标题的补充说明已随文案精简删除，不再渲染）',
         cs.title === '删除账号' && cs.ps.length === 1 && cs.ps[0] === `删除账号「${bob}」？`,
-        JSON.stringify(cs),
+        JSON.stringify(cs)
       )
       await page.screenshot({ path: tmpShot('webdav-user-confirm.png') })
       await modalButton('删除')
@@ -2843,7 +2919,7 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W14 确认后行消失，其余行不受影响',
         !s.rows.some((r) => r.name === bob) && s.rows.some((r) => r.name === alice),
-        JSON.stringify(s.rows.map((r) => r.name)),
+        JSON.stringify(s.rows.map((r) => r.name))
       )
 
       // 取消删除：行还在
@@ -2851,14 +2927,18 @@ async function accountsSection(browser, check, errors) {
       await waitFor(snap, (x) => x.titles.includes('删除账号'), '删除确认框再开')
       await page.keyboard.press('Escape')
       s = await waitFor(snap, (x) => !x.titles.length, '确认框取消')
-      hit('W15 取消删除：行还在', !s.titles.length && s.rows.some((r) => r.name === alice), JSON.stringify(s.rows.map((r) => r.name)))
+      hit(
+        'W15 取消删除：行还在',
+        !s.titles.length && s.rows.some((r) => r.name === alice),
+        JSON.stringify(s.rows.map((r) => r.name))
+      )
 
       // 护栏：面板里不应再有端口输入框与「公网访问」勾选（两道开关已合成一道）
       s = await snap()
       hit(
         'W16 WebDAV 与账号面板都没有端口输入框（type=number）与「公网访问」勾选',
         s.numberInputs === 0 && !s.publicCheck,
-        JSON.stringify({ numberInputs: s.numberInputs, publicCheck: s.publicCheck }),
+        JSON.stringify({ numberInputs: s.numberInputs, publicCheck: s.publicCheck })
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
@@ -2887,9 +2967,10 @@ async function accountsSection(browser, check, errors) {
       accounts0 = snapshot.accounts
       hit(
         'W19a 设置接口形状：GET /api/system/webdav 只有 enabled，账号列表里都有 permissions',
-        snapshot.webdavKeys.join() === 'enabled' && snapshot.accounts.length > 0 &&
+        snapshot.webdavKeys.join() === 'enabled' &&
+          snapshot.accounts.length > 0 &&
           snapshot.accounts.every((a) => Array.isArray(a.permissions)),
-        JSON.stringify({ webdavKeys: snapshot.webdavKeys, n: snapshot.accounts.length }),
+        JSON.stringify({ webdavKeys: snapshot.webdavKeys, n: snapshot.accounts.length })
       )
 
       // 撤掉全部账号的 WebDAV 权限（含权限全有的种子账号）→ 开启被拒
@@ -2913,9 +2994,7 @@ async function accountsSection(browser, check, errors) {
         })
         return { status: res.status, body: await res.json().catch(() => null) }
       })
-      const after0 = await page.evaluate(() =>
-        fetch('/api/system/webdav').then((r) => r.json()),
-      )
+      const after0 = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
       hit(
         'W19 全部账号都没有 WebDAV 权限时开启被拒：回 400、服务保持关闭、响应只有 enabled',
         stripped.every((s) => s === 200) &&
@@ -2923,7 +3002,7 @@ async function accountsSection(browser, check, errors) {
           put0.body?.message === '开启服务需要先添加 WebDAV 账号' &&
           after0.enabled === false &&
           Object.keys(after0).sort().join() === 'enabled',
-        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled} keys=${JSON.stringify(Object.keys(after0))}`,
+        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled} keys=${JSON.stringify(Object.keys(after0))}`
       )
 
       // 建一个 WebDAV 账号 → 开启成功（响应形状只有 enabled）→ 删最后一个 WebDAV 账号被拒且账号仍在
@@ -2940,7 +3019,7 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W20a 账号响应形状：permissions 按契约顺序输出（隐含项已补齐）',
         JSON.stringify(made.body.permissions) === JSON.stringify(['dav-read', 'dav-write']),
-        JSON.stringify(made.body),
+        JSON.stringify(made.body)
       )
       const on = await page.evaluate(async () => {
         const res = await fetch('/api/system/webdav', {
@@ -2953,7 +3032,7 @@ async function accountsSection(browser, check, errors) {
       hit(
         'W20 有 WebDAV 账号时开启成功：enabled=true、响应只有 enabled 字段',
         on.status === 200 && on.body?.enabled === true && Object.keys(on.body).sort().join() === 'enabled',
-        JSON.stringify(on.body),
+        JSON.stringify(on.body)
       )
       const del = await page.evaluate(async (id) => {
         const res = await fetch(`/api/system/accounts/${id}`, { method: 'DELETE' })
@@ -2969,7 +3048,7 @@ async function accountsSection(browser, check, errors) {
           del.body?.message === 'WebDAV 开启时至少保留一个 WebDAV 账号' &&
           afterDel.n === accounts0.length + 1 &&
           afterDel.still,
-        `${del.status} ${del.body?.message ?? ''} | 剩 ${afterDel.n} 个`,
+        `${del.status} ${del.body?.message ?? ''} | 剩 ${afterDel.n} 个`
       )
     } catch (e) {
       hit('接口级护栏执行中断', false, String(e).slice(0, 300))
@@ -3031,7 +3110,9 @@ function validIpOrCidrText(raw) {
 
 // 假后端的域名校验（照契约）：合法主机名（字母 / 数字 / - / .，无 scheme、路径、端口）
 function validHostText(raw) {
-  const s = String(raw ?? '').trim().toLowerCase()
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
   if (!s || s.length > 253) return false
   return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(s)
 }
@@ -3045,8 +3126,7 @@ function installFakeRemote(page) {
   page.on('request', (req) => {
     const url = new URL(req.url())
     if (url.pathname !== '/api/system/remote') return req.continue()
-    const reply = (status, body) =>
-      req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    const reply = (status, body) => req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (req.method() === 'GET') return setTimeout(() => reply(200, state), 60)
     if (req.method() !== 'PUT') return reply(405, { code: 405, message: '方法不允许' })
     let body
@@ -3124,8 +3204,7 @@ async function remoteSection(browser, check, errors) {
           check: !!net.querySelector('div.relative > svg'),
           errorText: net.querySelector('.text-error')?.textContent.trim() ?? '',
           saveBtns: [...document.querySelectorAll('button')].filter(
-            (b) =>
-              !b.closest('div.z-\\[70\\]') && b.textContent.replace(/\s+/g, '').trim() === '保存',
+            (b) => !b.closest('div.z-\\[70\\]') && b.textContent.replace(/\s+/g, '').trim() === '保存'
           ).length,
           plainWarn: net.textContent.includes('公网访问为明文 HTTP'),
           proxyHint: net.textContent.includes('反向代理 / 穿透须透传 Host'),
@@ -3159,9 +3238,7 @@ async function remoteSection(browser, check, errors) {
         const input = document.querySelector('[data-whitelist-input]')
         const dt = new DataTransfer()
         dt.setData('text/plain', t)
-        input.dispatchEvent(
-          new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
-        )
+        input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
       }, text)
     }
 
@@ -3187,18 +3264,19 @@ async function remoteSection(browser, check, errors) {
 
     // 等面板里出现指定文案（错误框 / 提醒条）
     const waitPanelText = (text) =>
-      page.waitForFunction(
-        (t) => {
-          const net = document.querySelector('[data-settings-group="network"]')
-          return net?.textContent.includes(t) ?? false
-        },
-        { timeout: 5000 },
-        text,
-      ).then(() => true)
+      page
+        .waitForFunction(
+          (t) => {
+            const net = document.querySelector('[data-settings-group="network"]')
+            return net?.textContent.includes(t) ?? false
+          },
+          { timeout: 5000 },
+          text
+        )
+        .then(() => true)
 
     // 假后端当前状态（页面上下文里 fetch，走拦截）
-    const backendState = () =>
-      page.evaluate(() => fetch('/api/system/remote').then((r) => r.json()))
+    const backendState = () => page.evaluate(() => fetch('/api/system/remote').then((r) => r.json()))
 
     // 等最后一次即存 PUT 的请求体满足条件再断言它：UI 更新是同步的（v-model 一改就渲染），
     // 请求记录要过一道 CDP 拦截器，「看到 UI 变了就读 fake.puts」会读到上一次的请求体。
@@ -3206,7 +3284,7 @@ async function remoteSection(browser, check, errors) {
       waitFor(
         async () => ({ n: fake.puts.length }),
         () => fake.puts.length > 0 && pred(fake.puts[fake.puts.length - 1]),
-        label,
+        label
       )
 
     // 等指定序号的 PUT 到达并满足条件：断言按序号取请求体，不依赖「最后一次请求」
@@ -3214,7 +3292,7 @@ async function remoteSection(browser, check, errors) {
       waitFor(
         async () => ({ n: fake.puts.length }),
         () => fake.puts.length > idx && pred(fake.puts[idx]),
-        label,
+        label
       )
 
     // 进设置页（可从其它视图切回来复用：设置页重挂载会重新拉取）
@@ -3254,7 +3332,7 @@ async function remoteSection(browser, check, errors) {
           !c1.plainWarn &&
           !c1.proxyHint &&
           c1.saveBtns === 0,
-        JSON.stringify(c1),
+        JSON.stringify(c1)
       )
 
       // 勾「允许远程连接」即存：没有密码（契约先查密码），被拒 → 面板内错误框 + 开关回弹
@@ -3272,7 +3350,7 @@ async function remoteSection(browser, check, errors) {
           Array.isArray(fake.puts[0].allowed_ips) &&
           Array.isArray(fake.puts[0].allowed_hosts) &&
           !('listen' in fake.puts[0]),
-        JSON.stringify({ st: st2, put: fake.puts[0], ui: b2 }),
+        JSON.stringify({ st: st2, put: fake.puts[0], ui: b2 })
       )
 
       // 键入密码回车提交（失焦与回车同走 change）：即存成功、对勾出现
@@ -3284,7 +3362,7 @@ async function remoteSection(browser, check, errors) {
       hit(
         'R3 密码回车提交即存：password_set=true、对勾出现、请求体带 password 字段',
         b3.check && st3.password_set === true && fake.puts[1]?.password === 'pw-123456',
-        JSON.stringify({ st: st3, put: fake.puts[1] }),
+        JSON.stringify({ st: st3, put: fake.puts[1] })
       )
 
       // 白名单添加栏键入域名 + 回车提交（输入 + 回车添加）：即存成功，host 行出现
@@ -3301,7 +3379,7 @@ async function remoteSection(browser, check, errors) {
           st4.allowed_ips.length === 0 &&
           fake.puts.length === 3 &&
           Array.isArray(fake.puts[2].allowed_hosts),
-        JSON.stringify({ st: st4, put: fake.puts[2], ui: r4.rows }),
+        JSON.stringify({ st: st4, put: fake.puts[2], ui: r4.rows })
       )
 
       // 勾「允许远程连接」即存：开启成功，明文 HTTP 提醒出现
@@ -3311,7 +3389,7 @@ async function remoteSection(browser, check, errors) {
       hit(
         'R5 启用成功（即存）：enabled=true、明文 HTTP 提醒',
         st5.enabled === true && b5.plainWarn,
-        JSON.stringify({ st: st5 }),
+        JSON.stringify({ st: st5 })
       )
 
       // 白名单键入非法 IP：形状像 IP（四段数字）→ 判型归 IP、进 allowed_ips，被假后端拒绝
@@ -3325,7 +3403,7 @@ async function remoteSection(browser, check, errors) {
           b6.rows[0].type === 'host' &&
           b6.errorText.includes('白名单 IP 含无效项') &&
           st6.allowed_ips.length === 0,
-        JSON.stringify({ st: st6, ui: b6 }),
+        JSON.stringify({ st: st6, ui: b6 })
       )
 
       // 删除 × 删掉唯一的域名行（保持启用）：空白名单被拒，行回弹、后端不变
@@ -3339,7 +3417,7 @@ async function remoteSection(browser, check, errors) {
           r7.rows[0].value === 'cirrus.example.com' &&
           st7.enabled === true &&
           st7.allowed_hosts.join() === 'cirrus.example.com',
-        JSON.stringify({ st: st7, ui: r7.rows }),
+        JSON.stringify({ st: st7, ui: r7.rows })
       )
 
       // 「添加」按钮提交：键入合法 IP 不回车（清除 × 出现、按钮可点）→ 点按钮即存
@@ -3350,7 +3428,7 @@ async function remoteSection(browser, check, errors) {
       const r8 = await waitFor(
         panelOf,
         (c) => c.rows.some((r) => r.type === 'ip' && r.value === '203.0.113.7'),
-        'IP 行出现',
+        'IP 行出现'
       )
       const st8 = await backendState()
       hit(
@@ -3360,7 +3438,7 @@ async function remoteSection(browser, check, errors) {
           st8.allowed_ips.join() === '203.0.113.7' &&
           r8.rows.some((r) => r.type === 'ip' && r.value === '203.0.113.7') &&
           r8.rows.some((r) => r.type === 'host' && r.value === 'cirrus.example.com'),
-        JSON.stringify({ st: st8, put: fake.puts[fake.puts.length - 1], ui: r8.rows, pre: r8pre }),
+        JSON.stringify({ st: st8, put: fake.puts[fake.puts.length - 1], ui: r8.rows, pre: r8pre })
       )
 
       // 取消启用：即存成功，明文提醒消失；重进设置页开关保持关闭
@@ -3372,7 +3450,7 @@ async function remoteSection(browser, check, errors) {
       hit(
         'R9 关闭远程访问（即存）：enabled=false、明文提醒消失、重进设置页后开关仍为关',
         st9.enabled === false && !b9.plainWarn && c9.enabled === false,
-        JSON.stringify({ st: st9, after: { enabled: c9.enabled } }),
+        JSON.stringify({ st: st9, after: { enabled: c9.enabled } })
       )
 
       // —— 白名单编辑器的行为（此时 enabled=false，即存的 PUT 不吃密码 / 白名单校验）——
@@ -3393,7 +3471,7 @@ async function remoteSection(browser, check, errors) {
           r10.hasClear === false &&
           r10.rows.length === 2 &&
           fake.puts.length === putsBefore10,
-        JSON.stringify({ pre: { clear: r10pre.hasClear }, after: r10, puts: fake.puts.length }),
+        JSON.stringify({ pre: { clear: r10pre.hasClear }, after: r10, puts: fake.puts.length })
       )
 
       // 多行 / 逗号分隔一次粘四条（IP 与域名混在一起）：自动判型分入两张表，对应一次 PUT
@@ -3402,7 +3480,7 @@ async function remoteSection(browser, check, errors) {
         (p) =>
           p.allowed_ips.join() === '203.0.113.7,203.0.113.52,10.0.0.0/8' &&
           p.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
-        '四条的即存 PUT 到达',
+        '四条的即存 PUT 到达'
       )
       const r11 = await waitFor(panelOf, (c) => c.rows.length === 6, '六行出现')
       const expectedRows = [
@@ -3421,7 +3499,7 @@ async function remoteSection(browser, check, errors) {
           Array.isArray(put11.allowed_hosts) &&
           put11.allowed_ips.join() === '203.0.113.7,203.0.113.52,10.0.0.0/8' &&
           put11.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
-        JSON.stringify({ ui: r11.rows, put: put11 }),
+        JSON.stringify({ ui: r11.rows, put: put11 })
       )
 
       // 去重：粘贴的条目与已有条目完全重复 / 只差大小写 → 一条都不加、不发请求
@@ -3432,7 +3510,7 @@ async function remoteSection(browser, check, errors) {
       hit(
         'R12 去重：完全重复与大小写不同都不再加、不发请求、表保持六行',
         r12.rows.length === 6 && fake.puts.length === putsBefore12 && r12.inputValue === '',
-        JSON.stringify({ ui: r12.rows, puts: fake.puts.length }),
+        JSON.stringify({ ui: r12.rows, puts: fake.puts.length })
       )
 
       // 行 × 删除（成功路径）：删 203.0.113.7 → 其余五行保留，后端与表行一致
@@ -3446,7 +3524,7 @@ async function remoteSection(browser, check, errors) {
           !r13.rows.some((r) => r.value === '203.0.113.7') &&
           st13.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
           st13.allowed_hosts.length === 3,
-        JSON.stringify({ st: st13, ui: r13.rows }),
+        JSON.stringify({ st: st13, ui: r13.rows })
       )
 
       // 最后一次即存 PUT：请求体里 allowed_ips / allowed_hosts 必须是数组，内容与表行一致、enabled 跟随开关
@@ -3455,7 +3533,7 @@ async function remoteSection(browser, check, errors) {
           p.enabled === false &&
           p.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
           p.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
-        '最后一次即存 PUT 到达',
+        '最后一次即存 PUT 到达'
       )
       const lastPut = fake.puts[fake.puts.length - 1]
       hit(
@@ -3465,7 +3543,7 @@ async function remoteSection(browser, check, errors) {
           lastPut.enabled === false &&
           lastPut.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
           lastPut.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
-        JSON.stringify(lastPut),
+        JSON.stringify(lastPut)
       )
 
       // 切走再切回设置页：表行回显（先 IP 后域名）与后端状态一致
@@ -3482,7 +3560,7 @@ async function remoteSection(browser, check, errors) {
               { type: 'host', value: 'desk' },
               { type: 'host', value: 'desk.example.com' },
             ]),
-        JSON.stringify(t15),
+        JSON.stringify(t15)
       )
 
       // 行首类型小字点按切换 IP ⇄ 域名（纠正自动判型的兜底）：IP 行点类型 → 换到域名表末尾；
@@ -3492,35 +3570,31 @@ async function remoteSection(browser, check, errors) {
       await waitPutAt(
         putsBefore16,
         (p) => p.allowed_ips[p.allowed_ips.length - 1] === '10.1.2.3',
-        '10.1.2.3 的添加 PUT 到达',
+        '10.1.2.3 的添加 PUT 到达'
       )
       await waitFor(panelOf, (c) => c.rows.some((r) => r.type === 'ip' && r.value === '10.1.2.3'), 'IP 行出现')
       await switchType('10.1.2.3')
       await waitPutAt(
         putsBefore16 + 1,
-        (p) =>
-          !p.allowed_ips.includes('10.1.2.3') &&
-          p.allowed_hosts[p.allowed_hosts.length - 1] === '10.1.2.3',
-        '切到域名表的即存 PUT 到达',
+        (p) => !p.allowed_ips.includes('10.1.2.3') && p.allowed_hosts[p.allowed_hosts.length - 1] === '10.1.2.3',
+        '切到域名表的即存 PUT 到达'
       )
       const r16a = await waitFor(
         panelOf,
         (c) => c.rows.some((r) => r.type === 'host' && r.value === '10.1.2.3'),
-        '该行 data-type 变 host',
+        '该行 data-type 变 host'
       )
       const st16a = await backendState()
       await switchType('10.1.2.3')
       await waitPutAt(
         putsBefore16 + 2,
-        (p) =>
-          p.allowed_ips[p.allowed_ips.length - 1] === '10.1.2.3' &&
-          !p.allowed_hosts.includes('10.1.2.3'),
-        '切回 IP 表的即存 PUT 到达',
+        (p) => p.allowed_ips[p.allowed_ips.length - 1] === '10.1.2.3' && !p.allowed_hosts.includes('10.1.2.3'),
+        '切回 IP 表的即存 PUT 到达'
       )
       const r16b = await waitFor(
         panelOf,
         (c) => c.rows.some((r) => r.type === 'ip' && r.value === '10.1.2.3'),
-        '该行 data-type 变回 ip',
+        '该行 data-type 变回 ip'
       )
       const st16b = await backendState()
       hit(
@@ -3540,7 +3614,7 @@ async function remoteSection(browser, check, errors) {
           putBack: fake.puts[putsBefore16 + 2],
           a: r16a.rows,
           b: r16b.rows,
-        }),
+        })
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))

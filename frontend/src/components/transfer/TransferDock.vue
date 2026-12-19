@@ -1,13 +1,5 @@
 <script setup lang="ts">
-import {
-  ArrowLeftRight,
-  ChevronDown,
-  ChevronUp,
-  CloudDownload,
-  CloudUpload,
-  FolderSync,
-  X,
-} from 'lucide-vue-next'
+import { ArrowLeftRight, ChevronDown, ChevronUp, CloudDownload, CloudUpload, FolderSync, X } from 'lucide-vue-next'
 import { transferProgress, useTransferStore } from '../../stores/transfer'
 import type { TransferTaskView } from '../../stores/transfer'
 import { formatBytes, formatSpeed, percent } from '../../utils/format'
@@ -53,9 +45,7 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
         </div>
 
         <div class="min-h-0 flex-1 overflow-auto px-2 pb-2">
-          <div v-if="!transfer.sortedTasks.length" class="px-3 py-8 text-center text-xs text-faint">
-            暂无传输任务
-          </div>
+          <div v-if="!transfer.sortedTasks.length" class="px-3 py-8 text-center text-xs text-faint">暂无传输任务</div>
           <div
             v-for="t in transfer.sortedTasks"
             :key="t.id"

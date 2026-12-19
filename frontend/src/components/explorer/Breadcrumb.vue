@@ -48,9 +48,9 @@ interface Segment {
 
 const segments = computed<Segment[]>(() => {
   // 账号会话限定根文件夹：首段是根文件夹本身（名字 = 路径最后一段），整个可见范围从它开始
-  const out: Segment[] = [session.scoped
-    ? { name: basename(session.root), path: session.root }
-    : { name: '根目录', path: '/' }]
+  const out: Segment[] = [
+    session.scoped ? { name: basename(session.root), path: session.root } : { name: '根目录', path: '/' },
+  ]
   const base = session.scoped ? session.root : ''
   if (props.path === base || !props.path) return out
   const rest = props.path.startsWith(base) ? props.path.slice(base.length) : props.path
@@ -70,7 +70,7 @@ watch(
     await nextTick()
     if (scroller.value) scroller.value.scrollLeft = scroller.value.scrollWidth
   },
-  { immediate: true },
+  { immediate: true }
 )
 
 // ---------- 地址框编辑（点击空白处 / Ctrl+L 触发，回车跳转、Esc 取消） ----------
@@ -115,19 +115,11 @@ defineExpose({ startEdit })
 <template>
   <div class="flex h-full min-w-0 flex-1 items-center">
     <!-- 地址框：面包屑模式（crumb-bar 浅底圆角条，功能页的页头用的是同一个框；点击空白处转编辑） -->
-    <div
-      v-if="!editing"
-      ref="scroller"
-      class="crumb-bar no-scrollbar overflow-x-auto px-1"
-      @click="onBoxClick"
-    >
+    <div v-if="!editing" ref="scroller" class="crumb-bar no-scrollbar overflow-x-auto px-1" @click="onBoxClick">
       <template v-for="(seg, i) in segments" :key="seg.path">
         <button
           class="group flex shrink-0 items-center gap-0.5 rounded-[0.5rem] px-1.5 py-0.5 text-[13px] transition-colors duration-150 hover:bg-base-content/5"
-          :class="[
-            i === segments.length - 1 ? 'font-medium' : 'text-dim',
-            dropSeg === seg.path ? 'drop-target' : '',
-          ]"
+          :class="[i === segments.length - 1 ? 'font-medium' : 'text-dim', dropSeg === seg.path ? 'drop-target' : '']"
           :style="{ color: labels.colorOf(seg.path) ?? undefined }"
           @click="emit('navigate', seg.path)"
           @dragover="onSegOver($event, seg)"

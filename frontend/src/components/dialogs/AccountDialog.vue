@@ -16,9 +16,7 @@ const name = ref(props.req.account?.name ?? '')
 const password = ref('')
 const root = ref(props.req.account?.root ?? '/')
 /** 本地编辑的权限，随「保存」一起提交；新建默认只给 WebDAV 读 */
-const permissions = ref<Permission[]>(
-  props.req.account ? [...props.req.account.permissions] : ['dav-read'],
-)
+const permissions = ref<Permission[]>(props.req.account ? [...props.req.account.permissions] : ['dav-read'])
 
 /** 打开「选择云端文件夹」，叠在本对话框上面；选定后填回根文件夹 */
 function pickRoot() {
@@ -105,9 +103,7 @@ async function save() {
             class="input input-sm h-7 min-h-0 w-full rounded-[0.625rem] font-mono text-xs"
             :disabled="saving"
           />
-          <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="saving" @click="pickRoot">
-            选择
-          </button>
+          <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="saving" @click="pickRoot">选择</button>
         </div>
       </div>
       <div>
@@ -118,9 +114,7 @@ async function save() {
       </div>
     </div>
     <template #footer>
-      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="saving" @click="dialogs.close()">
-        取消
-      </button>
+      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="saving" @click="dialogs.close()">取消</button>
       <button class="btn btn-primary btn-sm rounded-[0.625rem]" :disabled="saving" @click="save">
         <LoaderCircle v-if="saving" :size="14" class="animate-spin" />
         保存

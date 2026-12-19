@@ -160,7 +160,7 @@ export function startAppUpdate(): () => void {
   const transfer = useTransferStore()
   watch(
     () => [dialogs.current, context.open, transfer.activeCount],
-    () => maybeReload(),
+    () => maybeReload()
   )
 
   return () => {

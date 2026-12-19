@@ -46,12 +46,7 @@ onBeforeUnmount(() => {
       />
     </template>
 
-    <Breadcrumb
-      ref="breadcrumbRef"
-      :path="chrome.state.path"
-      @navigate="chrome.navigate"
-      @drop-to="chrome.dropTo"
-    />
+    <Breadcrumb ref="breadcrumbRef" :path="chrome.state.path" @navigate="chrome.navigate" @drop-to="chrome.dropTo" />
 
     <template #tail>
       <div class="relative min-w-16">

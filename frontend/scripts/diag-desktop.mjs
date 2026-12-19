@@ -6,7 +6,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { spawn, execFileSync } from 'node:child_process'
 
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
-const EXE = process.env.CIRRUS_EXE ?? new URL('../../target/debug/cirrus.exe', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+const EXE =
+  process.env.CIRRUS_EXE ??
+  new URL('../../target/debug/cirrus.exe', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const results = []
@@ -30,7 +32,8 @@ const api = async (method, path, body) => {
   return { status: res.status, json }
 }
 const cirrusCount = () =>
-  (execFileSync('tasklist', ['/FI', 'IMAGENAME eq cirrus.exe'], { encoding: 'utf8' }).match(/cirrus\.exe/gi) ?? []).length
+  (execFileSync('tasklist', ['/FI', 'IMAGENAME eq cirrus.exe'], { encoding: 'utf8' }).match(/cirrus\.exe/gi) ?? [])
+    .length
 /** 用 PowerShell 读 .lnk 的目标与参数 */
 const readLnk = (path) =>
   JSON.parse(
@@ -41,15 +44,19 @@ const readLnk = (path) =>
         '-Command',
         `$p='${path.replace(/'/g, "''")}'; if (Test-Path -LiteralPath $p) { $s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); @{exists=$true; target=$s.TargetPath; args=$s.Arguments} | ConvertTo-Json -Compress } else { @{exists=$false} | ConvertTo-Json -Compress }`,
       ],
-      { encoding: 'utf8' },
-    ),
+      { encoding: 'utf8' }
+    )
   )
 
 const startupLnk = `${process.env.APPDATA}\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Cirrus.lnk`
 
 console.log('[A 系统信息]')
 const info = (await api('GET', '/api/system/info')).json
-check('info 契约字段齐全', typeof info?.tray === 'boolean' && typeof info.app_installed === 'boolean' && 'log_path' in info, JSON.stringify({ tray: info?.tray, app_installed: info?.app_installed, log_path: info?.log_path }))
+check(
+  'info 契约字段齐全',
+  typeof info?.tray === 'boolean' && typeof info.app_installed === 'boolean' && 'log_path' in info,
+  JSON.stringify({ tray: info?.tray, app_installed: info?.app_installed, log_path: info?.log_path })
+)
 check('托盘图标已创建', info?.tray === true)
 check('已检测到安装的 PWA', info?.app_installed === true)
 
@@ -64,14 +71,18 @@ if (info?.log_path && existsSync(info.log_path)) {
 
 console.log('\n[C 启动设置 / 开机自启]')
 const before = (await api('GET', '/api/system/settings')).json
-check('读取启动设置', typeof before?.auto_open === 'boolean' && typeof before?.autostart === 'boolean', JSON.stringify(before))
+check(
+  '读取启动设置',
+  typeof before?.auto_open === 'boolean' && typeof before?.autostart === 'boolean',
+  JSON.stringify(before)
+)
 try {
   const on = await api('PUT', '/api/system/settings', { auto_open: before.auto_open, autostart: true })
   const lnk = readLnk(startupLnk)
   check(
     '开启开机自启 → 启动文件夹里出现快捷方式（目标 = cirrus.exe，参数 --hidden）',
     on.status === 200 && lnk.exists && /cirrus\.exe$/i.test(lnk.target ?? '') && /--hidden/.test(lnk.args ?? ''),
-    `${on.status} ${JSON.stringify(lnk)}`,
+    `${on.status} ${JSON.stringify(lnk)}`
   )
   const off = await api('PUT', '/api/system/settings', { auto_open: before.auto_open, autostart: false })
   check('关闭开机自启 → 快捷方式消失', off.status === 200 && !readLnk(startupLnk).exists)
@@ -83,7 +94,11 @@ try {
 
 console.log('\n[D 打开窗口]')
 const open = await api('POST', '/api/system/open')
-check('打开窗口返回方式', open.status === 200 && open.json?.ok === true && ['app', 'browser'].includes(open.json?.mode), JSON.stringify(open.json))
+check(
+  '打开窗口返回方式',
+  open.status === 200 && open.json?.ok === true && ['app', 'browser'].includes(open.json?.mode),
+  JSON.stringify(open.json)
+)
 check('已安装 PWA 时走应用', open.json?.mode === 'app', JSON.stringify(open.json))
 
 console.log('\n[E 单实例]')

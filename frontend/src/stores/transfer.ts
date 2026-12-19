@@ -115,7 +115,7 @@ export const useTransferStore = defineStore('transfer', {
       return [...state.tasks].sort(
         (a, b) =>
           Number(a.done || a.failed || a.cancelled) - Number(b.done || b.failed || b.cancelled) ||
-          b.updatedAt - a.updatedAt,
+          b.updatedAt - a.updatedAt
       )
     },
   },
@@ -192,7 +192,7 @@ export const useTransferStore = defineStore('transfer', {
         const { task_id } = await downloadsApi.create(remotePath)
         this.pendingDownloads[task_id] = { name, createdAt: Date.now() }
         // 兜底：SSE 不可用或后端不推送下载进度时，20s 后直接触发流式下载
-        window.setTimeout(() => this.triggerDownload(taskId => taskId === task_id, false), 20000)
+        window.setTimeout(() => this.triggerDownload((taskId) => taskId === task_id, false), 20000)
         toast.info(`已创建下载任务：${name}`)
       } catch {
         /* toast 已由 client 处理 */

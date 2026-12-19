@@ -28,7 +28,7 @@ function localName(p: string): string {
 const summary = computed(() =>
   props.req.localPaths.length === 1
     ? localName(props.req.localPaths[0])
-    : `${props.req.localPaths.length} 个文件 / 文件夹`,
+    : `${props.req.localPaths.length} 个文件 / 文件夹`
 )
 
 /** 与目标目录已有条目的同名冲突（对照前端目录缓存；无缓存视为无冲突） */
@@ -44,7 +44,7 @@ const conflicts = computed(() => {
 const conflictText = computed(() =>
   conflicts.value.length > 5
     ? `${conflicts.value.slice(0, 5).join('、')} 等 ${conflicts.value.length} 项`
-    : conflicts.value.join('、'),
+    : conflicts.value.join('、')
 )
 
 /** 没有冲突的部分（「跳过已有的」只上传这些） */
@@ -75,9 +75,7 @@ async function run(paths: string[], force: boolean) {
   if (failed) toast.error(`${failed} 项提交失败`)
   if (!handover) {
     // 旧后端没回 task_id：保持原有的提交提示与立即刷新
-    toast.success(
-      paths.length === 1 ? `已提交本机上传：${localName(paths[0])}` : `已提交本机上传：${paths.length} 项`,
-    )
+    toast.success(paths.length === 1 ? `已提交本机上传：${localName(paths[0])}` : `已提交本机上传：${paths.length} 项`)
     tabs.bumpRefresh()
   }
   // 收尾只关自己这一层（同 ConfirmDialog）
@@ -90,22 +88,20 @@ async function run(paths: string[], force: boolean) {
     <div class="flex flex-col gap-3">
       <div class="flex gap-3">
         <TriangleAlert :size="20" class="mt-0.5 shrink-0 text-warning" />
-        <div class="text-sm leading-relaxed text-dim">
-          将读取以上本机文件并上传到云端。
-        </div>
+        <div class="text-sm leading-relaxed text-dim">将读取以上本机文件并上传到云端。</div>
       </div>
       <div class="rounded-[0.625rem] bg-base-content/3 p-3 font-mono text-xs break-all">
-        <div>上传内容：<span class="text-base-content">{{ summary }}</span></div>
-        <div class="mt-1">上传到：<span class="text-base-content">{{ req.remoteDir }}</span></div>
+        <div>
+          上传内容：<span class="text-base-content">{{ summary }}</span>
+        </div>
+        <div class="mt-1">
+          上传到：<span class="text-base-content">{{ req.remoteDir }}</span>
+        </div>
       </div>
-      <div v-if="conflicts.length" class="text-sm text-warning">
-        目标目录已有同名项：{{ conflictText }}
-      </div>
+      <div v-if="conflicts.length" class="text-sm text-warning">目标目录已有同名项：{{ conflictText }}</div>
     </div>
     <template #footer>
-      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="busy" @click="dialogs.close()">
-        取消
-      </button>
+      <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="busy" @click="dialogs.close()">取消</button>
       <template v-if="conflicts.length">
         <button
           v-if="cleanPaths.length"
@@ -115,11 +111,7 @@ async function run(paths: string[], force: boolean) {
         >
           跳过已有的
         </button>
-        <button
-          class="btn btn-primary btn-sm rounded-[0.625rem]"
-          :disabled="busy"
-          @click="run(req.localPaths, true)"
-        >
+        <button class="btn btn-primary btn-sm rounded-[0.625rem]" :disabled="busy" @click="run(req.localPaths, true)">
           覆盖
         </button>
       </template>

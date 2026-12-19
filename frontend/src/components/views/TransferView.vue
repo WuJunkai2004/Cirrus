@@ -12,7 +12,7 @@ const ui = useUiStore()
 /** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：重新拉一遍任务列表（重放不算实时，不弹提示） */
 watch(
   () => ui.viewRefresh,
-  () => void transfer.fetchInitial(),
+  () => void transfer.fetchInitial()
 )
 
 /** 终态且无字节信息的任务不画进度条，避免显示成 0% */
@@ -77,7 +77,10 @@ function subText(t: TransferTaskView) {
 
     <template v-else>
       <!-- 列头：滚动区外的固定行（与行共用 .tf-grid 列模板） -->
-      <div data-transfer-head class="tf-grid mx-3 h-9 shrink-0 items-center border-b border-base-border px-2 text-xs text-faint">
+      <div
+        data-transfer-head
+        class="tf-grid mx-3 h-9 shrink-0 items-center border-b border-base-border px-2 text-xs text-faint"
+      >
         <span class="truncate">名称</span>
         <span>进度</span>
         <span class="tf-col-size text-right">大小</span>

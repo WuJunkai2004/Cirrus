@@ -49,9 +49,7 @@ function onItemDragStart(e: DragEvent, item: FileItem) {
     e.preventDefault()
     return
   }
-  const names = props.selection.includes(item.name)
-    ? [...props.selection]
-    : [item.name]
+  const names = props.selection.includes(item.name) ? [...props.selection] : [item.name]
   if (!props.selection.includes(item.name)) {
     emit('itemClick', { ctrlKey: false, shiftKey: false } as MouseEvent, item, props.items.indexOf(item))
   }
@@ -94,11 +92,7 @@ function onItemDrop(e: DragEvent, item: FileItem) {
 </script>
 
 <template>
-  <div
-    class="min-h-full"
-    @click.self="emit('blankClick', $event)"
-    @contextmenu="emit('blankMenu', $event)"
-  >
+  <div class="min-h-full" @click.self="emit('blankClick', $event)" @contextmenu="emit('blankMenu', $event)">
     <!-- 列头（可点击排序） -->
     <div
       class="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_96px_150px] items-center gap-2 border-b border-base-border bg-base-100/60 px-3 py-1.5 text-xs backdrop-blur-sm"

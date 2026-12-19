@@ -193,14 +193,27 @@ try {
     const before = listReq.filter((t) => t > settle && (tDone === null || t < tDone)).length
     const after = tDone === null ? [] : listReq.filter((t) => t >= tDone)
     const toasts = p.toasts.filter((x) => x.t >= t0)
-    return { t0, resp, tDone, tVisible, visibleBeforeDone, final, before, after, toasts, rowCount: [...rowCount], localAfterResp, rows: p.rows }
+    return {
+      t0,
+      resp,
+      tDone,
+      tVisible,
+      visibleBeforeDone,
+      final,
+      before,
+      after,
+      toasts,
+      rowCount: [...rowCount],
+      localAfterResp,
+      rows: p.rows,
+    }
   }
 
   const report = (tag, s) => {
     const f = (a, b) => (a === null || b === undefined || b === null ? '-' : `${((b - a) / 1000).toFixed(2)}s`)
     console.log(
       `  [${tag}] 请求返回→云端完成 ${f(s.resp?.t ?? null, s.tDone)}；云端完成→提示 ${f(s.tDone, s.toasts.find((x) => /上传完成|上传失败/.test(x.text))?.t ?? null)}；` +
-        `云端完成→目录重新请求 ${f(s.tDone, s.after[0] ?? null)}；云端完成→文件出现在视图 ${f(s.tDone, s.tVisible)}`,
+        `云端完成→目录重新请求 ${f(s.tDone, s.after[0] ?? null)}；云端完成→文件出现在视图 ${f(s.tDone, s.tVisible)}`
     )
   }
 
@@ -214,42 +227,63 @@ try {
       const dt = new DataTransfer()
       dt.items.add(new File([new ArrayBuffer(3 * 1024 * 1024)], n, { type: 'application/octet-stream' }))
       root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
-    }, PASTE_NAME),
+    }, PASTE_NAME)
   )
   report('A', A)
   check('A 上传接口返回 200', A.resp?.status === 200, JSON.stringify(A.resp ?? null))
   check('A 云端任务成功结束', A.final?.done === true && A.final.status === 'finished', JSON.stringify(A.final))
-  check('A 一次上传在传输列表里始终只有一行', A.rowCount.length === 1 && A.rowCount[0] === 1, `行数集合 ${JSON.stringify(A.rowCount)}`)
+  check(
+    'A 一次上传在传输列表里始终只有一行',
+    A.rowCount.length === 1 && A.rowCount[0] === 1,
+    `行数集合 ${JSON.stringify(A.rowCount)}`
+  )
   check('A 请求返回后没有残留的本地行', A.localAfterResp === 0, `${A.localAfterResp} 行`)
   const cloudTook = A.resp && A.tDone ? A.tDone - A.resp.t : 0
   check('A 云端上传有可观察的时长（≥ 300ms）', cloudTook >= 300, `${cloudTook}ms`)
   const aToastBeforeDone = A.toasts.filter((x) => A.tDone === null || x.t < A.tDone)
-  check('A 云端完成之前没有任何「上传完成 / 已提交」提示', aToastBeforeDone.length === 0, JSON.stringify(aToastBeforeDone))
+  check(
+    'A 云端完成之前没有任何「上传完成 / 已提交」提示',
+    aToastBeforeDone.length === 0,
+    JSON.stringify(aToastBeforeDone)
+  )
   check('A 云端完成之前没有多余的目录请求', A.before === 0, `${A.before} 次`)
-  check('A 完成后 1.5 秒内重新请求了当前目录', A.after.length >= 1 && A.after[0] - A.tDone <= 1500, JSON.stringify(A.after.map((t) => t - A.tDone)))
+  check(
+    'A 完成后 1.5 秒内重新请求了当前目录',
+    A.after.length >= 1 && A.after[0] - A.tDone <= 1500,
+    JSON.stringify(A.after.map((t) => t - A.tDone))
+  )
   check(
     'A 完成后文件自动出现在文件视图（没有手动刷新）',
-    A.tVisible !== null && A.tVisible >= A.tDone && A.tVisible - A.tDone <= 3000,
+    A.tVisible !== null && A.tVisible >= A.tDone && A.tVisible - A.tDone <= 3000
   )
   check('A 完成前文件没有提前出现', !A.visibleBeforeDone)
   const aDone = A.toasts.filter((x) => x.text.startsWith('上传完成'))
   const aFail = A.toasts.filter((x) => x.text.startsWith('上传失败'))
-  check('A「上传完成」提示恰一次、没有失败提示', aDone.length === 1 && aFail.length === 0, JSON.stringify(A.toasts.map((x) => x.text)))
+  check(
+    'A「上传完成」提示恰一次、没有失败提示',
+    aDone.length === 1 && aFail.length === 0,
+    JSON.stringify(A.toasts.map((x) => x.text))
+  )
 
   // ---------- B. 本机路径上传（直接打开确认弹窗，不碰系统选择器）----------
   console.log('[B 本机路径上传]')
   const B = await timeline(LOCAL_NAME, async () => {
-    await page.evaluate(({ path, dir }) => {
-      const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
-      pinia._s.get('dialogs').open({ kind: 'uploadLocal', localPaths: [path], remoteDir: dir })
-    }, { path: LOCAL_FILE, dir: TMP })
+    await page.evaluate(
+      ({ path, dir }) => {
+        const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+        pinia._s.get('dialogs').open({ kind: 'uploadLocal', localPaths: [path], remoteDir: dir })
+      },
+      { path: LOCAL_FILE, dir: TMP }
+    )
     await page.waitForFunction(
       () => [...document.querySelectorAll('h2')].some((h) => h.textContent.trim() === '上传本机文件'),
-      { timeout: 10000 },
+      { timeout: 10000 }
     )
     await page.evaluate(() => {
       const h2 = [...document.querySelectorAll('h2')].find((h) => h.textContent.trim() === '上传本机文件')
-      const btn = [...h2.closest('.cirrus-glass-strong').querySelectorAll('button')].find((b) => b.textContent.trim() === '上传')
+      const btn = [...h2.closest('.cirrus-glass-strong').querySelectorAll('button')].find(
+        (b) => b.textContent.trim() === '上传'
+      )
       btn.click()
     })
   })
@@ -260,28 +294,44 @@ try {
   check(
     'B 一次上传在传输列表里从没超过一行、最后恰好一行',
     B.rowCount.every((n) => n <= 1) && B.rows.length === 1,
-    `行数集合 ${JSON.stringify(B.rowCount)}`,
+    `行数集合 ${JSON.stringify(B.rowCount)}`
   )
   const bToastBeforeDone = B.toasts.filter((x) => B.tDone === null || x.t < B.tDone)
-  check('B 云端完成之前没有任何「上传完成 / 已提交」提示', bToastBeforeDone.length === 0, JSON.stringify(bToastBeforeDone))
-  check('B 完成后 1.5 秒内重新请求了当前目录', B.after.length >= 1 && B.after[0] - B.tDone <= 1500, JSON.stringify(B.after.map((t) => t - B.tDone)))
+  check(
+    'B 云端完成之前没有任何「上传完成 / 已提交」提示',
+    bToastBeforeDone.length === 0,
+    JSON.stringify(bToastBeforeDone)
+  )
+  check(
+    'B 完成后 1.5 秒内重新请求了当前目录',
+    B.after.length >= 1 && B.after[0] - B.tDone <= 1500,
+    JSON.stringify(B.after.map((t) => t - B.tDone))
+  )
   check(
     'B 完成后文件自动出现在文件视图（没有手动刷新）',
-    B.tVisible !== null && B.tVisible >= B.tDone && B.tVisible - B.tDone <= 3000,
+    B.tVisible !== null && B.tVisible >= B.tDone && B.tVisible - B.tDone <= 3000
   )
   const bDone = B.toasts.filter((x) => x.text.startsWith('上传完成'))
   const bSubmit = B.toasts.filter((x) => x.text.startsWith('已提交'))
-  check('B「上传完成」提示恰一次、没有「已提交」提示', bDone.length === 1 && bSubmit.length === 0, JSON.stringify(B.toasts.map((x) => x.text)))
+  check(
+    'B「上传完成」提示恰一次、没有「已提交」提示',
+    bDone.length === 1 && bSubmit.length === 0,
+    JSON.stringify(B.toasts.map((x) => x.text))
+  )
 
   // 稳定性：再等 3 秒，确认没有迟到的重复提示
   await sleep(3000)
   const fin = await probe(PASTE_NAME)
   const late = fin.toasts.filter((x) => x.t > (B.tDone ?? 0) + 1500)
   check('收尾后没有迟到的重复提示', late.length === 0, JSON.stringify(late))
-  const both = await page.evaluate((a, b) => {
-    const root = document.querySelector('[data-pane-root]')
-    return root.innerText.includes(a) && root.innerText.includes(b)
-  }, PASTE_NAME, LOCAL_NAME)
+  const both = await page.evaluate(
+    (a, b) => {
+      const root = document.querySelector('[data-pane-root]')
+      return root.innerText.includes(a) && root.innerText.includes(b)
+    },
+    PASTE_NAME,
+    LOCAL_NAME
+  )
   check('两个文件都在当前目录的视图里', both)
   await ctx.close()
 } catch (e) {

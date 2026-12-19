@@ -67,13 +67,7 @@ export interface AccountRequest {
 }
 
 export type DialogRequest =
-  | PromptRequest
-  | ConfirmRequest
-  | PickerRequest
-  | PreviewRequest
-  | UploadLocalRequest
-  | PropsRequest
-  | AccountRequest
+  PromptRequest | ConfirmRequest | PickerRequest | PreviewRequest | UploadLocalRequest | PropsRequest | AccountRequest
 
 /** 栈条目：带自增 id 供叠放渲染时做 key（弹窗栈后开在上，Esc 只关栈顶） */
 interface DialogEntry {

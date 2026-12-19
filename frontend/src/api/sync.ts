@@ -1,11 +1,5 @@
 import { http, enc } from './client'
-import type {
-  SyncPlan,
-  SyncPlanRequest,
-  SyncTaskDef,
-  SyncTaskList,
-  SyncTaskView,
-} from './types'
+import type { SyncPlan, SyncPlanRequest, SyncTaskDef, SyncTaskList, SyncTaskView } from './types'
 
 export const syncApi = {
   // ---------- 一次性同步 ----------
@@ -17,10 +11,8 @@ export const syncApi = {
   // ---------- 同步任务 ----------
   listTasks: () => http.get<SyncTaskList>('/api/sync/tasks'),
   /** 校验失败 400，原因在 message */
-  createTask: (def: SyncTaskDef) =>
-    http.post<{ task: SyncTaskView }>('/api/sync/tasks', def),
-  updateTask: (id: string, def: SyncTaskDef) =>
-    http.put<{ task: SyncTaskView }>(`/api/sync/tasks/${enc(id)}`, def),
+  createTask: (def: SyncTaskDef) => http.post<{ task: SyncTaskView }>('/api/sync/tasks', def),
+  updateTask: (id: string, def: SyncTaskDef) => http.put<{ task: SyncTaskView }>(`/api/sync/tasks/${enc(id)}`, def),
   deleteTask: (id: string) => http.del<{ ok: boolean }>(`/api/sync/tasks/${enc(id)}`),
   /** 立即同步（手动执行：任务开了镜像就会删除）；返回传输任务 id，进度走 SSE */
   runTask: (id: string) => http.post<{ task_id: string }>(`/api/sync/tasks/${enc(id)}/run`),

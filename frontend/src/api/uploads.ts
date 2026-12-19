@@ -24,7 +24,7 @@ export function uploadMultipart(
   remoteDir: string,
   entries: UploadEntry[],
   force: boolean,
-  onProgress?: (loaded: number, total: number) => void,
+  onProgress?: (loaded: number, total: number) => void
 ): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const fd = new FormData()

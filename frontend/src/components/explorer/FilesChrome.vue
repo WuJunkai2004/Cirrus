@@ -11,9 +11,7 @@ const tabs = useTabsStore()
 
 /** 当前标签页聚焦窗格的取用对象：切标签 / 切聚焦窗格 / 拆分 / 关闭窗格即时跟随；
  * 没有登记的窗格（无标签页 / 文件页未挂载）时两行只剩空骨架 */
-const chrome = computed<PaneChrome | undefined>(
-  () => paneChromeOf(tabs.focusedPane[tabs.activeTabId] ?? ''),
-)
+const chrome = computed<PaneChrome | undefined>(() => paneChromeOf(tabs.focusedPane[tabs.activeTabId] ?? ''))
 
 /** 标签内仅一个窗格时隐藏「关闭窗格」 */
 const solo = computed(() => tabs.activeTab?.pane.type === 'leaf')

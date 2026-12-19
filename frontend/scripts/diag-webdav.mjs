@@ -48,8 +48,7 @@ const skip = (name, reason) => {
   skipped.push(name)
   console.log(`SKIP  ${name}  ${reason}`)
 }
-const auth = (user = USER, pass = PASS) =>
-  'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64')
+const auth = (user = USER, pass = PASS) => 'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64')
 const url = (path) => BASE + path.split('/').map(encodeURIComponent).join('/')
 const dav = async (method, path, { headers = {}, body, timeout = 90_000, user, pass } = {}) => {
   const res = await fetch(url(path), {
@@ -79,8 +78,7 @@ function parseMultistatus(xml) {
   }
   return out
 }
-const propfind = async (path, depth = '1', opts = {}) =>
-  dav('PROPFIND', path, { headers: { Depth: depth }, ...opts })
+const propfind = async (path, depth = '1', opts = {}) => dav('PROPFIND', path, { headers: { Depth: depth }, ...opts })
 /** 云端的移动 / 复制是异步任务，列表可能晚一两秒才更新 */
 async function until(fn, { tries = 12, gap = 1000 } = {}) {
   let last
@@ -167,15 +165,11 @@ try {
   const accounts0 = await getAccounts()
   if (!init || typeof init.enabled !== 'boolean' || !Array.isArray(accounts0.json?.accounts)) {
     throw new Error(
-      `设置 / 账号接口形态不对：webdav=${JSON.stringify(init)} accounts=${JSON.stringify(accounts0.json)?.slice(0, 120)}`,
+      `设置 / 账号接口形态不对：webdav=${JSON.stringify(init)} accounts=${JSON.stringify(accounts0.json)?.slice(0, 120)}`
     )
   }
   cfg = { enabled: !!init.enabled }
-  check(
-    '记录初始设置与账号列表',
-    true,
-    `enabled=${cfg.enabled}，已有账号 ${accounts0.json.accounts.length} 个`,
-  )
+  check('记录初始设置与账号列表', true, `enabled=${cfg.enabled}，已有账号 ${accounts0.json.accounts.length} 个`)
 
   // 专用测试目录没有就建（已存在时后端回 409、忽略）
   await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
@@ -191,12 +185,14 @@ try {
     '账号响应的形状：只给 password_set、不回传密码',
     ['id', 'name', 'root', 'permissions', 'password_set'].every((k) => k in created.json) &&
       created.json.password === undefined,
-    JSON.stringify(created.json),
+    JSON.stringify(created.json)
   )
   check('账号根目录已记录为临时目录', created.json.root === TMP, created.json.root)
-  check('临时账号带读写权限（dav-write 隐含 dav-read，已由后端补齐）',
+  check(
+    '临时账号带读写权限（dav-write 隐含 dav-read，已由后端补齐）',
     JSON.stringify(created.json.permissions) === JSON.stringify(['dav-read', 'dav-write']),
-    JSON.stringify(created.json.permissions))
+    JSON.stringify(created.json.permissions)
+  )
 
   // ---------- A. 设置接口 ----------
   console.log('\n[A 设置接口]')
@@ -204,14 +200,16 @@ try {
   check(
     'GET /api/system/webdav 返回契约形状：只有 enabled',
     ['enabled'].every((k) => k in g0) &&
-      ['public', 'port', 'users', 'urls', 'running', 'error', 'username', 'read_only', 'password_set'].every((k) => !(k in g0)),
-    JSON.stringify(g0),
+      ['public', 'port', 'users', 'urls', 'running', 'error', 'username', 'read_only', 'password_set'].every(
+        (k) => !(k in g0)
+      ),
+    JSON.stringify(g0)
   )
   const accs0 = (await getAccounts()).json
   check(
     '账号列表的形状（GET /api/system/accounts）',
     (accs0.accounts ?? []).every((a) => ['id', 'name', 'root', 'permissions', 'password_set'].every((k) => k in a)),
-    JSON.stringify(accs0.accounts?.[0] ?? null),
+    JSON.stringify(accs0.accounts?.[0] ?? null)
   )
 
   // 「预期被拒」的请求只带无害载荷：就算校验回归、账号真被建出来，也只是一个根在临时目录里、
@@ -221,20 +219,29 @@ try {
   if (r1.status !== 400 && r1.json?.id) await deleteAccount(r1.json.id)
   // 设置接口只认 enabled：请求里多出来的旧字段（独立监听时代的 public / port、
   // 更早的主账号字段）必须被忽略
-  const rExtra = await setWebdav({ enabled: false, public: false, port: 70000, username: 'ghost', password: 'x', read_only: true })
+  const rExtra = await setWebdav({
+    enabled: false,
+    public: false,
+    port: 70000,
+    username: 'ghost',
+    password: 'x',
+    read_only: true,
+  })
   check(
     'PUT 忽略旧字段（public / port / 主账号字段），响应只有 enabled',
     rExtra.status === 200 &&
       rExtra.json.enabled === false &&
-      ['public', 'port', 'username', 'read_only', 'running', 'error', 'users', 'urls'].every((k) => !(k in rExtra.json)),
-    JSON.stringify(rExtra.json),
+      ['public', 'port', 'username', 'read_only', 'running', 'error', 'users', 'urls'].every(
+        (k) => !(k in rExtra.json)
+      ),
+    JSON.stringify(rExtra.json)
   )
   if ((accs0.accounts ?? []).filter((a) => a.permissions.includes('dav-read')).length === 0) {
     const r0 = await setWebdav({ enabled: true })
     check(
       '没有 WebDAV 账号时开启被拒绝',
       r0.status === 400 && r0.json.message === '开启服务需要先添加 WebDAV 账号',
-      `${r0.status} ${r0.json.message ?? ''}`,
+      `${r0.status} ${r0.json.message ?? ''}`
     )
   } else {
     skip('没有 WebDAV 账号时开启被拒绝', `开始时已有带 WebDAV 权限的账号，真机无法构造`)
@@ -249,7 +256,11 @@ try {
   const o0 = await dav('OPTIONS', '/', { user: null })
   check('OPTIONS /dav/ 免凭据 → 200', o0.status === 200, `${o0.status}`)
   const davHeader = (o0.headers.get('dav') ?? '').split(',').map((s) => s.trim())
-  check('OPTIONS 声明 DAV 1,2,3', ['1', '2', '3'].every((c) => davHeader.includes(c)), o0.headers.get('dav'))
+  check(
+    'OPTIONS 声明 DAV 1,2,3',
+    ['1', '2', '3'].every((c) => davHeader.includes(c)),
+    o0.headers.get('dav')
+  )
   // 能力探测一律由不挂云盘的兜底处理器应答（见 [C 读]）：根路径的方法集固定，
   // 与账号无关；账号根上没有 MOVE / DELETE
   const rootAllow = o0.headers.get('allow') ?? ''
@@ -258,20 +269,20 @@ try {
     ['PROPFIND', 'COPY', 'LOCK', 'UNLOCK'].every((m) => rootAllow.includes(m)) &&
       !rootAllow.includes('MOVE') &&
       !rootAllow.includes('DELETE'),
-    rootAllow,
+    rootAllow
   )
   const o1 = await dav('OPTIONS', '/a/b', { user: null })
   const subAllow = o1.headers.get('allow') ?? ''
   check(
     '子路径 OPTIONS /dav/a/b 免凭据 → 200，方法集比根多 MOVE / DELETE',
     o1.status === 200 && ['MOVE', 'DELETE', 'PROPFIND', 'COPY', 'LOCK', 'UNLOCK'].every((m) => subAllow.includes(m)),
-    `${o1.status} ${subAllow}`,
+    `${o1.status} ${subAllow}`
   )
   const p0 = await propfind('/', '0', { user: null })
   check(
     '无凭据 PROPFIND → 401，realm 是 Cirrus WebDAV',
     p0.status === 401 && /basic realm="Cirrus WebDAV"/i.test(p0.headers.get('www-authenticate') ?? ''),
-    `${p0.status} ${p0.headers.get('www-authenticate')}`,
+    `${p0.status} ${p0.headers.get('www-authenticate')}`
   )
   const p1 = await propfind('/', '0', { pass: 'wrong' })
   check('错密码 → 401', p1.status === 401, `${p1.status}`)
@@ -304,11 +315,18 @@ try {
     const l = parseMultistatus((await propfind('/', '1')).text)
     return l.length >= 5 ? l : null
   })
-  check('根目录 PROPFIND 返回全部样本（含自身）', Array.isArray(d1) && d1.length === 5 && d1[0]?.isDir, `dav=${d1?.length} 项`)
+  check(
+    '根目录 PROPFIND 返回全部样本（含自身）',
+    Array.isArray(d1) && d1.length === 5 && d1[0]?.isDir,
+    `dav=${d1?.length} 项`
+  )
   check(
     'PROPFIND 的 href 带 /dav 前缀',
     (d1 ?? []).every((e) => e.path === '/dav/' || e.path.startsWith('/dav/')),
-    (d1 ?? []).map((e) => e.path).slice(0, 3).join(' '),
+    (d1 ?? [])
+      .map((e) => e.path)
+      .slice(0, 3)
+      .join(' ')
   )
   const items = await until(async () => {
     const l = await listCloud(TMP)
@@ -316,27 +334,66 @@ try {
   })
   check('REST 列表同样能看到样本', (items ?? []).length === 4, `rest=${items?.length} 项`)
   const names = new Set((d1 ?? []).slice(1).map((e) => e.path.replace(/\/+$/, '').split('/').pop()))
-  check('目录条目数与 REST 一致', (d1 ?? []).length === (items ?? []).length + 1, `dav=${(d1 ?? []).length - 1} rest=${(items ?? []).length}`)
-  check('中文名往返无损', (items ?? []).every((i) => names.has(i.name)), (items ?? []).filter((i) => !names.has(i.name)).map((i) => i.name).join(' '))
-  const sizes = new Map((d1 ?? []).filter((e) => !e.isDir).map((e) => [e.path.replace(/\/+$/, '').split('/').pop(), e.length]))
-  check('文件长度与 REST 一致', (items ?? []).filter((i) => i.kind === 'file').every((i) => sizes.get(i.name) === i.size))
+  check(
+    '目录条目数与 REST 一致',
+    (d1 ?? []).length === (items ?? []).length + 1,
+    `dav=${(d1 ?? []).length - 1} rest=${(items ?? []).length}`
+  )
+  check(
+    '中文名往返无损',
+    (items ?? []).every((i) => names.has(i.name)),
+    (items ?? [])
+      .filter((i) => !names.has(i.name))
+      .map((i) => i.name)
+      .join(' ')
+  )
+  const sizes = new Map(
+    (d1 ?? []).filter((e) => !e.isDir).map((e) => [e.path.replace(/\/+$/, '').split('/').pop(), e.length])
+  )
+  check(
+    '文件长度与 REST 一致',
+    (items ?? []).filter((i) => i.kind === 'file').every((i) => sizes.get(i.name) === i.size)
+  )
   const dirs = new Map((d1 ?? []).slice(1).map((e) => [e.path.replace(/\/+$/, '').split('/').pop(), e.isDir]))
-  check('目录 / 文件类型正确', (items ?? []).every((i) => dirs.get(i.name) === (i.kind === 'dir')))
+  check(
+    '目录 / 文件类型正确',
+    (items ?? []).every((i) => dirs.get(i.name) === (i.kind === 'dir'))
+  )
 
   const f = `/${bigName}`
   const rangeEnd = Math.min(4095, payload.length - 1)
   const g1 = await dav('GET', f, { headers: { Range: `bytes=0-${rangeEnd}` } })
-  check('Range 请求 → 206', g1.status === 206 && g1.buf.length === rangeEnd + 1, `${g1.status} len=${g1.buf.length} content-range=${g1.headers.get('content-range')}`)
+  check(
+    'Range 请求 → 206',
+    g1.status === 206 && g1.buf.length === rangeEnd + 1,
+    `${g1.status} len=${g1.buf.length} content-range=${g1.headers.get('content-range')}`
+  )
   const g2 = await dav('GET', f, { headers: { Range: 'bytes=1000-1099' } })
-  check('分段内容与整段一致', g2.status === 206 && g2.buf.equals(g1.buf.subarray(1000, 1100)), `${g2.status} len=${g2.buf.length}`)
+  check(
+    '分段内容与整段一致',
+    g2.status === 206 && g2.buf.equals(g1.buf.subarray(1000, 1100)),
+    `${g2.status} len=${g2.buf.length}`
+  )
   const g3 = await dav('HEAD', f)
-  check('HEAD 返回正确长度', g3.status === 200 && Number(g3.headers.get('content-length')) === payload.length, `${g3.status} ${g3.headers.get('content-length')}/${payload.length}`)
+  check(
+    'HEAD 返回正确长度',
+    g3.status === 200 && Number(g3.headers.get('content-length')) === payload.length,
+    `${g3.status} ${g3.headers.get('content-length')}/${payload.length}`
+  )
   const g4 = await dav('GET', `/${smallName}`)
-  check('整文件下载内容一致', g4.status === 200 && g4.buf.equals(smallBody), `${g4.status} len=${g4.buf.length}/${smallBody.length}`)
+  check(
+    '整文件下载内容一致',
+    g4.status === 200 && g4.buf.equals(smallBody),
+    `${g4.status} len=${g4.buf.length}/${smallBody.length}`
+  )
   const g5 = await propfind('/不存在-的-目录/x.txt', '0')
   check('不存在的路径 → 404', g5.status === 404, `${g5.status}`)
   const g6 = await propfind(f, '0')
-  check('PROPFIND 单个文件 → 207 且带 etag / 长度', g6.status === 207 && /getetag/.test(g6.text) && parseMultistatus(g6.text)[0]?.length === payload.length, `${g6.status} ${parseMultistatus(g6.text)[0]?.length}/${payload.length}`)
+  check(
+    'PROPFIND 单个文件 → 207 且带 etag / 长度',
+    g6.status === 207 && /getetag/.test(g6.text) && parseMultistatus(g6.text)[0]?.length === payload.length,
+    `${g6.status} ${parseMultistatus(g6.text)[0]?.length}/${payload.length}`
+  )
   // OPTIONS 不校验凭据，一律由不挂云盘的兜底处理器应答：已存在的目录、已存在的文件、
   // 不存在的路径、带不带凭据，拿到的方法集都一样——未认证的客户端探不出路径是否存在
   const allowOf = async (path, opts = {}) => (await dav('OPTIONS', path, opts)).headers.get('allow') ?? ''
@@ -346,7 +403,11 @@ try {
     await allowOf('/__cirrus_not_there__/'),
     await allowOf(f, { user: null }),
   ]
-  check('OPTIONS 的方法集与路径是否存在、是否带凭据都无关', allows.every((a) => a === allows[0]), allows.join(' | '))
+  check(
+    'OPTIONS 的方法集与路径是否存在、是否带凭据都无关',
+    allows.every((a) => a === allows[0]),
+    allows.join(' | ')
+  )
 
   // ---------- D. 写 ----------
   console.log('\n[D 写]')
@@ -373,9 +434,13 @@ try {
   const movedName = `${IN}moved.txt`
   const mv1 = await dav('MOVE', `/${copyName}`, { headers: { Destination: url(`/${movedName}`) } })
   check('MOVE → 201/204', [201, 204].includes(mv1.status), `${mv1.status} ${mv1.text.slice(0, 120)}`)
-  const mvOk = await until(async () => (await dav('PROPFIND', `/${movedName}`, { headers: { Depth: '0' } })).status === 207)
+  const mvOk = await until(
+    async () => (await dav('PROPFIND', `/${movedName}`, { headers: { Depth: '0' } })).status === 207
+  )
   check('MOVE 后目标可访问', !!mvOk)
-  const mvGone = await until(async () => (await dav('PROPFIND', `/${copyName}`, { headers: { Depth: '0' } })).status === 404)
+  const mvGone = await until(
+    async () => (await dav('PROPFIND', `/${copyName}`, { headers: { Depth: '0' } })).status === 404
+  )
   check('MOVE 后源已不存在', !!mvGone)
   const insideName = `${IN}inside.txt`
   const mv2 = await dav('MOVE', `/${movedName}`, { headers: { Destination: url(`/${subName}/${insideName}`) } })
@@ -401,13 +466,15 @@ try {
   check(
     '账号切成只读（permissions 只剩 dav-read）',
     ro.status === 200 && JSON.stringify(ro.json.permissions) === JSON.stringify(['dav-read']),
-    `${ro.status} ${JSON.stringify(ro.json)}`,
+    `${ro.status} ${JSON.stringify(ro.json)}`
   )
   const roSt = (await getAccounts()).json
   check(
     'GET /api/system/accounts 里的账号权限同步',
-    (roSt.accounts ?? []).some((a) => a.id === userId && JSON.stringify(a.permissions) === JSON.stringify(['dav-read'])),
-    JSON.stringify((roSt.accounts ?? []).find((a) => a.id === userId) ?? null),
+    (roSt.accounts ?? []).some(
+      (a) => a.id === userId && JSON.stringify(a.permissions) === JSON.stringify(['dav-read'])
+    ),
+    JSON.stringify((roSt.accounts ?? []).find((a) => a.id === userId) ?? null)
   )
   const roPut = await dav('PUT', `/${IN}ro.txt`, { body: 'x' })
   check('只读时 PUT 被拒绝', roPut.status === 405, `${roPut.status}`)
@@ -420,7 +487,7 @@ try {
   check(
     '切回可写（permissions 补回 dav-write）',
     roBack.status === 200 && JSON.stringify(roBack.json.permissions) === JSON.stringify(['dav-read', 'dav-write']),
-    `${roBack.status}`,
+    `${roBack.status}`
   )
   if (roLeak) await dav('DELETE', `/${IN}ro.txt`)
 
@@ -433,14 +500,14 @@ try {
         await rawTo(
           '127.0.0.1',
           mainPort,
-          `PROPFIND ${target} HTTP/1.1\r\nHost: 127.0.0.1:${mainPort}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+          `PROPFIND ${target} HTTP/1.1\r\nHost: 127.0.0.1:${mainPort}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
         )
-      ).text,
+      ).text
     )
     check(
       `爬出前缀的路径 ${target} → 4xx 空体、不是 HTML`,
       res.status >= 400 && res.status < 500 && res.body === '' && !/<html/i.test(res.body),
-      `状态 ${res.status} 字节=${res.body.length}`,
+      `状态 ${res.status} 字节=${res.body.length}`
     )
   }
   // Destination 不带前缀：dav-server 解析 Destination 时要求带 /dav 前缀
@@ -449,7 +516,11 @@ try {
   // 就算意外放行，也只会复制进临时账号自己的根目录。
   const npName = `${IN}no-prefix.txt`
   const np = await dav('COPY', f, { headers: { Destination: `/${npName}` } })
-  check('COPY 的 Destination 不带 /dav 前缀 → 502（请求被拒、不进文件系统）', np.status === 502, `${np.status} ${np.text.slice(0, 80)}`)
+  check(
+    'COPY 的 Destination 不带 /dav 前缀 → 502（请求被拒、不进文件系统）',
+    np.status === 502,
+    `${np.status} ${np.text.slice(0, 80)}`
+  )
   await sleep(2500)
   check('不带前缀的目标没有被创建', (await propfind(`/${npName}`, '0')).status === 404)
 
@@ -478,12 +549,12 @@ try {
     const res = await rawTo(
       lanAddrs[0],
       mainPort,
-      `PROPFIND /dav/ HTTP/1.1\r\nHost: ${F_HOST}:${mainPort}\r\nAuthorization: ${auth()}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+      `PROPFIND /dav/ HTTP/1.1\r\nHost: ${F_HOST}:${mainPort}\r\nAuthorization: ${auth()}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
     )
     check(
       `非回环来源（${lanAddrs[0]}）+ 非白名单 Host 打 /dav/ → 连接被重置、读不到任何 HTTP 字节`,
       res.error === 'ECONNRESET' && res.text.length === 0,
-      `error=${res.error ?? '-'} 收到字节=${res.text.length}`,
+      `error=${res.error ?? '-'} 收到字节=${res.text.length}`
     )
   }
 
@@ -499,12 +570,12 @@ try {
   check(
     '关闭服务后 GET /dav/ → 404 空体、不是 HTML',
     gOff.status === 200 && off404.status === 404 && off404.buf.length === 0 && !/<html/i.test(off404.text),
-    `off=${gOff.status} get=${off404.status} len=${off404.buf.length}`,
+    `off=${gOff.status} get=${off404.status} len=${off404.buf.length}`
   )
   await update({ enabled: true })
   check('重新开启后限流状态清零', (await propfind('/', '0')).status === 207, `off=${gOff.status}`)
 } catch (e) {
-  check('脚本执行中断', false, e instanceof Error ? e.stack ?? e.message : String(e))
+  check('脚本执行中断', false, e instanceof Error ? (e.stack ?? e.message) : String(e))
 } finally {
   // 收尾（每步尽力而为、互不影响）：恢复设置 → 删临时账号 → 清云端临时目录与回收站残留
   console.log('\n[收尾]')
@@ -516,7 +587,7 @@ try {
     check(
       '设置已恢复',
       r.status === 200 && now.enabled === want.enabled && Object.keys(now).sort().join() === 'enabled',
-      `${r.status} enabled=${now.enabled} keys=${JSON.stringify(Object.keys(now))}`,
+      `${r.status} enabled=${now.enabled} keys=${JSON.stringify(Object.keys(now))}`
     )
   } catch (e) {
     check('恢复设置', false, String(e))
@@ -529,7 +600,7 @@ try {
       check(
         '临时账号已删除',
         r.status === 200 && !accounts.some((a) => a.id === userId),
-        `${r.status} ${r.json.message ?? ''}`,
+        `${r.status} ${r.json.message ?? ''}`
       )
     }
   } catch (e) {
@@ -569,7 +640,7 @@ try {
       await sleep(2000)
     }
     const clean = await until(async () =>
-      (await listCloud(TMP_PARENT)).some((i) => i.name === TMP_NAME) ? null : true,
+      (await listCloud(TMP_PARENT)).some((i) => i.name === TMP_NAME) ? null : true
     )
     check('云端临时目录已清除', !!clean)
     console.log(`回收站清理：彻底删除本脚本条目 ${leftover.length} 个（前缀 ${IN}* 与 ${TMP_NAME}）`)
@@ -577,6 +648,8 @@ try {
     console.log(`清理云端临时目录 / 回收站失败（需要人工检查 ${TMP} 与 ${IN}*）：${e.message ?? e}`)
   }
   const failed = results.filter((r) => !r).length
-  console.log(`\n合计 ${results.length} 项，失败 ${failed} 项${skipped.length ? `，跳过 ${skipped.length} 项（${skipped.join('、')}）` : ''}`)
+  console.log(
+    `\n合计 ${results.length} 项，失败 ${failed} 项${skipped.length ? `，跳过 ${skipped.length} 项（${skipped.join('、')}）` : ''}`
+  )
   process.exit(failed ? 1 : 0)
 }

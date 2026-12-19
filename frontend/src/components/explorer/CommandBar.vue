@@ -110,13 +110,14 @@ async function relayout() {
   const widths = els.map((el) => el.offsetWidth)
   const cs = getComputedStyle(bar)
   const gap = Number.parseFloat(cs.columnGap) || 0
-  const inner =
-    bar.clientWidth - (Number.parseFloat(cs.paddingLeft) || 0) - (Number.parseFloat(cs.paddingRight) || 0)
+  const inner = bar.clientWidth - (Number.parseFloat(cs.paddingLeft) || 0) - (Number.parseFloat(cs.paddingRight) || 0)
   let k = fitCount(widths, inner, gap, moreBtn.value?.offsetWidth ?? 0, minShown)
   // 末尾孤立的分隔线不显示（它后面已经没有可见项）
   while (k > 1 && els[k - 1].classList.contains('cb-sep')) k--
   els.forEach((el, i) => (el.hidden = i >= k))
-  hiddenKeys.value = els.filter((el) => el.hidden && !el.classList.contains('cb-sep')).map((el) => el.dataset.cbItem ?? '')
+  hiddenKeys.value = els
+    .filter((el) => el.hidden && !el.classList.contains('cb-sep'))
+    .map((el) => el.dataset.cbItem ?? '')
   measuring.value = false
 }
 
@@ -126,7 +127,7 @@ void document.fonts?.ready.then(() => void relayout())
 // solo 切换（分屏 / 关窗格 / 切标签）改变项列表，容器宽度可能没变，要手动重排
 watch(
   () => props.solo,
-  () => void relayout(),
+  () => void relayout()
 )
 // 权限就位（状态接口返回 session）改变项列表，容器宽度可能没变，同样要手动重排
 watch([hasNew, canManage], () => void relayout())
@@ -336,4 +337,3 @@ function preventFocus(e: MouseEvent) {
     </Dropdown>
   </div>
 </template>
-

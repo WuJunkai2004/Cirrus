@@ -30,13 +30,7 @@ export interface AuthStatus {
 export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-manage'
 
 /** 全部权限，按展示顺序：WebDAV 两项在前，网页三项在后 */
-export const PERMISSIONS: readonly Permission[] = [
-  'dav-read',
-  'dav-write',
-  'web',
-  'web-upload',
-  'web-manage',
-]
+export const PERMISSIONS: readonly Permission[] = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-manage']
 
 /** `/api/auth/status` 里的会话信息 */
 export interface SessionInfo {
@@ -193,10 +187,7 @@ export interface GalleryResult {
 export type SyncDirection = 'upload' | 'download'
 
 /** `daily.time` 为本地时间 `HH:MM`；`interval.minutes` 最小 5 */
-export type SyncSchedule =
-  | { type: 'manual' }
-  | { type: 'interval'; minutes: number }
-  | { type: 'daily'; time: string }
+export type SyncSchedule = { type: 'manual' } | { type: 'interval'; minutes: number } | { type: 'daily'; time: string }
 
 /** 同步任务定义（创建 / 编辑时提交的内容） */
 export interface SyncTaskDef {
@@ -247,13 +238,7 @@ export interface SyncTaskList {
   tasks: SyncTaskView[]
 }
 
-export type SyncActionName =
-  | 'upload'
-  | 'download'
-  | 'create_dir'
-  | 'delete'
-  | 'skip'
-  | 'conflict'
+export type SyncActionName = 'upload' | 'download' | 'create_dir' | 'delete' | 'skip' | 'conflict'
 
 export interface SyncAction {
   action: SyncActionName

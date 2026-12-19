@@ -3,11 +3,7 @@
  * 背景图存储在 localStorage（约 5MB 配额），原图 dataURL 极易超限，
  * 统一压到最长边 ≤1920px、质量 0.85（通常 <500KB）。
  */
-export function downscaleImage(
-  file: Blob,
-  maxEdge = 1920,
-  quality = 0.85,
-): Promise<string> {
+export function downscaleImage(file: Blob, maxEdge = 1920, quality = 0.85): Promise<string> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file)
     const img = new Image()

@@ -240,7 +240,9 @@ if (SESSION_MODE) {
 const isLoopbackHost = (host) => {
   const h = String(host ?? '').toLowerCase()
   const name = h.startsWith('[') ? h.slice(0, h.indexOf(']') + 1) : h.replace(/:\d+$/, '')
-  return name === '127.0.0.1' || name === 'localhost' || name === '::1' || name === '[::1]' || name.endsWith('.localhost')
+  return (
+    name === '127.0.0.1' || name === 'localhost' || name === '::1' || name === '[::1]' || name.endsWith('.localhost')
+  )
 }
 
 /** 按请求的 Host 组装 session：账号模式恒为账号；否则本机回环名 = local、其余 = owner */
@@ -298,7 +300,9 @@ function validIpOrCidr(raw) {
 
 /** 白名单域名项：合法主机名（字母 / 数字 / - / .，不带 scheme、路径、端口） */
 function validHost(raw) {
-  const s = String(raw ?? '').trim().toLowerCase()
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
   if (!s || s.length > 253) return false
   // 逐段字母数字开头结尾、中间可含 -；拒绝空段、scheme、路径、端口
   return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(s)
@@ -313,7 +317,8 @@ function normalizeTask(body) {
   const direction = body.direction === 'download' ? 'download' : 'upload'
   if (!String(body.local_dir ?? '').trim()) return { error: '本地目录不能为空' }
   if (!String(body.cloud_dir ?? '').trim()) return { error: '云端目录不能为空' }
-  let schedule = body.schedule?.type === 'interval' || body.schedule?.type === 'daily' ? body.schedule : { type: 'manual' }
+  let schedule =
+    body.schedule?.type === 'interval' || body.schedule?.type === 'daily' ? body.schedule : { type: 'manual' }
   if (schedule.type === 'interval') schedule = { type: 'interval', minutes: Math.max(5, Number(schedule.minutes) || 5) }
   return {
     name: String(body.name ?? '').trim(),
@@ -494,7 +499,7 @@ function listDir(path, page, pageSize) {
   const map = dirs.get(path)
   if (!map) return null
   const items = [...map.values()].sort((a, b) =>
-    a.kind === b.kind ? a.name.localeCompare(b.name, 'zh-Hans-CN') : a.kind === 'dir' ? -1 : 1,
+    a.kind === b.kind ? a.name.localeCompare(b.name, 'zh-Hans-CN') : a.kind === 'dir' ? -1 : 1
   )
   const start = (page - 1) * pageSize
   return { path, total: items.length, items: items.slice(start, start + pageSize) }
@@ -552,16 +557,15 @@ const server = createServer(async (req, res) => {
     const isPost = req.method === 'POST'
     // 本机桌面能力（系统选择器 / 本机落盘 / 本机路径直传 / 打开窗口）：账号会话都是
     // 远程形态，后端一律 403 local_only（guard.rs 的 Access::LocalOnly）
-    if (
-      isPost &&
-      ['/api/upload/local', '/api/downloads/local', '/api/dialog/pick', '/api/system/open'].includes(p)
-    ) {
+    if (isPost && ['/api/upload/local', '/api/downloads/local', '/api/dialog/pick', '/api/system/open'].includes(p)) {
       return { status: 403, code: 'local_only', message: '仅本机可用' }
     }
     // 权限：新建 / 改名 / 移动 / 复制 / 删除要 web-manage；回收站要 web-manage 且根为全盘；上传要 web-upload
     if (
       isPost &&
-      ['/api/files/mkdir', '/api/files/rename', '/api/files/move', '/api/files/copy', '/api/files/delete'].includes(p) &&
+      ['/api/files/mkdir', '/api/files/rename', '/api/files/move', '/api/files/copy', '/api/files/delete'].includes(
+        p
+      ) &&
       !perms.includes('web-manage')
     ) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
@@ -831,8 +835,7 @@ const server = createServer(async (req, res) => {
       const text = body.toString('latin1')
       const names = [...text.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
       if (!names.length) return bad(res, 400, '未找到文件字段')
-      const name =
-        names.length === 1 ? decodeURIComponent(names[0]) : `上传 ${names.length} 个文件`
+      const name = names.length === 1 ? decodeURIComponent(names[0]) : `上传 ${names.length} 个文件`
       const task = makeTask(name, 15 * 1024 * 1024, 'upload')
       return ok(res, { task_id: task.id })
     }
@@ -918,14 +921,27 @@ const server = createServer(async (req, res) => {
     if (p === '/api/gallery') {
       // 账号会话忽略传入的 path，恒用它的根文件夹；其余照旧
       const root = SESSION_MODE ? SESSION_ROOT : q.get('path') || '/'
-      const mediaOf = (name) => (/\.(mp4|mov|mkv|webm)$/i.test(name) ? 'video' : /\.(jpe?g|png|gif|webp|heic|bmp|avif)$/i.test(name) ? 'image' : null)
+      const mediaOf = (name) =>
+        /\.(mp4|mov|mkv|webm)$/i.test(name)
+          ? 'video'
+          : /\.(jpe?g|png|gif|webp|heic|bmp|avif)$/i.test(name)
+            ? 'image'
+            : null
       const items = []
       for (const [dir, list] of dirs) {
         if (root !== '/' && dir !== root && !dir.startsWith(root === '/' ? '/' : `${root}/`)) continue
         for (const it of list.values()) {
           if (it.kind === 'dir') continue
           const media = mediaOf(it.name)
-          if (media) items.push({ path: `${dir === '/' ? '' : dir}/${it.name}`, parent: dir, name: it.name, size: it.size, modified: it.modified, media })
+          if (media)
+            items.push({
+              path: `${dir === '/' ? '' : dir}/${it.name}`,
+              parent: dir,
+              name: it.name,
+              size: it.size,
+              modified: it.modified,
+              media,
+            })
         }
       }
       items.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))
@@ -968,7 +984,9 @@ const server = createServer(async (req, res) => {
             { action: actionName, path: '相册/风景.jpg', size: 4 * 1024 * 1024, change: 'new' },
             { action: actionName, path: '文档/计划.txt', size: 18 * 1024, change: 'changed' },
             { action: 'skip', path: '音乐/无损.flac' },
-            ...(task.delete ? [{ action: 'delete', path: '过期/', target: task.direction === 'upload' ? 'cloud' : 'local' }] : []),
+            ...(task.delete
+              ? [{ action: 'delete', path: '过期/', target: task.direction === 'upload' ? 'cloud' : 'local' }]
+              : []),
           ],
         })
       }
@@ -1094,15 +1112,20 @@ const server = createServer(async (req, res) => {
       const body = await readJson()
       if (!Array.isArray(body.allowed_ips)) return bad(res, 400, '白名单 IP 无效')
       if (body.allowed_ips.length > 64) return bad(res, 400, '白名单 IP 最多 64 项')
-      const ips = body.allowed_ips.map(String).map((s) => s.trim()).filter(Boolean)
+      const ips = body.allowed_ips
+        .map(String)
+        .map((s) => s.trim())
+        .filter(Boolean)
       for (const it of ips) if (!validIpOrCidr(it)) return bad(res, 400, `白名单 IP 含无效项：${it}`)
       if (!Array.isArray(body.allowed_hosts)) return bad(res, 400, '白名单域名无效')
       if (body.allowed_hosts.length > 64) return bad(res, 400, '白名单域名最多 64 项')
-      const hosts = body.allowed_hosts.map(String).map((s) => s.trim().toLowerCase()).filter(Boolean)
+      const hosts = body.allowed_hosts
+        .map(String)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
       for (const it of hosts) if (!validHost(it)) return bad(res, 400, `白名单域名含无效项：${it}`)
       const enabled = Boolean(body.enabled)
-      const hasPassword =
-        remote.password_set || (typeof body.password === 'string' && body.password !== '')
+      const hasPassword = remote.password_set || (typeof body.password === 'string' && body.password !== '')
       if (enabled && !hasPassword) return bad(res, 400, '允许远程连接需要先设置密码')
       if (enabled && !ips.length && !hosts.length) {
         return bad(res, 400, '允许远程连接需要至少一项 IP 或域名白名单，否则所有连接都会被重置')

@@ -1,12 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { FileItem } from '../../api/types'
-import {
-  DND_MIME,
-  dragPayload,
-  invalidInto,
-  setDragPayload,
-} from '../../utils/dnd'
+import { DND_MIME, dragPayload, invalidInto, setDragPayload } from '../../utils/dnd'
 import { joinPath, kindOf } from '../../utils/path'
 import { useClipStore } from '../../stores/clip'
 import { useLabelsStore } from '../../stores/labels'
@@ -49,9 +44,7 @@ function onItemDragStart(e: DragEvent, item: FileItem) {
     return
   }
   // Explorer 语义：拖已选项 = 拖整个选区；拖未选项 = 只拖该项（并顺手选中它）
-  const names = props.selection.includes(item.name)
-    ? [...props.selection]
-    : [item.name]
+  const names = props.selection.includes(item.name) ? [...props.selection] : [item.name]
   if (!props.selection.includes(item.name)) {
     emit('itemClick', { ctrlKey: false, shiftKey: false } as MouseEvent, item, props.items.indexOf(item))
   }
@@ -122,9 +115,7 @@ function onItemDrop(e: DragEvent, item: FileItem) {
         @dragleave="onItemDragLeave(item)"
         @drop="onItemDrop($event, item)"
       >
-        <div
-          class="flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg bg-base-content/3"
-        >
+        <div class="flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg bg-base-content/3">
           <!-- 图片/视频走缩略图代理（稳定 URL + 磁盘缓存）；其余用类型图标 -->
           <ThumbImg
             v-if="item.kind !== 'dir' && ['image', 'video'].includes(kindOf(item.name, item.kind))"

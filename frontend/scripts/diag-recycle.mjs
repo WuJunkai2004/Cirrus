@@ -35,7 +35,7 @@ const api = async (method, path, body) => {
   return { status: res.status, json }
 }
 const listCloud = async (dir) =>
-  ((await api('GET', `/api/files/list?path=${encodeURIComponent(dir)}&page=1&page_size=500`)).json?.items ?? [])
+  (await api('GET', `/api/files/list?path=${encodeURIComponent(dir)}&page=1&page_size=500`)).json?.items ?? []
 const namesOf = (items) => items.map((i) => i.name)
 
 /** 按游标翻完整个回收站，返回名字精确等于 name 的条目（找不到返回 null） */
@@ -95,7 +95,11 @@ try {
   check('GET /api/recycle → 200', first.status === 200, `${first.status} ${JSON.stringify(first.json?.message ?? '')}`)
   check('items 是数组', Array.isArray(first.json?.items), String(first.json?.items?.length))
   const cursor = first.json?.next_cursor
-  check('next_cursor 为 null 或字符串', cursor === null || cursor === undefined || typeof cursor === 'string', String(cursor))
+  check(
+    'next_cursor 为 null 或字符串',
+    cursor === null || cursor === undefined || typeof cursor === 'string',
+    String(cursor)
+  )
   const sample = first.json?.items?.[0]
   if (sample) {
     const keys = ['id', 'name', 'is_dir', 'size', 'trashed_at', 'remaining_days', 'parent_id']
@@ -131,9 +135,17 @@ try {
   form.append('file', new Blob(['cirrus recycle diag\n'], { type: 'text/plain' }), PROBE)
   const upRes = await fetch(API + '/api/upload', { method: 'POST', body: form, signal: AbortSignal.timeout(60_000) })
   const upJson = await upRes.json().catch(() => null)
-  check('multipart 上传受理', upRes.status === 200 && typeof upJson?.task_id === 'string', `${upRes.status} ${JSON.stringify(upJson)}`)
+  check(
+    'multipart 上传受理',
+    upRes.status === 200 && typeof upJson?.task_id === 'string',
+    `${upRes.status} ${JSON.stringify(upJson)}`
+  )
   const upTransfer = upJson?.task_id ? await waitTransfer(upJson.task_id) : { status: 'none' }
-  check('上传任务成功', upTransfer.status === 'finished', JSON.stringify({ status: upTransfer.status, error: upTransfer.error }))
+  check(
+    '上传任务成功',
+    upTransfer.status === 'finished',
+    JSON.stringify({ status: upTransfer.status, error: upTransfer.error })
+  )
   check('目录里能看到文件', namesOf(await listCloud(TMP)).includes(PROBE), JSON.stringify(await listCloud(TMP)))
 
   const del1 = await api('POST', '/api/files/delete', { path: TMP, recursive: true })
@@ -144,16 +156,17 @@ try {
   check(
     '回收站条目形态正确',
     Boolean(hit1) && hit1.is_dir === true && typeof hit1.id === 'string' && hit1.id.length > 0,
-    JSON.stringify(hit1),
+    JSON.stringify(hit1)
   )
   // 没找到条目就不发还原请求（不给真实后端发畸形请求）
-  const restore = hit1
-    ? await api('POST', '/api/recycle/restore', { ids: [hit1.id] })
-    : { status: 0, json: null }
+  const restore = hit1 ? await api('POST', '/api/recycle/restore', { ids: [hit1.id] }) : { status: 0, json: null }
   check(
     '还原请求成功',
-    Boolean(hit1) && restore.status === 200 && restore.json?.ok === true && (restore.json?.task_id === null || typeof restore.json?.task_id === 'string'),
-    `${restore.status} ${JSON.stringify(restore.json)}`,
+    Boolean(hit1) &&
+      restore.status === 200 &&
+      restore.json?.ok === true &&
+      (restore.json?.task_id === null || typeof restore.json?.task_id === 'string'),
+    `${restore.status} ${JSON.stringify(restore.json)}`
   )
   // 还原是云端异步任务，列表可能滞后：轮询确认回到原位置
   const backUntil = Date.now() + 60_000
@@ -177,13 +190,14 @@ try {
   if (hit2) owned.set(hit2.id, hit2.name)
   check('回收站里再次找到该目录', Boolean(hit2), hit2 ? JSON.stringify(hit2) : '未找到')
   // 没找到条目就不发删除请求（不给真实后端发畸形请求）
-  const purge = hit2
-    ? await api('POST', '/api/recycle/delete', { ids: [hit2.id] })
-    : { status: 0, json: null }
+  const purge = hit2 ? await api('POST', '/api/recycle/delete', { ids: [hit2.id] }) : { status: 0, json: null }
   check(
     '彻底删除请求成功',
-    Boolean(hit2) && purge.status === 200 && purge.json?.ok === true && (purge.json?.task_id === null || typeof purge.json?.task_id === 'string'),
-    `${purge.status} ${JSON.stringify(purge.json)}`,
+    Boolean(hit2) &&
+      purge.status === 200 &&
+      purge.json?.ok === true &&
+      (purge.json?.task_id === null || typeof purge.json?.task_id === 'string'),
+    `${purge.status} ${JSON.stringify(purge.json)}`
   )
   const goneFromRecycle = await waitGoneFromRecycle(TMP)
   check('彻底删除后回收站里没有', goneFromRecycle)
@@ -269,7 +283,9 @@ try {
         await api('POST', '/api/recycle/delete', { ids: ids.slice(i, i + 100) })
       }
     }
-    console.log(`兜底清理完成：云端目录${namesOf(await listCloud('/')).includes(TMP) ? '仍残留' : '已清除'}，回收站双重匹配条目清理 ${leftover.length} 个`)
+    console.log(
+      `兜底清理完成：云端目录${namesOf(await listCloud('/')).includes(TMP) ? '仍残留' : '已清除'}，回收站双重匹配条目清理 ${leftover.length} 个`
+    )
   } catch (e) {
     console.log(`兜底清理失败（需要人工检查 ${TMP}）：${e.message}`)
   }

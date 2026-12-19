@@ -44,7 +44,7 @@ const isFiles = computed(() => kind.value === 'files')
 // 这里响应式地把被隐藏的页面与根文件夹之外的路径收敛掉；本机 / 主人会话 converge 内部直接返回
 watch(
   () => session.info,
-  () => tabs.convergeToRoot(),
+  () => tabs.convergeToRoot()
 )
 
 onMounted(() => {
@@ -84,11 +84,7 @@ onMounted(() => {
   </div>
   <div v-else class="flex h-screen flex-col overflow-hidden">
     <!-- 可选背景图（设置页） -->
-    <div
-      v-if="settings.background"
-      class="bg-layer"
-      :style="{ backgroundImage: `url(${settings.background})` }"
-    />
+    <div v-if="settings.background" class="bg-layer" :style="{ backgroundImage: `url(${settings.background})` }" />
 
     <!-- 横幅（Explorer 式）：标签条 + 地址行（功能页是页头）+ 命令栏，横贯全宽、贴窗口顶。
          所有页面恒为三行、每行 44px，切页面时内容卡片上缘不跳动。

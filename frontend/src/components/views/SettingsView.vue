@@ -62,24 +62,12 @@ function scrollToGroup(group: string) {
 
   <!-- 命令栏（横幅第 3 行）：七个面板的跳转按钮 -->
   <Teleport to="[data-view-command-slot]">
-    <button
-      v-for="p in PANELS_LEFT"
-      :key="p.group"
-      class="cb-btn"
-      :title="p.label"
-      @click="scrollToGroup(p.group)"
-    >
+    <button v-for="p in PANELS_LEFT" :key="p.group" class="cb-btn" :title="p.label" @click="scrollToGroup(p.group)">
       <component :is="p.icon" :size="15" />
       <span class="cb-label">{{ p.label }}</span>
     </button>
     <div class="cb-sep" />
-    <button
-      v-for="p in PANELS_RIGHT"
-      :key="p.group"
-      class="cb-btn"
-      :title="p.label"
-      @click="scrollToGroup(p.group)"
-    >
+    <button v-for="p in PANELS_RIGHT" :key="p.group" class="cb-btn" :title="p.label" @click="scrollToGroup(p.group)">
       <component :is="p.icon" :size="15" />
       <span class="cb-label">{{ p.label }}</span>
     </button>

@@ -42,7 +42,7 @@ function reload() {
 /** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：每按一次重新拉一遍 */
 watch(
   () => ui.viewRefresh,
-  () => reload(),
+  () => reload()
 )
 
 // ---------- 月份槽位（卡片顶部的固定行，滚动区外面） ----------
@@ -106,7 +106,7 @@ watch(
   () => {
     hoverIdx.value = -1
     void nextTick().then(scheduleRecompute)
-  },
+  }
 )
 
 onMounted(() => {
@@ -383,62 +383,57 @@ function focusPaneRoot(paneId: string) {
          指针靠到卡片右缘 / 正在滚动时淡入，移开 / 停下后淡出；右端锚在滚动条左侧 2px（实测） -->
     <div class="relative min-h-0 flex-1">
       <div ref="scroller" class="h-full overflow-y-auto px-5" @scroll.passive="onRailScroll">
-      <!-- 首次加载：骨架屏（与正式版面同列数，加载完不跳） -->
-      <div v-if="gallery.loading && !gallery.items.length" class="gallery-skeleton" aria-hidden="true">
-        <div class="gallery-grid">
-          <div v-for="i in 21" :key="i" class="gallery-cell" />
-        </div>
-      </div>
-
-      <!-- 加载失败 -->
-      <div v-else-if="gallery.error && !gallery.items.length" class="gallery-state">
-        <div class="gallery-state-icon bg-error/10 text-error">
-          <Images :size="26" :stroke-width="1.5" />
-        </div>
-        <p class="text-sm font-medium">加载失败</p>
-        <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="reload">重试</button>
-      </div>
-
-      <!-- 空结果（含筛选后为空） -->
-      <div v-else-if="!gallery.filtered.length" class="gallery-state">
-        <div class="gallery-state-icon bg-primary/10 text-primary">
-          <Images :size="26" :stroke-width="1.5" />
-        </div>
-        <p class="text-sm font-medium">没有图片或视频</p>
-      </div>
-
-      <!-- 按月份分节：除第一个月外，节开头自带一行月份标题（静态、随内容滚走、绝不吸顶） -->
-      <template v-else>
-        <section
-          v-for="(m, mi) in gallery.months"
-          :key="m.key"
-          class="gallery-month"
-          :data-gallery-month="m.key"
-        >
-          <div v-if="mi > 0" class="gallery-month-head" :data-gallery-month-head="m.key">
-            <div class="gallery-month-line">
-              <span class="text-xs font-medium text-faint">{{ yearOf(m.key) }}</span>
-              <span class="text-[15px] font-semibold">{{ monthOf(m.key) }}</span>
-              <span class="text-xs text-dim tabular-nums">{{ m.items.length }} 项</span>
-            </div>
-          </div>
+        <!-- 首次加载：骨架屏（与正式版面同列数，加载完不跳） -->
+        <div v-if="gallery.loading && !gallery.items.length" class="gallery-skeleton" aria-hidden="true">
           <div class="gallery-grid">
-            <figure
-              v-for="it in m.items"
-              :key="it.path"
-              class="gallery-cell"
-              :title="it.name"
-              @click="open(it)"
-              @contextmenu="onMenu($event, it)"
-            >
-              <ThumbImg :path="it.path" :version="`${it.size}-${it.modified}`" :alt="it.name" />
-              <span v-if="it.media === 'video'" class="gallery-badge">
-                <Play :size="11" fill="currentColor" />
-              </span>
-            </figure>
+            <div v-for="i in 21" :key="i" class="gallery-cell" />
           </div>
-        </section>
-      </template>
+        </div>
+
+        <!-- 加载失败 -->
+        <div v-else-if="gallery.error && !gallery.items.length" class="gallery-state">
+          <div class="gallery-state-icon bg-error/10 text-error">
+            <Images :size="26" :stroke-width="1.5" />
+          </div>
+          <p class="text-sm font-medium">加载失败</p>
+          <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="reload">重试</button>
+        </div>
+
+        <!-- 空结果（含筛选后为空） -->
+        <div v-else-if="!gallery.filtered.length" class="gallery-state">
+          <div class="gallery-state-icon bg-primary/10 text-primary">
+            <Images :size="26" :stroke-width="1.5" />
+          </div>
+          <p class="text-sm font-medium">没有图片或视频</p>
+        </div>
+
+        <!-- 按月份分节：除第一个月外，节开头自带一行月份标题（静态、随内容滚走、绝不吸顶） -->
+        <template v-else>
+          <section v-for="(m, mi) in gallery.months" :key="m.key" class="gallery-month" :data-gallery-month="m.key">
+            <div v-if="mi > 0" class="gallery-month-head" :data-gallery-month-head="m.key">
+              <div class="gallery-month-line">
+                <span class="text-xs font-medium text-faint">{{ yearOf(m.key) }}</span>
+                <span class="text-[15px] font-semibold">{{ monthOf(m.key) }}</span>
+                <span class="text-xs text-dim tabular-nums">{{ m.items.length }} 项</span>
+              </div>
+            </div>
+            <div class="gallery-grid">
+              <figure
+                v-for="it in m.items"
+                :key="it.path"
+                class="gallery-cell"
+                :title="it.name"
+                @click="open(it)"
+                @contextmenu="onMenu($event, it)"
+              >
+                <ThumbImg :path="it.path" :version="`${it.size}-${it.modified}`" :alt="it.name" />
+                <span v-if="it.media === 'video'" class="gallery-badge">
+                  <Play :size="11" fill="currentColor" />
+                </span>
+              </figure>
+            </div>
+          </section>
+        </template>
       </div>
 
       <!-- 月份刻度：一个月一条、上 = 第一个月、等距不按内容高度；根不接收指针事件，

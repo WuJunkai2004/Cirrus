@@ -63,14 +63,11 @@ try {
   const storeNames = await inPage(() => [...ctx.pinia._s.keys()])
   console.log('stores:', storeNames.join(', '))
 
-  await inPage(
-    (dir) => {
-      // 新建标签页进首页，再导航到目标目录（当前标签页是什么页面都无所谓）
-      const tab = ctx.tabs.addTab('files', dir)
-      ctx.tabs.activateTab(tab.id)
-    },
-    DIR,
-  )
+  await inPage((dir) => {
+    // 新建标签页进首页，再导航到目标目录（当前标签页是什么页面都无所谓）
+    const tab = ctx.tabs.addTab('files', dir)
+    ctx.tabs.activateTab(tab.id)
+  }, DIR)
   await sleep(4500)
   const { viewId } = await leaf0()
 
@@ -99,25 +96,45 @@ try {
   const { banner, bannerRows, aside, card } = geom
   check(
     '横幅贴窗口顶、横贯全宽，三行各 44px（标签条 + 地址行 + 命令栏）',
-    banner?.x === 0 && banner?.y === 0 && banner?.w === geom.vw && banner?.h === 132 && bannerRows?.length === 3 && bannerRows.every((r, i) => r.y === i * 44 && r.h === 44 && r.w === geom.vw),
-    JSON.stringify({ banner, rows: bannerRows }),
+    banner?.x === 0 &&
+      banner?.y === 0 &&
+      banner?.w === geom.vw &&
+      banner?.h === 132 &&
+      bannerRows?.length === 3 &&
+      bannerRows.every((r, i) => r.y === i * 44 && r.h === 44 && r.w === geom.vw),
+    JSON.stringify({ banner, rows: bannerRows })
   )
-  check('导航窗格在横幅下面、贴窗口左缘通到底', aside?.x === 0 && aside?.y === banner?.h && aside?.y + aside?.h === geom.vh, JSON.stringify(aside))
+  check(
+    '导航窗格在横幅下面、贴窗口左缘通到底',
+    aside?.x === 0 && aside?.y === banner?.h && aside?.y + aside?.h === geom.vh,
+    JSON.stringify(aside)
+  )
   check(
     '内容卡片四周各 8px（与导航窗格、横幅、窗口右缘 / 下缘之间）',
-    card?.x === aside.x + aside.w + 8 && card?.y === banner.h + 8 && card?.x + card?.w === geom.vw - 8 && card?.y + card?.h === geom.vh - 8,
-    JSON.stringify(card),
+    card?.x === aside.x + aside.w + 8 &&
+      card?.y === banner.h + 8 &&
+      card?.x + card?.w === geom.vw - 8 &&
+      card?.y + card?.h === geom.vh - 8,
+    JSON.stringify(card)
   )
-  check('窗格只剩内容区 + 状态条（地址行与命令栏在横幅上）', geom.paneRows?.length === 2 && geom.paneRows[0].h > 100 && geom.paneRows[1].h < 40, JSON.stringify(geom.paneRows))
+  check(
+    '窗格只剩内容区 + 状态条（地址行与命令栏在横幅上）',
+    geom.paneRows?.length === 2 && geom.paneRows[0].h > 100 && geom.paneRows[1].h < 40,
+    JSON.stringify(geom.paneRows)
+  )
   check('目录条目已渲染', geom.items > 0, `${geom.items} 项`)
   await page.screenshot({ path: join(SHOTS, 'verify-ui-1-grid.png') })
 
   // ---------- 2) 文件夹右键菜单 ----------
   const menu = await page.evaluate(() => {
-    const el = [...document.querySelectorAll('[data-file-item]')].find((e) => e.title && !/\.[a-z0-9]{2,5}$/i.test(e.dataset.fileItem))
+    const el = [...document.querySelectorAll('[data-file-item]')].find(
+      (e) => e.title && !/\.[a-z0-9]{2,5}$/i.test(e.dataset.fileItem)
+    )
     if (!el) return { opened: false }
     const b = el.getBoundingClientRect()
-    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 24, clientY: b.y + 24 }))
+    el.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 24, clientY: b.y + 24 })
+    )
     return { opened: true }
   })
   await sleep(300)
@@ -138,13 +155,10 @@ try {
   await sleep(200)
 
   // ---------- 3) 颜色标签 + 固定到侧边栏（经 store 写入） ----------
-  const dirNames = await inPage(
-    async (dir) => {
-      const r = await fetch('/api/files/list?path=' + encodeURIComponent(dir) + '&page_size=500')
-      return (await r.json()).items.filter((i) => i.kind === 'dir').map((i) => i.name)
-    },
-    DIR,
-  )
+  const dirNames = await inPage(async (dir) => {
+    const r = await fetch('/api/files/list?path=' + encodeURIComponent(dir) + '&page_size=500')
+    return (await r.json()).items.filter((i) => i.kind === 'dir').map((i) => i.name)
+  }, DIR)
   const applied = await inPage(
     ({ dir, names }) => {
       const out = { labels: null, pins: null, keys: ['red', 'blue', 'green'] }
@@ -158,7 +172,7 @@ try {
       }
       return out
     },
-    { dir: DIR, names: dirNames },
+    { dir: DIR, names: dirNames }
   )
   console.log('标签/固定:', JSON.stringify(applied))
   await sleep(500)
@@ -210,7 +224,13 @@ try {
     header: document.querySelector('[data-view-header-slot]')?.textContent.trim() ?? '',
     bannerRows: document.querySelector('.tab-pill')?.closest('header')?.parentElement?.children.length,
   }))
-  check('设置页：页头在横幅里、七个面板齐全且顺序正确、没有保存按钮', settings.header.includes('设置') && settings.groups.join() === 'general,appearance,account,system,network,webdav,dav-users' && settings.saveButtons === 0, JSON.stringify(settings.groups))
+  check(
+    '设置页：页头在横幅里、七个面板齐全且顺序正确、没有保存按钮',
+    settings.header.includes('设置') &&
+      settings.groups.join() === 'general,appearance,account,system,network,webdav,dav-users' &&
+      settings.saveButtons === 0,
+    JSON.stringify(settings.groups)
+  )
   check('设置页出现透明度滑杆', settings.text.includes('透明度'))
   check('功能页的横幅也是三行（页头 + 命令栏）', settings.bannerRows === 3, `rows=${settings.bannerRows}`)
   await page.screenshot({ path: join(SHOTS, 'verify-ui-7-settings.png') })
@@ -228,7 +248,11 @@ try {
     while (n.type === 'split') n = n.children[0]
     return { kind: tab.kind, path: n.view.path, active: tab.id === ctx.tabs.activeTabId, title: ctx.tabs.tabTitle(tab) }
   })
-  check('从设置页回到文件页：标签页与目录原样恢复', restored.kind === 'files' && restored.path === DIR && restored.active, JSON.stringify(restored))
+  check(
+    '从设置页回到文件页：标签页与目录原样恢复',
+    restored.kind === 'files' && restored.path === DIR && restored.active,
+    JSON.stringify(restored)
+  )
   await page.screenshot({ path: join(SHOTS, 'verify-ui-8-dark.png') })
 } catch (e) {
   console.error('脚本异常:', e)
@@ -237,6 +261,8 @@ try {
 
 if (errors.length) console.log('页面错误:\n  ' + errors.slice(0, 15).join('\n  '))
 const failed = results.filter((r) => !r.ok)
-console.log(`\n合计 ${results.length} 项，失败 ${failed.length} 项${failed.length ? '：' + failed.map((f) => f.name).join('；') : ''}`)
+console.log(
+  `\n合计 ${results.length} 项，失败 ${failed.length} 项${failed.length ? '：' + failed.map((f) => f.name).join('；') : ''}`
+)
 await browser.close()
 process.exit(failed.length ? 1 : 0)

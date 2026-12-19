@@ -63,7 +63,7 @@ watch(
     mode.value = 'form'
     savedTask.value = null
     plan.value = null
-  },
+  }
 )
 
 function setDirection(d: SyncDirection) {
@@ -225,7 +225,11 @@ async function executePlan() {
             placeholder="D:\data"
           />
           <!-- 「选择」弹的是运行 Cirrus 那台电脑的系统对话框，远程会话里不出现；路径仍可手输 -->
-          <button v-if="!isRemoteSession" class="btn btn-ghost btn-sm h-7 min-h-0 rounded-[0.625rem] px-2" @click="chooseLocal">
+          <button
+            v-if="!isRemoteSession"
+            class="btn btn-ghost btn-sm h-7 min-h-0 rounded-[0.625rem] px-2"
+            @click="chooseLocal"
+          >
             <FolderOpen :size="14" />
             选择
           </button>

@@ -151,10 +151,13 @@ watch(
     if (!firstPath) void focusRoot()
     firstPath = false
   },
-  { immediate: true },
+  { immediate: true }
 )
 // 任何 mutation（重命名/移动/删除/上传）后全局强制走网络（后端已精准失效）
-watch(() => tabs.refreshTick, () => void load({ fresh: true }))
+watch(
+  () => tabs.refreshTick,
+  () => void load({ fresh: true })
+)
 
 // ---------- 排序 + 搜索过滤 ----------
 const filtered = computed(() => {
@@ -174,9 +177,7 @@ const filtered = computed(() => {
 const selCount = computed(() => props.state.selection.length)
 const selSize = computed(() => {
   const sel = new Set(props.state.selection)
-  return entries.value
-    .filter((i) => sel.has(i.name) && i.kind !== 'dir')
-    .reduce((sum, i) => sum + i.size, 0)
+  return entries.value.filter((i) => sel.has(i.name) && i.kind !== 'dir').reduce((sum, i) => sum + i.size, 0)
 })
 
 const canBack = computed(() => props.state.hIndex > 0)
@@ -294,9 +295,7 @@ function applyMarqueeSelection() {
       if (name) names.push(name)
     }
   }
-  props.state.selection = marqueeSt.additive
-    ? Array.from(new Set([...marqueeSt.base, ...names]))
-    : names
+  props.state.selection = marqueeSt.additive ? Array.from(new Set([...marqueeSt.base, ...names])) : names
 }
 
 function marqueeFrame() {
@@ -415,7 +414,11 @@ function downloadTargets(targets: FileItem[]) {
 async function downloadToTargets(targets: FileItem[]) {
   const localDir = await pickLocalFolder()
   if (!localDir) return
-  await startLocalDownload(targets.map((t) => joinPath(entriesDir.value, t.name)), localDir, false)
+  await startLocalDownload(
+    targets.map((t) => joinPath(entriesDir.value, t.name)),
+    localDir,
+    false
+  )
 }
 
 /** 下载到本机文件夹；目标已有同名项时（后端 409 冲突）询问是否覆盖 */
@@ -577,7 +580,7 @@ async function performCopy(sources: string[], dir: string): Promise<boolean> {
           settled = true
           stop()
           resolve(false)
-        },
+        }
       )
       dialogs.open(request)
     })
@@ -624,9 +627,7 @@ async function pasteFromClip() {
   }
   const sources = p.names.map((n) => joinPath(p.dir, n))
   const ok =
-    p.op === 'copy'
-      ? await performCopy(sources, props.state.path)
-      : await performMove(sources, props.state.path)
+    p.op === 'copy' ? await performCopy(sources, props.state.path) : await performMove(sources, props.state.path)
   // 剪切粘贴成功后清空剪贴板
   if (ok && p.op === 'cut') clip.clear()
 }
@@ -656,17 +657,25 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
       : menuItem('打开', FolderOpen, single ? () => openItem(single) : undefined, { disabled: !single }),
     menuItem('下载', Download, () => downloadTargets(targets)),
     // 「下载到…」落盘到运行 Cirrus 那台电脑的本机文件夹，远程会话没有这个能力
-    ...(!isRemoteSession
-      ? [menuItem('下载到…', HardDriveDownload, () => void downloadToTargets(targets))]
-      : []),
+    ...(!isRemoteSession ? [menuItem('下载到…', HardDriveDownload, () => void downloadToTargets(targets))] : []),
     ...(pinItem ? [pinItem] : []),
     ...(colorItem ? [colorItem] : []),
     // 剪切 / 复制 / 重命名 / 删除是写操作：没有管理权限的账号会话整组不出现
     ...(canManage.value
       ? [
           menuDivider(),
-          menuItem('剪切', Scissors, () => clip.cut(dir, targets.map((t) => t.name))),
-          menuItem('复制', Copy, () => clip.copy(dir, targets.map((t) => t.name))),
+          menuItem('剪切', Scissors, () =>
+            clip.cut(
+              dir,
+              targets.map((t) => t.name)
+            )
+          ),
+          menuItem('复制', Copy, () =>
+            clip.copy(
+              dir,
+              targets.map((t) => t.name)
+            )
+          ),
           menuItem('重命名', Pencil, single ? () => renameItem(single) : undefined, {
             disabled: targets.length !== 1,
           }),
@@ -725,7 +734,7 @@ function buildBlankMenu(): MenuItem[] {
     ]),
     menuDivider(),
     menuItem('全部选中', null, selectAll),
-    menuItem('刷新', RefreshCw, () => void load()),
+    menuItem('刷新', RefreshCw, () => void load())
   )
   return items
 }
@@ -755,7 +764,7 @@ async function startUpload(list: UploadEntry[], force: boolean) {
     // 响应只代表本地服务收下了文件，云端上传在后台任务里继续：
     // 交给后端任务后，「上传完成」提示与目录刷新都等真正的终态事件
     const taskId = await uploadMultipart(props.state.path, list, force, (loaded) =>
-      transfer.updateLocalUpload(rowId, loaded),
+      transfer.updateLocalUpload(rowId, loaded)
     )
     if (transfer.adoptUpload(rowId, taskId)) return
     // 旧后端（无 task_id）或事件通道离线：保持原有立即收尾
@@ -824,9 +833,7 @@ async function pasteFromSystemClipboard() {
     const files: File[] = []
     let text = ''
     for (const ci of clipItems) {
-      const fileTypes = ci.types.filter(
-        (t) => t.startsWith('image/') || t === 'Files' || t.startsWith('application/'),
-      )
+      const fileTypes = ci.types.filter((t) => t.startsWith('image/') || t === 'Files' || t.startsWith('application/'))
       if (fileTypes.length) {
         for (const t of fileTypes) {
           const blob = await ci.getType(t)
@@ -838,7 +845,10 @@ async function pasteFromSystemClipboard() {
       }
     }
     if (files.length) {
-      void startUpload(files.map((f) => ({ file: f })), false)
+      void startUpload(
+        files.map((f) => ({ file: f })),
+        false
+      )
       return
     }
     // 本机路径上传只在本机会话可用；远程会话里像本机路径的文本不处理
@@ -878,7 +888,10 @@ function onWindowPaste(e: ClipboardEvent) {
   }
   e.preventDefault()
   if (files.length) {
-    void startUpload(files.map((f) => ({ file: f })), false)
+    void startUpload(
+      files.map((f) => ({ file: f })),
+      false
+    )
     return
   }
   dialogs.open({ kind: 'uploadLocal', localPaths: [text], remoteDir: props.state.path })
@@ -1041,13 +1054,11 @@ watch(
   (_, old) => {
     unregisterPaneChrome(old)
     registerPaneChrome(chrome)
-  },
+  }
 )
 
 /** 标签内有多个窗格时给聚焦窗格画内描边（单窗格不画） */
-const paneFocused = computed(
-  () => tabs.activeTab?.pane.type === 'split' && tabs.isFocused(props.tabId, props.state.id),
-)
+const paneFocused = computed(() => tabs.activeTab?.pane.type === 'split' && tabs.isFocused(props.tabId, props.state.id))
 
 onMounted(() => {
   window.addEventListener('paste', onWindowPaste)

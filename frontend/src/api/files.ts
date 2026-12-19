@@ -4,16 +4,12 @@ import type { FileListResult } from './types'
 const PAGE_SIZE = 500
 
 async function listAll(path: string): Promise<FileListResult['items']> {
-  const first = await http.get<FileListResult>(
-    `/api/files/list?path=${enc(path)}&page=1&page_size=${PAGE_SIZE}`,
-  )
+  const first = await http.get<FileListResult>(`/api/files/list?path=${enc(path)}&page=1&page_size=${PAGE_SIZE}`)
   const items = [...first.items]
   let page = 1
   while (items.length < first.total && page < 50) {
     page += 1
-    const next = await http.get<FileListResult>(
-      `/api/files/list?path=${enc(path)}&page=${page}&page_size=${PAGE_SIZE}`,
-    )
+    const next = await http.get<FileListResult>(`/api/files/list?path=${enc(path)}&page=${page}&page_size=${PAGE_SIZE}`)
     if (!next.items.length) break
     items.push(...next.items)
   }
@@ -38,6 +34,5 @@ export const filesApi = {
       allow_file_conflict: allowFileConflict,
     }),
   /** 移入云盘回收站 */
-  delete: (path: string, recursive = true) =>
-    http.post<{ ok?: boolean }>('/api/files/delete', { path, recursive }),
+  delete: (path: string, recursive = true) => http.post<{ ok?: boolean }>('/api/files/delete', { path, recursive }),
 }

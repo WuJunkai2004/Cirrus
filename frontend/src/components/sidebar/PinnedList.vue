@@ -17,9 +17,7 @@ const tabs = useTabsStore()
 const ctx = useContextMenuStore()
 
 /** 只显示根文件夹内的固定项（账号会话限定可见范围；本机 / 主人恒原样） */
-const visible = computed(() =>
-  session.scoped ? pins.list.filter((p) => isInRoot(session.root, p)) : pins.list,
-)
+const visible = computed(() => (session.scoped ? pins.list.filter((p) => isInRoot(session.root, p)) : pins.list))
 
 /** 当前标签聚焦窗格的路径（高亮判断用）；当前标签不是文件页时不高亮 */
 const activePath = computed(() => {
@@ -86,12 +84,7 @@ function onItemMenu(e: MouseEvent, path: string) {
         @contextmenu="onItemMenu($event, path)"
       >
         <span class="nav-icon">
-          <KindIcon
-            :name="basename(path)"
-            kind="dir"
-            :size="19"
-            :color="labels.colorOf(path)"
-          />
+          <KindIcon :name="basename(path)" kind="dir" :size="19" :color="labels.colorOf(path)" />
         </span>
         <span class="truncate">{{ basename(path) }}</span>
       </button>

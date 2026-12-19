@@ -48,11 +48,7 @@ function clearBackground() {
           v-for="opt in themeOptions"
           :key="opt.key"
           class="flex items-center gap-1.5 rounded-[0.625rem] px-3 py-1.5 text-[13px] transition-colors duration-200"
-          :class="
-            settings.mode === opt.key
-              ? 'bg-primary/15 text-primary'
-              : 'text-dim hover:bg-base-content/3'
-          "
+          :class="settings.mode === opt.key ? 'bg-primary/15 text-primary' : 'text-dim hover:bg-base-content/3'"
           @click="settings.setMode(opt.key)"
         >
           <component :is="opt.icon" :size="15" />
@@ -98,9 +94,7 @@ function clearBackground() {
               :style="{ background: c }"
             />
           </div>
-          <div
-            class="cirrus-glass absolute inset-0 flex items-center justify-center text-xs text-faint"
-          >
+          <div class="cirrus-glass absolute inset-0 flex items-center justify-center text-xs text-faint">
             模糊 {{ settings.blur }}px · 透明度 {{ settings.transparency }}%
           </div>
         </div>
@@ -112,11 +106,7 @@ function clearBackground() {
         选择图片
         <input type="file" accept="image/*" class="hidden" @change="onBackgroundPick" />
       </label>
-      <button
-        v-if="settings.background"
-        class="btn btn-ghost btn-sm rounded-[0.625rem]"
-        @click="clearBackground"
-      >
+      <button v-if="settings.background" class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="clearBackground">
         关闭
       </button>
       <img
