@@ -19,7 +19,7 @@ npm run format       # Prettier 格式化（配置在 .prettierrc）
 npm run format:check # 只检查不改
 ```
 
-冒烟需要 mock（13901）和指向它的 dev（5173）同时在线；「远程会话」「账号会话」两节另需各自独立的 mock + dev（用 `CIRRUS_VITE_HOST` 分开依赖缓存），起法见 `scripts/verify-regressions-remote.mjs` 文件头；地址用 `CIRRUS_VERIFY_BASE` / `CIRRUS_VERIFY_REMOTE_BASE` / `CIRRUS_VERIFY_ACCOUNT_BASE` 指定，不设则对应节跳过。
+冒烟需要 mock（13901）和指向它的 dev（5173）同时在线；「远程会话」「账号会话」两节另需各自独立的 mock + dev（用 `CIRRUS_VITE_HOST` 分开依赖缓存），起法见 `scripts/verify-regressions-remote.mjs` 文件头；地址用 `CIRRUS_VERIFY_BASE` / `CIRRUS_VERIFY_REMOTE_BASE` / `CIRRUS_VERIFY_ACCOUNT_BASE` / `CIRRUS_VERIFY_ACCOUNT_DELETE_BASE` 指定，不设则对应节跳过。
 
 `scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试；对接真实账号的脚本会写云盘（只落在自建的 `/cirrus-test/`），跑之前先看根 `AGENTS.md`「验证与测试」一节。
 
