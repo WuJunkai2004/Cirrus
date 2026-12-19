@@ -7,7 +7,7 @@
 - [ ] 服务端没登录 139 时，账号会话被「登录 Cirrus」遮罩挡住：`auth.gateVisible` 只看 `logged_in`，不分 会话身份——遮罩引导贴的是主人自己的 `authorization`，账号用户既没有这个凭据，账号会话也没有设置页可登录。要么给账号会话一条出路，要么明确提示「等待服务端登录 139」。
 - [ ] 账号会话里越界地址被 `tabs.clampToRoot` 无声落到根文件夹（地址栏输入、恢复的会话路径都走它），没有任何提示；后端此时会回 403 `out_of_scope`，前端可补一条 toast 或视觉反馈。
 - [ ] 图片页缓存不随根变化失效：`stores/gallery.ts` 只有 60 秒去重，`session.root` 变了（账号根文件夹被改、同一窗口换身份）`loadedAt` 也不重置，最长一分钟显示旧根的媒体。
-- [ ] 跑一遍受影响的 diag 与冒烟：`diag-remote`（账号会话段是新加的，改 `guard.rs` / `api/accounts.rs` / `remote.rs` 后必须跑）、`diag-webdav`（建删账号已改走 `/api/system/accounts`）、`diag-sync-tasks`、`diag-update`、`diag-desktop`（放在所有验收之后）；`diag-dnd` 仍标记「别跑」。mock 冒烟要含新加的「账号会话受限形态」一节（起法见 `AGENTS.md`）。跑会写云盘的脚本之前先告诉用户，写操作只落 `/cirrus-test/`。
+- [ ] 还没跑的真机脚本：`diag-webdav`（建删账号已改走 `/api/system/accounts`；它会反复开关用户实例的 WebDAV 服务，而 `demoUser` 正被设备使用——先问用户再跑）、`diag-sync-tasks`、`diag-update`、`diag-desktop`（放在所有验收之后）；`diag-dnd` 仍标记「别跑」。`diag-remote`（含账号会话段）、`diag-ui` 与 mock 冒烟（含「账号会话受限形态」一节）本轮已全过。跑会写云盘的脚本之前先告诉用户，写操作只落 `/cirrus-test/`。
 
 ## 环境
 
