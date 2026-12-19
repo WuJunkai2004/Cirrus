@@ -12,6 +12,6 @@
 ## 环境
 
 - 用户实例：`target\debug\cirrus.exe`（debug），由 `powershell Start-Process … -WindowStyle Hidden` 拉起的独立进程，监听 `0.0.0.0:13900`（「允许远程连接」开着）。日志 `%LOCALAPPDATA%\cirrus\logs\cirrus.log`；`config.toml` 里 `auto_open = true`，后台拉起必须带 `--hidden`。
-- WebDAV 挂在 `/dav`（设置里开着，账号 `demoUser`，在设置页「账号」卡）；远程白名单：IP `203.0.113.52`（dav-client），域名 `203.0.113.119` / tailnet 域名 / `desk`。**别动 `demoUser` 账号**。
+- WebDAV 挂在 `/dav`（设置里开着，账号在设置页「账号」卡）；远程白名单：IP / 域名条目以实例 `config.toml` 的 `[remote]` 段为准，**别动用户正在用的账号**。
 - 冒烟跑法见 `AGENTS.md`「验证与测试」；mock（13901）/ dev（5173、5174、5175）跑完必须收干净。
-- 留给用户亲手验证的（自动化做不了）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；dav-client 用 `demoUser` 连 `http://203.0.113.119:13900/dav/` 读写；远程用账号登录网页、确认只看得到自己的根文件夹。
+- 留给用户亲手验证的（自动化做不了）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；WebDAV 客户端设备（`dav-client`）用示例账号连 `http://<主机>:13900/dav/` 读写；远程用账号登录网页、确认只看得到自己的根文件夹。

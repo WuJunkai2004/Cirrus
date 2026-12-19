@@ -3397,7 +3397,7 @@ async function remoteSection(browser, check, errors) {
       )
 
       // 多行 / 逗号分隔一次粘四条（IP 与域名混在一起）：自动判型分入两张表，对应一次 PUT
-      await whitelistPaste('desk\n203.0.113.52, 10.0.0.0/8\desk.example.com')
+      await whitelistPaste('desk\n203.0.113.52, 10.0.0.0/8\ndesk.example.com')
       await waitLastPut(
         (p) =>
           p.allowed_ips.join() === '203.0.113.7,203.0.113.52,10.0.0.0/8' &&

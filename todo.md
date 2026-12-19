@@ -25,7 +25,7 @@
 
 - 账号会话在服务端没登录 139 时被「登录 Cirrus」遮罩挡住：遮罩不分会话身份（`auth.gateVisible` 只看 `logged_in`），引导贴的是主人自己的 authorization——账号用户既没有这个凭据，也没有设置页可登录。
 - 账号会话里输入越界地址被 `tabs.clampToRoot` 无声落到根文件夹，没有任何提示。
-- 真机验证（需要用户在场）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；dav-client 用 `demoUser` 连 `http://203.0.113.119:13900/dav/` 读写。
+- 真机验证（需要用户在场）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；WebDAV 客户端设备（`dav-client`）用示例账号连 `http://<主机>:13900/dav/` 读写。
 - `OPTIONS *`（asterisk-form）进不了 `/dav` 路由（主服务回 405）；HTTP/1.0 的 WebDAV 客户端会被当成非本机来源。目前已知的客户端都是 HTTP/1.1、发 `OPTIONS /`，不影响。
 - 根文件夹存在性校验（创建时调一次云端）；有效期 / 配额；按账号看最近访问。
 
