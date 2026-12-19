@@ -2055,16 +2055,16 @@ async function viewsSection(browser, check, errors) {
       s = await rsnap()
       hit('V9R 悬停第二条：胶囊出现且只含年份与「11 月」', s.label != null && s.label.includes('2026') && s.label.includes('11 月'), s.label)
 
-      // 点击第二条：立即跳月，第二个月份节顶缘对齐滚动区顶缘
+      // 点击第二条：立即跳月，该月的自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px = 标题行高）
       await page.mouse.click(t2.x, t2.y)
       await sleep(600)
       const align = await secAlign(1)
       const slot = await slotSnap()
       s = await rsnap()
-      hit('V9R 点击第二条：第二个月份节顶缘与滚动区顶缘对齐（±1px）', align != null && Math.abs(align) <= 1, `align=${align}`)
+      hit('V9R 点击第二条：该月自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px，±1px）', align != null && Math.abs(align + 40) <= 1, `align=${align}`)
       hit(
-        'V9R 跳转后槽位显示 11 月且标签透明度 0（自带标题正好在顶部）',
-        slot.label != null && slot.label.includes('11 月') && slot.opacity != null && Math.abs(slot.opacity) <= 0.05,
+        'V9R 跳转后槽位显示 11 月且标签完全可见（与第一个月静止时同一个观感）',
+        slot.label != null && slot.label.includes('11 月') && slot.opacity != null && Math.abs(slot.opacity - 1) <= 0.05,
         `label=${slot.label} opacity=${slot.opacity}`,
       )
       hit('V9R 跳转后当前月高亮切到第二条', s.ticks[1]?.current === true && s.ticks[0]?.current === false, JSON.stringify(s.ticks.map((t) => t.current)))

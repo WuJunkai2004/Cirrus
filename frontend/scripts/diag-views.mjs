@@ -363,8 +363,8 @@ try {
         }
       }, SCROLLER)
       check(
-        '刻度条：点击第二条后该月节顶缘对齐滚动区顶缘（±1px）、槽位透明度 0、高亮切过去',
-        Math.abs(jumped.align) <= 1 && jumped.label.includes('月') && Math.abs(jumped.opacity) <= 0.05 && jumped.secondCurrent,
+        '刻度条：点击第二条后该月自带标题整行滚出顶缘（节顶缘在滚动区顶缘上方 40px，±1px）、槽位完全可见、高亮切过去',
+        Math.abs(jumped.align + 40) <= 1 && jumped.label.includes('月') && Math.abs(jumped.opacity - 1) <= 0.05 && jumped.secondCurrent,
         JSON.stringify(jumped),
       )
       // 收尾：回顶，把指针移开（后面的筛选 / 预览用例在顶部开始）

@@ -222,7 +222,10 @@ function onRailWheel(e: WheelEvent) {
   cont.scrollTop += e.deltaY
 }
 
-/** 点刻度立即跳月（不平滑滚动）：第二个月起让该月节顶缘对齐滚动区顶缘，第一个月回顶。
+/** 点刻度立即跳月（不平滑滚动）：第一个月回顶；第二个月起滚到「自带标题刚好整行滚出顶缘」
+    （节顶缘在滚动区顶缘上方 MONTH_HEAD_H）——落点与第一个月静止时同一个观感：槽位显示该月、
+    网格上方留 12px。只把节顶缘对齐滚动区顶缘不行：标题会留在滚动区顶部，而槽位标签按淡入
+    规则此刻是透明的，标题上面就多出一行空白。
     月份节带 content-visibility，远处节的估算高度在落地后才修正——后续几帧里复测，偏差
     > 1px 就再校正（连续 6 帧） */
 function jumpToMonth(i: number) {
@@ -234,7 +237,7 @@ function jumpToMonth(i: number) {
   }
   const sec = cont.querySelectorAll<HTMLElement>('.gallery-month')[i]
   if (!sec) return
-  const off = () => sec.getBoundingClientRect().top - cont.getBoundingClientRect().top
+  const off = () => sec.getBoundingClientRect().top - cont.getBoundingClientRect().top + MONTH_HEAD_H
   cont.scrollTop += off()
   // 之后连续几帧都复测：远处节的估算高度可能在下一帧才被真实高度顶掉，偏了就再校正
   let frames = 0
