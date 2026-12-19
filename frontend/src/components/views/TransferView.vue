@@ -16,72 +16,191 @@ function kindIcon(kind: string) {
   if (kind === 'sync') return FolderSync
   return CloudUpload
 }
+
+function statusText(t: TransferTaskView) {
+  return t.done ? '已完成' : t.failed ? '失败' : t.cancelled ? '已取消' : '进行中'
+}
+
+function statusClass(t: TransferTaskView) {
+  return t.failed ? 'text-error' : t.done ? 'text-success' : t.cancelled ? 'text-faint' : 'text-dim'
+}
+
+/** 名称下方的小字：失败原因 / 完成备注 */
+function subText(t: TransferTaskView) {
+  if (t.failed && t.error) return t.error
+  if (t.done && t.note) return t.note
+  return ''
+}
 </script>
 
 <template>
-  <div class="h-full overflow-auto p-4">
-    <div class="mx-auto max-w-3xl">
-      <section class="cirrus-glass rounded-2xl p-5">
-        <div class="flex items-center justify-between">
-          <h2 class="flex items-center gap-2 text-sm font-semibold">
-            <ArrowLeftRight :size="16" class="text-primary" />
-            传输任务
-          </h2>
-          <button class="btn btn-ghost btn-xs rounded-[0.625rem]" @click="transfer.clearFinished()">
-            清空已完成
-          </button>
-        </div>
+  <div class="tf-wrap flex min-h-0 min-w-0 flex-1 flex-col">
+    <!-- 页头（横幅第 2 行）：标题 + 进行中数量 + 清空已完成 -->
+    <Teleport to="[data-view-header-slot]">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <ArrowLeftRight :size="16" class="shrink-0 text-primary" />
+        <h2 class="text-sm font-semibold">传输任务</h2>
+        <span
+          v-if="transfer.activeCount"
+          class="rounded-full bg-primary/12 px-2 py-0.5 text-xs text-primary tabular-nums"
+        >
+          {{ transfer.activeCount }} 个进行中
+        </span>
+      </div>
+      <div class="flex shrink-0 items-center gap-1">
+        <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="transfer.clearFinished()">
+          清空已完成
+        </button>
+      </div>
+    </Teleport>
 
-        <div v-if="!transfer.sortedTasks.length" class="flex flex-col items-center gap-2 py-14 text-xs text-faint">
-          <ArrowLeftRight :size="28" class="opacity-30" :stroke-width="1.4" />
-          暂无传输任务，上传 / 下载 / 同步的任务会显示在这里
-        </div>
+    <!-- 空态 -->
+    <div
+      v-if="!transfer.sortedTasks.length"
+      class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-faint"
+    >
+      <ArrowLeftRight :size="28" class="opacity-30" :stroke-width="1.4" />
+      暂无传输任务，上传 / 下载 / 同步的任务会显示在这里
+    </div>
 
-        <div v-else class="mt-3 flex flex-col gap-1">
-          <div
-            v-for="t in transfer.sortedTasks"
-            :key="t.id"
-            class="rounded-xl px-3 py-2 transition-colors duration-150 hover:bg-base-content/3"
-          >
-            <div class="flex items-center gap-2">
-              <component :is="kindIcon(t.kind)" :size="16" class="shrink-0 text-primary" />
-              <span class="min-w-0 flex-1 truncate text-sm" :title="t.name">{{ t.name }}</span>
-              <span
-                class="shrink-0 text-[11px]"
-                :class="t.failed ? 'text-error' : t.done ? 'text-success' : t.cancelled ? 'text-faint' : 'text-dim'"
-              >
-                {{ t.done ? '已完成' : t.failed ? '失败' : t.cancelled ? '已取消' : '进行中' }}
-              </span>
-              <button
-                v-if="!t.done && !t.failed && !t.cancelled"
-                class="icon-btn h-6 w-6"
-                title="取消"
-                @click="transfer.cancelTask(t.id)"
-              >
-                <X :size="13" />
-              </button>
-            </div>
-            <div v-if="prog(t).show" class="mt-1 flex items-center gap-2">
-              <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-base-content/8">
+    <template v-else>
+      <!-- 列头：滚动区外的固定行（与行共用 .tf-grid 列模板） -->
+      <div data-transfer-head class="tf-grid mx-3 h-9 shrink-0 items-center border-b border-base-border px-2 text-xs text-faint">
+        <span class="truncate">名称</span>
+        <span>进度</span>
+        <span class="tf-col-size text-right">大小</span>
+        <span class="tf-col-speed text-right">速度</span>
+        <span>状态</span>
+        <span />
+      </div>
+
+      <!-- 任务行 -->
+      <div data-transfer-scroll class="min-h-0 flex-1 overflow-y-auto py-2">
+        <div
+          v-for="t in transfer.sortedTasks"
+          :key="t.id"
+          data-transfer-row
+          class="tf-grid tf-row file-item mx-3 cursor-default items-center px-2 text-sm"
+        >
+          <!-- 名称（+ 失败原因 / 完成备注小字）。结构与回归探针耦合：名称 span 的上两级必须是行根 -->
+          <div class="tf-name">
+            <component :is="kindIcon(t.kind)" :size="15" class="tf-icon shrink-0 text-primary" />
+            <span class="tf-name-text truncate" :title="t.name">{{ t.name }}</span>
+            <span
+              v-if="subText(t)"
+              class="tf-sub truncate text-[11px]"
+              :class="t.failed ? 'text-error' : 'text-dim'"
+              :title="subText(t)"
+            >
+              {{ subText(t) }}
+            </span>
+          </div>
+
+          <!-- 进度：终态且无字节信息不画条 -->
+          <div class="flex min-w-0 items-center gap-2">
+            <template v-if="prog(t).show">
+              <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-base-content/8">
                 <div
                   class="h-full rounded-full transition-[width] duration-300"
                   :class="t.failed ? 'bg-error' : 'bg-primary'"
                   :style="{ width: `${prog(t).percent}%` }"
                 />
               </div>
-              <span class="w-10 shrink-0 text-right text-[11px] tabular-nums text-dim">
+              <span class="w-9 shrink-0 text-right text-[11px] tabular-nums text-dim">
                 {{ Math.round(prog(t).percent) }}%
               </span>
-            </div>
-            <div class="mt-0.5 flex items-center gap-3 text-[11px] text-faint">
-              <span v-if="prog(t).show">{{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}</span>
-              <span v-if="t.speed > 1" class="tabular-nums">{{ formatSpeed(t.speed) }}</span>
-              <span v-if="t.error" class="truncate text-error">{{ t.error }}</span>
-              <span v-if="t.done && t.note" class="truncate text-dim" :title="t.note">{{ t.note }}</span>
-            </div>
+            </template>
+            <span v-else class="text-xs text-faint">—</span>
+          </div>
+
+          <!-- 大小（已传 / 总量） -->
+          <div class="tf-col-size text-right text-xs text-dim tabular-nums">
+            <span v-if="prog(t).show">{{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}</span>
+            <span v-else class="text-faint">—</span>
+          </div>
+
+          <!-- 速度 -->
+          <div class="tf-col-speed text-right text-xs text-dim tabular-nums">
+            <span v-if="t.speed > 1">{{ formatSpeed(t.speed) }}</span>
+            <span v-else class="text-faint">—</span>
+          </div>
+
+          <!-- 状态 -->
+          <div class="text-xs" :class="statusClass(t)">
+            {{ statusText(t) }}
+          </div>
+
+          <!-- 操作：仅进行中的任务可取消 -->
+          <div class="flex justify-end">
+            <button
+              v-if="!t.done && !t.failed && !t.cancelled"
+              class="icon-btn h-6 w-6"
+              title="取消"
+              @click="transfer.cancelTask(t.id)"
+            >
+              <X :size="13" />
+            </button>
           </div>
         </div>
-      </section>
-    </div>
+      </div>
+    </template>
   </div>
 </template>
+
+<style scoped>
+/* 表格的容器：列头与行的共同父级，窄容器时收次要列（列头在滚动区外也要跟着变） */
+.tf-wrap {
+  container-type: inline-size;
+}
+
+/* 表格列模板：列头 / 行共用同一套，保证六列左右边缘对齐 */
+.tf-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px 112px 76px 56px 32px;
+  column-gap: 0.75rem;
+}
+/* 内容区偏窄：先收「速度」 */
+@container (max-width: 55rem) {
+  .tf-grid {
+    grid-template-columns: minmax(0, 1fr) 176px 112px 56px 32px;
+  }
+  .tf-col-speed {
+    display: none;
+  }
+}
+/* 更窄（如 900px 窗口、侧栏展开）：再收「大小」，进度列收窄，保住名称可读 */
+@container (max-width: 43rem) {
+  .tf-grid {
+    grid-template-columns: minmax(0, 1fr) 150px 56px 32px;
+  }
+  .tf-col-size,
+  .tf-col-speed {
+    display: none;
+  }
+}
+
+/* 行高 36px；带备注小字时自然增高 */
+.tf-row {
+  min-height: 36px;
+}
+
+/* 名称格：图标 + 名称一行，备注小字另起一行（与名称左缘对齐） */
+.tf-name {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+}
+.tf-icon {
+  grid-area: 1 / 1;
+}
+.tf-name-text {
+  grid-area: 1 / 2;
+}
+.tf-sub {
+  grid-area: 2 / 2;
+  font-weight: 400;
+}
+</style>

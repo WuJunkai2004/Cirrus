@@ -83,44 +83,46 @@ async function executePreview() {
 </script>
 
 <template>
-  <div class="h-full overflow-auto p-4">
-    <div class="mx-auto max-w-4xl">
-      <section class="cirrus-glass rounded-2xl p-5">
-        <div class="flex items-center justify-between">
-          <h2 class="flex items-center gap-2 text-sm font-semibold">
-            <FolderSync :size="16" class="text-primary" />
-            同步任务
-          </h2>
-          <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="openCreate">
-            <Plus :size="14" />
-            新建同步任务
-          </button>
-        </div>
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+    <!-- 页头（横幅第 2 行）：标题 + 新建 -->
+    <Teleport to="[data-view-header-slot]">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <FolderSync :size="16" class="shrink-0 text-primary" />
+        <h2 class="text-sm font-semibold">同步任务</h2>
+      </div>
+      <div class="flex shrink-0 items-center gap-1">
+        <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="openCreate">
+          <Plus :size="14" />
+          新建同步任务
+        </button>
+      </div>
+    </Teleport>
 
-        <div v-if="store.loading && !store.tasks.length" class="py-14 text-center text-xs text-faint">
-          加载中…
-        </div>
-        <div v-else-if="!store.tasks.length" class="flex flex-col items-center gap-3 py-14 text-xs text-faint">
-          <FolderSync :size="28" class="opacity-30" :stroke-width="1.4" />
-          暂无同步任务
-          <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="openCreate">
-            <Plus :size="14" />
-            新建同步任务
-          </button>
-        </div>
-        <div v-else class="mt-3 flex flex-col gap-2">
-          <SyncTaskCard
-            v-for="t in store.tasks"
-            :key="t.id"
-            :task="t"
-            :busy="busyId === t.id"
-            @run="runTask(t)"
-            @preview="previewTask(t)"
-            @edit="openEdit(t)"
-            @remove="removeTask(t)"
-          />
-        </div>
-      </section>
+    <!-- 任务卡两列平铺，整个区域滚动 -->
+    <div class="sync-scroll min-h-0 flex-1 overflow-y-auto">
+      <div v-if="store.loading && !store.tasks.length" class="py-14 text-center text-xs text-faint">
+        加载中…
+      </div>
+      <div v-else-if="!store.tasks.length" class="flex flex-col items-center gap-3 py-14 text-xs text-faint">
+        <FolderSync :size="28" class="opacity-30" :stroke-width="1.4" />
+        暂无同步任务
+        <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="openCreate">
+          <Plus :size="14" />
+          新建同步任务
+        </button>
+      </div>
+      <div v-else class="sync-grid">
+        <SyncTaskCard
+          v-for="t in store.tasks"
+          :key="t.id"
+          :task="t"
+          :busy="busyId === t.id"
+          @run="runTask(t)"
+          @preview="previewTask(t)"
+          @edit="openEdit(t)"
+          @remove="removeTask(t)"
+        />
+      </div>
     </div>
 
     <!-- 任务编辑 -->
@@ -145,3 +147,24 @@ async function executePreview() {
     </GlassModal>
   </div>
 </template>
+
+<style scoped>
+/* 滚动区兼任容器查询的容器：内容区窄于 56rem 时任务卡折成一列 */
+.sync-scroll {
+  container-type: inline-size;
+}
+
+/* 任务卡两列等宽平铺；区域内边距与卡片间距各 8px */
+.sync-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  align-items: start;
+  padding: 0.5rem;
+}
+@container (max-width: 56rem) {
+  .sync-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

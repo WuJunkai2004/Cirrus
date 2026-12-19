@@ -64,7 +64,7 @@ function runStatusClass(status: SyncRunSummary['status']): string {
 </script>
 
 <template>
-  <div class="rounded-xl border border-base-border px-4 py-3">
+  <div data-sync-card class="rounded-xl border border-base-border px-4 py-3">
     <!-- 名称 + 操作 -->
     <div class="flex items-center gap-2">
       <component :is="dirIcon" :size="16" class="shrink-0 text-primary" />

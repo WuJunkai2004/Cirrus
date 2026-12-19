@@ -535,7 +535,9 @@ async function transfersSection(browser, check, errors) {
       createdAt: now,
       ...extra,
     })
-    // 与真实后端 /api/transfers 的字段一致；T-done-empty 就是真实账号上存在的那种条目
+    // 与真实后端 /api/transfers 的字段一致；T-done-empty 就是真实账号上存在的那种条目。
+    // T-running2 供「取消 / 清空已完成」的行为断言用；T-extra-* 纯粹把列表撑高，
+    // 让传输页滚动区真的能滚（列头固定的断言要滚得动）。
     const TASKS = [
       mk('T-done-empty', 'sync', 'finished', 0, 0, { note: '3 项已存在，已跳过' }),
       mk('T-done-full', 'upload', 'finished', 1000, 1000),
@@ -544,6 +546,8 @@ async function transfersSection(browser, check, errors) {
       mk('T-failed-part', 'download', 'failed', 1000, 400, { error: '网络错误' }),
       mk('T-cancelled', 'upload', 'cancelled', 0, 0),
       mk('T-running', 'download', 'running', 1000, 250),
+      mk('T-running2', 'download', 'running', 2000, 500),
+      ...Array.from({ length: 16 }, (_, i) => mk(`T-extra-${i + 1}`, 'upload', 'finished', 1000, 1000)),
     ]
 
     page.setRequestInterception(true)
@@ -552,6 +556,9 @@ async function transfersSection(browser, check, errors) {
       try {
         if (url.pathname === '/api/transfers' && req.method() === 'GET')
           return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(TASKS) })
+        // 取消任务的 DELETE：应答成功，让 store 把任务置为已取消（真实后端同语义）
+        if (url.pathname.startsWith('/api/transfers/') && req.method() === 'DELETE')
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
         // 事件通道给空流：不让 mock 的 SSE 事件混进来（EventSource 会照常自动重连）
         if (url.pathname === '/api/events')
           return req.respond({ status: 200, contentType: 'text/event-stream', body: '' })
@@ -640,6 +647,28 @@ async function transfersSection(browser, check, errors) {
       await assertAll('传输页', null)
       await page.screenshot({ path: tmpShot('transfer-view.png') })
 
+      // 列头固定：列头是滚动区外的行，滚动区滚起来它不应位移
+      const headY = () => page.$eval('[data-transfer-head]', (el) => Math.round(el.getBoundingClientRect().y))
+      const headBefore = await headY()
+      await page.evaluate(() => {
+        document.querySelector('[data-transfer-scroll]').scrollTop = 120
+      })
+      await sleep(200)
+      const scrolled = await page.$eval('[data-transfer-scroll]', (el) => el.scrollTop)
+      const headAfter = await headY()
+      hit(
+        '传输页滚动：列头固定不动',
+        scrolled > 0 && headBefore === headAfter,
+        `scrollTop ${scrolled} | 列头 y ${headBefore} → ${headAfter}`,
+      )
+      await page.evaluate(() => {
+        document.querySelector('[data-transfer-scroll]').scrollTop = 0
+      })
+
+      // 页头（横幅第 2 行）：进行中数量胶囊
+      const pillText = await page.$eval('[data-view-header-slot]', (el) => el.textContent.replace(/\s+/g, ' '))
+      hit('传输页页头：进行中数量胶囊', pillText.includes('2 个进行中'), pillText)
+
       // 展开传输坞：胶囊条在右下角（取匹配「N 个任务 / 传输」的按钮里最靠下的那个），
       // 展开后给面板打上 #dock-panel 标，断言只在这个作用域里做
       await page.evaluate(() => {
@@ -658,6 +687,62 @@ async function transfersSection(browser, check, errors) {
       await sleep(400)
       await assertAll('传输坞', '#dock-panel')
       await page.screenshot({ path: tmpShot('transfer-dock.png') })
+
+      // 收起传输坞：面板卸载，后续点击只作用于传输页的行
+      await page.evaluate(() => {
+        const pill = [...document.querySelectorAll('button')]
+          .filter((b) => /个任务|^传输$/.test(b.textContent.trim()))
+          .sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y)[0]
+        pill.click()
+      })
+      await sleep(300)
+
+      // 取消 T-running2：行内取消按钮 → 状态变「已取消」、按钮消失
+      await page.evaluate(() => {
+        const span = [...document.querySelectorAll('span[title]')].find((s) => s.title === 'T-running2')
+        span.closest('.tf-row').querySelector('button[title="取消"]').click()
+      })
+      let cancelledRow = null
+      {
+        const end = Date.now() + 5000
+        while (Date.now() < end) {
+          cancelledRow = await page.evaluate(() => {
+            const span = [...document.querySelectorAll('span[title]')].find((s) => s.title === 'T-running2')
+            const row = span?.closest('.tf-row')
+            return row
+              ? { text: row.textContent.replace(/\s+/g, ' '), hasCancel: !!row.querySelector('button[title="取消"]') }
+              : null
+          })
+          if (cancelledRow && cancelledRow.text.includes('已取消') && !cancelledRow.hasCancel) break
+          await sleep(100)
+        }
+      }
+      hit(
+        '传输页取消：进行中的行变「已取消」、按钮消失',
+        !!cancelledRow && cancelledRow.text.includes('已取消') && !cancelledRow.hasCancel,
+        cancelledRow ? cancelledRow.text : '超时未变化',
+      )
+
+      // 清空已完成：终态行全部清掉，进行中的 T-running 保留
+      await page.evaluate(() => {
+        const slot = document.querySelector('[data-view-header-slot]')
+        ;[...slot.querySelectorAll('button')].find((b) => b.textContent.trim() === '清空已完成').click()
+      })
+      await sleep(300)
+      const afterClear = await page.evaluate(() => ({
+        rows: [...document.querySelectorAll('.tf-row')].map((r) => r.querySelector('span[title]')?.title ?? ''),
+        empty: document.body.textContent.includes('暂无传输任务'),
+        pill: document.querySelector('[data-view-header-slot]').textContent.replace(/\s+/g, ' '),
+      }))
+      hit(
+        '传输页清空已完成：只清终态，进行中的行保留',
+        afterClear.rows.length === 1 &&
+          afterClear.rows[0] === 'T-running' &&
+          !afterClear.empty &&
+          afterClear.pill.includes('1 个进行中'),
+        `剩 ${JSON.stringify(afterClear.rows)} | 空态 ${afterClear.empty} | 页头「${afterClear.pill}」`,
+      )
+      await page.screenshot({ path: tmpShot('transfer-cleared.png') })
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('transfer-error.png') }).catch(() => {})
