@@ -48,8 +48,9 @@ export function registerPaneChrome(chrome: PaneChrome): void {
   registry.set(chrome.state.id, chrome)
 }
 
+/** 注销：直接按 id 删（同一窗格同一时刻只会有一个 FileView 登记过） */
 export function unregisterPaneChrome(id: string): void {
-  if (registry.get(id)?.state.id === id) registry.delete(id)
+  registry.delete(id)
 }
 
 /** 按聚焦窗格 id 取用（窗格已卸载或 id 不存在时返回 undefined，横幅两行随之不渲染） */

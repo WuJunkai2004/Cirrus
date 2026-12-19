@@ -946,9 +946,15 @@ function onKeydown(e: KeyboardEvent) {
 
 // ---------- 横幅登记（地址行 + 命令栏在 FilesChrome，动作全部仍归本组件） ----------
 // getter 让横幅每次渲染时求值并收集依赖；方法引用 setup 闭包，不依赖 this。
+// state / tabId 也必须是 getter：切换标签页时本组件**不重新挂载、只换 props**（两个标签页的
+// 窗格树形状相同时 Vue 复用实例），登记对象要始终指向当前的窗格。
 const chrome: PaneChrome = {
-  state: props.state,
-  tabId: props.tabId,
+  get state() {
+    return props.state
+  },
+  get tabId() {
+    return props.tabId
+  },
   get canBack() {
     return canBack.value
   },
@@ -980,6 +986,14 @@ const chrome: PaneChrome = {
   closePane: () => tabs.closePane(props.tabId, props.state.id),
 }
 registerPaneChrome(chrome)
+// 实例被复用到另一个窗格（切到别的标签页）时按新的窗格 id 重新登记、旧 id 注销，横幅才会跟过去
+watch(
+  () => props.state.id,
+  (_, old) => {
+    unregisterPaneChrome(old)
+    registerPaneChrome(chrome)
+  },
+)
 
 /** 标签内有多个窗格时给聚焦窗格画内描边（单窗格不画） */
 const paneFocused = computed(

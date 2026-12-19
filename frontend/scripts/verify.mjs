@@ -163,6 +163,23 @@ await page.evaluate(() => {
 await new Promise((r) => setTimeout(r, 400))
 results.tabCount = await page.evaluate(() => document.querySelectorAll('.tab-pill').length)
 
+// 6.1 横幅跟随标签页：切换标签页时 FileView 不重新挂载、只换 props（组件树形状相同，Vue 复用
+// 实例），横幅的地址行 / 命令栏靠 FileView 按窗格 id 重新登记才跟得过去——新建标签页、切回旧标签页
+// 之后横幅都必须还是三行，地址栏是各自标签页聚焦窗格的路径（第 5 步末聚焦在第一个标签页的左窗格 /文档）
+const bannerRowsOf = () =>
+  page.evaluate(() => document.querySelector('.tab-pill')?.closest('header')?.parentElement?.children.length ?? 0)
+await new Promise((r) => setTimeout(r, 300))
+results.bannerRowsNewTab = (await bannerRowsOf()) === 3 && (await crumbsOf()) === '根目录'
+await page.keyboard.down('Control')
+await page.keyboard.press('1')
+await page.keyboard.up('Control')
+await new Promise((r) => setTimeout(r, 700))
+results.bannerRowsBackTab = (await bannerRowsOf()) === 3 && (await crumbsOf()) === '根目录>文档'
+await page.keyboard.down('Control')
+await page.keyboard.press('2')
+await page.keyboard.up('Control')
+await new Promise((r) => setTimeout(r, 400))
+
 // 7. 传输页 + dock 展开（SSE 驱动的任务列表）
 await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button.nav-item')].find((b) =>
@@ -230,6 +247,8 @@ const failed =
   !results.focusMarkLeft ||
   !results.crumbBackLeft ||
   results.tabCount !== 2 ||
+  !results.bannerRowsNewTab ||
+  !results.bannerRowsBackTab ||
   !results.dockVisible ||
   !results.syncVisible ||
   !results.settingsVisible ||
