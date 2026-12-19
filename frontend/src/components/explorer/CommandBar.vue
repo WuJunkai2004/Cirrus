@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import {
   ArrowUpDown,
@@ -25,10 +25,10 @@ import {
 import Dropdown from '../common/Dropdown.vue'
 import { isRemoteSession } from '../../utils/remote'
 
-defineProps<{
+const props = defineProps<{
   /** 选中条目数（0 时剪切/复制/删除禁用） */
   selCount: number
-  /** 标签内仅此一个窗格时禁用「关闭窗格」 */
+  /** 标签内仅一个窗格时隐藏「关闭窗格」 */
   solo: boolean
   /** 内部剪贴板可粘贴到当前目录 */
   canPaste: boolean
@@ -113,12 +113,27 @@ async function relayout() {
 useResizeObserver(barEl, () => void relayout())
 // 文字宽度取决于字体：字体就绪后再量一次
 void document.fonts?.ready.then(() => void relayout())
+// solo 切换（分屏 / 关窗格 / 切标签）改变项列表，容器宽度可能没变，要手动重排
+watch(
+  () => props.solo,
+  () => void relayout(),
+)
+
+/** 菜单面板 Teleport 到 body：点下菜单项时拦住焦点转移，键盘焦点全程留在窗格根 */
+function preventFocus(e: MouseEvent) {
+  e.preventDefault()
+}
 </script>
 
 <template>
-  <!-- 第 3 行：命令栏，全部操作平铺；窗格较窄时只显示图标，仍放不下的收进「更多」。
-       项列表与「更多」是两个并列的弹性子项：再窄「更多」也不会被挤出可视区 -->
-  <div ref="barEl" class="cb flex h-10 flex-nowrap items-center gap-0.5 overflow-hidden border-b border-base-border px-1.5">
+  <!-- 横幅第 3 行：命令栏，全部操作平铺；容器较窄时只显示图标，仍放不下的收进「更多」。
+       项列表与「更多」是两个并列的弹性子项：再窄「更多」也不会被挤出可视区。
+       按下即拦焦点转移：键盘焦点全程留在窗格根（栏上没有输入框） -->
+  <div
+    ref="barEl"
+    class="cb flex h-11 flex-nowrap items-center gap-0.5 overflow-hidden border-b border-base-border px-1.5"
+    @mousedown.capture="preventFocus"
+  >
     <div class="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
       <!-- 新建 -->
       <Dropdown panel-class="min-w-36" data-cb-item="new" data-cb-keep>
@@ -129,21 +144,23 @@ void document.fonts?.ready.then(() => void relayout())
             <ChevronDown :size="13" class="-ml-0.5 opacity-60" />
           </button>
         </template>
-        <button class="menu-item" @click="emit('newFolder')">
-          <FolderPlus :size="15" class="opacity-70" />
-          文件夹
-        </button>
-        <!-- 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现 -->
-        <template v-if="!isRemoteSession">
-          <button class="menu-item" @click="emit('uploadFile')">
-            <HardDriveUpload :size="15" class="opacity-70" />
-            上传文件
+        <div class="contents" @mousedown.capture="preventFocus">
+          <button class="menu-item" @click="emit('newFolder')">
+            <FolderPlus :size="15" class="opacity-70" />
+            文件夹
           </button>
-          <button class="menu-item" @click="emit('uploadFolder')">
-            <FolderOpen :size="15" class="opacity-70" />
-            上传文件夹
-          </button>
-        </template>
+          <!-- 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现 -->
+          <template v-if="!isRemoteSession">
+            <button class="menu-item" @click="emit('uploadFile')">
+              <HardDriveUpload :size="15" class="opacity-70" />
+              上传文件
+            </button>
+            <button class="menu-item" @click="emit('uploadFolder')">
+              <FolderOpen :size="15" class="opacity-70" />
+              上传文件夹
+            </button>
+          </template>
+        </div>
       </Dropdown>
 
       <div class="cb-sep" data-cb-item="sep" />
@@ -181,36 +198,38 @@ void document.fonts?.ready.then(() => void relayout())
             <ChevronDown :size="13" class="-ml-0.5 opacity-60" />
           </button>
         </template>
-        <button class="menu-item" @click="emit('sort', 'name', true)">
-          <Check v-if="sortKey === 'name' && sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          名称升序
-        </button>
-        <button class="menu-item" @click="emit('sort', 'name', false)">
-          <Check v-if="sortKey === 'name' && !sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          名称降序
-        </button>
-        <button class="menu-item" @click="emit('sort', 'size', true)">
-          <Check v-if="sortKey === 'size' && sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          大小升序
-        </button>
-        <button class="menu-item" @click="emit('sort', 'size', false)">
-          <Check v-if="sortKey === 'size' && !sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          大小降序
-        </button>
-        <button class="menu-item" @click="emit('sort', 'modified', true)">
-          <Check v-if="sortKey === 'modified' && sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          时间升序
-        </button>
-        <button class="menu-item" @click="emit('sort', 'modified', false)">
-          <Check v-if="sortKey === 'modified' && !sortAsc" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          时间降序
-        </button>
+        <div class="contents" @mousedown.capture="preventFocus">
+          <button class="menu-item" @click="emit('sort', 'name', true)">
+            <Check v-if="sortKey === 'name' && sortAsc" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            名称升序
+          </button>
+          <button class="menu-item" @click="emit('sort', 'name', false)">
+            <Check v-if="sortKey === 'name' && !sortAsc" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            名称降序
+          </button>
+          <button class="menu-item" @click="emit('sort', 'size', true)">
+            <Check v-if="sortKey === 'size' && sortAsc" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            大小升序
+          </button>
+          <button class="menu-item" @click="emit('sort', 'size', false)">
+            <Check v-if="sortKey === 'size' && !sortAsc" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            大小降序
+          </button>
+          <button class="menu-item" @click="emit('sort', 'modified', true)">
+            <Check v-if="sortKey === 'modified' && sortAsc" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            时间升序
+          </button>
+          <button class="menu-item" @click="emit('sort', 'modified', false)">
+            <Check v-if="sortKey === 'modified' && !sortAsc" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            时间降序
+          </button>
+        </div>
       </Dropdown>
 
       <!-- 查看 -->
@@ -223,16 +242,18 @@ void document.fonts?.ready.then(() => void relayout())
             <ChevronDown :size="13" class="-ml-0.5 opacity-60" />
           </button>
         </template>
-        <button class="menu-item" @click="emit('view', 'grid')">
-          <Check v-if="viewMode === 'grid'" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          网格视图
-        </button>
-        <button class="menu-item" @click="emit('view', 'list')">
-          <Check v-if="viewMode === 'list'" :size="15" class="text-primary" />
-          <span class="w-[15px]" v-else />
-          列表视图
-        </button>
+        <div class="contents" @mousedown.capture="preventFocus">
+          <button class="menu-item" @click="emit('view', 'grid')">
+            <Check v-if="viewMode === 'grid'" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            网格视图
+          </button>
+          <button class="menu-item" @click="emit('view', 'list')">
+            <Check v-if="viewMode === 'list'" :size="15" class="text-primary" />
+            <span class="w-[15px]" v-else />
+            列表视图
+          </button>
+        </div>
       </Dropdown>
 
       <div class="cb-sep" data-cb-item="sep" />
@@ -261,7 +282,7 @@ void document.fonts?.ready.then(() => void relayout())
 
       <div class="cb-sep" data-cb-item="sep" />
 
-      <button class="cb-btn" data-cb-item="close" title="关闭窗格" :disabled="solo" @click="emit('close')">
+      <button v-if="!solo" class="cb-btn" data-cb-item="close" title="关闭窗格" @click="emit('close')">
         <X :size="15" />
         <span class="cb-label">关闭窗格</span>
       </button>
@@ -293,7 +314,7 @@ void document.fonts?.ready.then(() => void relayout())
         刷新
       </button>
       <div v-if="showCloseDivider" class="menu-divider" />
-      <button v-if="overflowSet.has('close')" class="menu-item" :disabled="solo" @click="emit('close')">
+      <button v-if="overflowSet.has('close')" class="menu-item" @click="emit('close')">
         <X :size="15" class="opacity-70" />
         关闭窗格
       </button>

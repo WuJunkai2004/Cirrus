@@ -836,6 +836,14 @@ async function escStackSection(browser, check, errors) {
       // E7–E9：弹窗开着时底下窗格快捷键不动作。双击文件行打开预览后焦点仍留在行上，
       // 曾经的既有行为：Esc 关预览的同时清空选区，Delete 在预览盖着时照常弹删除确认。
       await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      // E1–E6 顶替过同步页，会话恢复会落回同步页（标签顶替语义）：点「个人云」顶替回文件页
+      await page.waitForFunction(
+        () => !!document.querySelector('aside nav button[title="个人云"]'),
+        { timeout: 30000 },
+      )
+      await page.evaluate(() => {
+        document.querySelector('aside nav button[title="个人云"]')?.click()
+      })
       await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, {
         timeout: 30000,
       })

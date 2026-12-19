@@ -50,7 +50,10 @@ await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 30000 })
 await page.waitForSelector('#app *', { timeout: 10000 })
 await new Promise((r) => setTimeout(r, 800))
 results.title = await page.title()
-results.heroVisible = await page.evaluate(() => document.body.innerText.includes('Cirrus'))
+// Explorer 式外壳：页面渲染 = 侧栏导航与标签条都在（旧探针找的「Cirrus」字样已不在界面上）
+results.heroVisible = await page.evaluate(
+  () => !!document.querySelector('aside nav button') && document.querySelectorAll('.tab-pill').length > 0,
+)
 await page.screenshot({ path: shot('home') })
 
 // 2. 个人云（文件列表）
@@ -85,21 +88,61 @@ results.contextMenuItems = await page.evaluate(() =>
 await page.screenshot({ path: shot('context-menu') })
 await page.keyboard.press('Escape')
 
-// 5. 分屏
+// 5. 分屏（命令栏「向右拆分」，聚焦切到新窗格）
 await page.evaluate(() => {
-  const btn = [...document.querySelectorAll('button')].find((b) => b.title === '拆分窗格')
+  const btn = document.querySelector('button[title="向右拆分"]')
   btn?.click()
 })
-await new Promise((r) => setTimeout(r, 300))
-await page.evaluate(() => {
-  const item = [...document.querySelectorAll('.menu-item')].find((el) => el.textContent?.includes('向右拆分'))
-  item?.click()
-})
 await new Promise((r) => setTimeout(r, 900))
+results.paneRoots = await page.evaluate(() => document.querySelectorAll('[data-pane-root]').length)
 results.panes = await page.evaluate(() => document.querySelectorAll('[data-file-item]').length)
 await page.screenshot({ path: shot('split') })
 
-// 5.5 文本预览模态（双击 .txt）
+// 横幅地址行 / 聚焦标记跟随聚焦窗格：新（右）窗格进入子目录 → 面包屑跟着走、标记在右窗格
+const crumbsOf = () =>
+  page.evaluate(() => {
+    // 地址栏 = 含「根目录」按钮的那个 .no-scrollbar 容器（标签条也用了这个类）
+    const bar = [...document.querySelectorAll('.no-scrollbar')].find((el) =>
+      [...el.querySelectorAll('button')].some((b) => b.textContent.trim() === '根目录'),
+    )
+    return bar
+      ? [...bar.querySelectorAll('button')]
+          .map((b) => b.textContent.trim())
+          .filter(Boolean)
+          .join('>')
+      : ''
+  })
+await page.evaluate(() => {
+  // 双击右（第二个）窗格里的「项目报告」：聚焦不换、只导航
+  const rows = document.querySelectorAll('[data-file-item="项目报告"]')
+  rows[rows.length - 1]?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+})
+await new Promise((r) => setTimeout(r, 900))
+results.crumbFollowsFocused = (await crumbsOf()) === '根目录>文档>项目报告'
+results.focusMarkRight = await page.evaluate(() => {
+  const roots = document.querySelectorAll('[data-pane-root]')
+  return (
+    roots.length === 2 &&
+    !roots[0].classList.contains('pane-focused') &&
+    roots[1].classList.contains('pane-focused')
+  )
+})
+await page.evaluate(() => {
+  // 点左窗格（mousedown 即聚焦）：标记与横幅地址栏都切回左窗格
+  document.querySelector('[data-pane-root]')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+})
+await new Promise((r) => setTimeout(r, 300))
+results.focusMarkLeft = await page.evaluate(() => {
+  const roots = document.querySelectorAll('[data-pane-root]')
+  return (
+    roots.length === 2 &&
+    roots[0].classList.contains('pane-focused') &&
+    !roots[1].classList.contains('pane-focused')
+  )
+})
+results.crumbBackLeft = (await crumbsOf()) === '根目录>文档'
+
+// 5.5 文本预览模态（双击左窗格的 .txt；两窗格同在 /文档，querySelector 先命中左窗格）
 await page.evaluate(() => {
   const el = document.querySelector('[data-file-item="工作计划.txt"]')
   el?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
@@ -114,7 +157,7 @@ await new Promise((r) => setTimeout(r, 500))
 
 // 6. 新建标签页
 await page.evaluate(() => {
-  const btn = [...document.querySelectorAll('button')].find((b) => b.title === '新建标签页 (Ctrl+T)')
+  const btn = document.querySelector('button[title="新建标签页"]')
   btn?.click()
 })
 await new Promise((r) => setTimeout(r, 400))
@@ -179,8 +222,14 @@ const failed =
   !results.fileItems ||
   !results.subdirItems ||
   !results.contextMenuItems?.length ||
+  results.paneRoots !== 2 ||
   !results.panes ||
   !results.previewText ||
+  !results.crumbFollowsFocused ||
+  !results.focusMarkRight ||
+  !results.focusMarkLeft ||
+  !results.crumbBackLeft ||
+  results.tabCount !== 2 ||
   !results.dockVisible ||
   !results.syncVisible ||
   !results.settingsVisible ||

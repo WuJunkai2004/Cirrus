@@ -1,11 +1,52 @@
 <script setup lang="ts">
-// 占位：文件页在横幅里的地址行 + 命令栏（跟随聚焦窗格）尚未从 FileView 里提出来。
-// 现在 FileView 仍自带这两行，这里只渲染第 2 行的容器（页头内容为空，行尾是侧栏开关）。
+import { computed } from 'vue'
+import { useTabsStore } from '../../stores/tabs'
 import HeaderRow from '../titlebar/HeaderRow.vue'
+import AddressBar from './AddressBar.vue'
+import CommandBar from './CommandBar.vue'
+import { paneChromeOf, type PaneChrome } from './paneChrome'
+
+const tabs = useTabsStore()
+
+/** 当前标签页聚焦窗格的取用对象：切标签 / 切聚焦窗格 / 拆分 / 关闭窗格即时跟随；
+ * 没有登记的窗格（无标签页 / 文件页未挂载）时两行不渲染 */
+const chrome = computed<PaneChrome | undefined>(
+  () => paneChromeOf(tabs.focusedPane[tabs.activeTabId] ?? ''),
+)
+
+/** 标签内仅一个窗格时隐藏「关闭窗格」 */
+const solo = computed(() => tabs.activeTab?.pane.type === 'leaf')
 </script>
 
 <template>
-  <HeaderRow>
-    <div class="flex min-w-0 flex-1 items-center gap-0.5" />
-  </HeaderRow>
+  <!-- 文件页横幅：第 2 行地址行 + 第 3 行命令栏，都作用于当前标签页的聚焦窗格。
+       动作全在 FileView 里（PaneChrome），这里只取用；chrome 可能为 undefined，
+       事件回调里用可选链兜底（按钮存在 ⇔ chrome 存在，仅在卸载竞态下才会落空） -->
+  <template v-if="chrome">
+    <HeaderRow>
+      <AddressBar :chrome="chrome" />
+    </HeaderRow>
+    <CommandBar
+      :sel-count="chrome.state.selection.length"
+      :solo="solo"
+      :can-paste="chrome.canPaste"
+      :sort-key="chrome.state.sortKey"
+      :sort-asc="chrome.state.sortAsc"
+      :view-mode="chrome.state.viewMode"
+      @new-folder="chrome?.newFolder()"
+      @upload-file="chrome?.uploadFile()"
+      @upload-folder="chrome?.uploadFolder()"
+      @cut="chrome?.cutSelection()"
+      @copy="chrome?.copySelection()"
+      @paste="chrome?.pasteFromClip()"
+      @rename="chrome?.renameSelection()"
+      @delete="chrome?.deleteSelection()"
+      @sort="(key, asc) => chrome?.setSort(key, asc)"
+      @view="(mode) => chrome?.setViewMode(mode)"
+      @split="(dir) => chrome?.split(dir)"
+      @select-all="chrome?.selectAll()"
+      @refresh="chrome?.refresh()"
+      @close="chrome?.closePane()"
+    />
+  </template>
 </template>

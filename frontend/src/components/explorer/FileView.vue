@@ -1,9 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
   ArrowUpDown,
   ClipboardPaste,
   Copy,
@@ -20,7 +17,6 @@ import {
   Pencil,
   RefreshCw,
   Scissors,
-  Search,
   Trash2,
   TriangleAlert,
   Type,
@@ -55,17 +51,20 @@ import { colorMenuItem, pinMenuItem } from '../../utils/itemMenu'
 import { menuDivider, menuSubmenu, menuItem, type MenuItem } from '../../utils/menu'
 import { basename, joinPath } from '../../utils/path'
 import { isRemoteSession } from '../../utils/remote'
-import Breadcrumb from './Breadcrumb.vue'
-import CommandBar from './CommandBar.vue'
 import FileGrid from './FileGrid.vue'
 import FileList from './FileList.vue'
+import {
+  registerPaneChrome,
+  requestCrumbEdit,
+  requestSearchFocus,
+  unregisterPaneChrome,
+  type PaneChrome,
+} from './paneChrome'
 
 const props = defineProps<{
   /** 该 pane 的视图状态（store 内响应式对象） */
   state: FileViewState
   tabId: string
-  /** 标签内仅此一个 pane 时隐藏「关闭窗格」 */
-  solo: boolean
 }>()
 
 const tabs = useTabsStore()
@@ -175,8 +174,6 @@ const selSize = computed(() => {
 
 const canBack = computed(() => props.state.hIndex > 0)
 const canForward = computed(() => props.state.hIndex < props.state.history.length - 1)
-/** 地址栏（Ctrl+L 进入编辑） */
-const breadcrumbRef = ref<InstanceType<typeof Breadcrumb> | null>(null)
 
 function navigate(path: string) {
   tabs.navigate(props.state.id, path)
@@ -906,12 +903,14 @@ function onKeydown(e: KeyboardEvent) {
         break
       case 'l':
         e.preventDefault()
-        void breadcrumbRef.value?.startEdit()
+        // 地址栏在横幅上：经动作槽请求 AddressBar 进入编辑
+        requestCrumbEdit()
         break
       case 'f':
       case 'e':
         e.preventDefault()
-        focusSearch()
+        // 搜索框在横幅上：经动作槽请求 AddressBar 聚焦搜索框
+        requestSearchFocus()
         break
     }
     return
@@ -945,17 +944,47 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-const searchEl = ref<HTMLInputElement | null>(null)
-
-function onSearchInput(e: Event) {
-  tabs.setSearch(props.state.id, (e.target as HTMLInputElement).value)
+// ---------- 横幅登记（地址行 + 命令栏在 FilesChrome，动作全部仍归本组件） ----------
+// getter 让横幅每次渲染时求值并收集依赖；方法引用 setup 闭包，不依赖 this。
+const chrome: PaneChrome = {
+  state: props.state,
+  tabId: props.tabId,
+  get canBack() {
+    return canBack.value
+  },
+  get canForward() {
+    return canForward.value
+  },
+  get canPaste() {
+    return canPaste.value
+  },
+  refresh: () => void load(),
+  navigate,
+  dropTo: onBreadcrumbDrop,
+  back: () => tabs.goBack(props.state.id),
+  forward: () => tabs.goForward(props.state.id),
+  up: () => tabs.goUp(props.state.id),
+  setSearch: (q) => tabs.setSearch(props.state.id, q),
+  newFolder,
+  uploadFile: () => void pickAndUploadFiles(),
+  uploadFolder: () => void pickAndUploadFolder(),
+  cutSelection,
+  copySelection,
+  pasteFromClip: () => void pasteFromClip(),
+  renameSelection,
+  deleteSelection,
+  setSort: (key, asc) => tabs.setSort(props.state.id, key, asc),
+  setViewMode: (mode) => tabs.setViewMode(props.state.id, mode),
+  split: (dir) => tabs.splitPane(props.tabId, props.state.id, dir),
+  selectAll,
+  closePane: () => tabs.closePane(props.tabId, props.state.id),
 }
+registerPaneChrome(chrome)
 
-/** Ctrl+F / Ctrl+E：聚焦搜索框 */
-function focusSearch() {
-  searchEl.value?.focus()
-  searchEl.value?.select()
-}
+/** 标签内有多个窗格时给聚焦窗格画内描边（单窗格不画） */
+const paneFocused = computed(
+  () => tabs.activeTab?.pane.type === 'split' && tabs.isFocused(props.tabId, props.state.id),
+)
 
 onMounted(() => {
   window.addEventListener('paste', onWindowPaste)
@@ -966,6 +995,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('paste', onWindowPaste)
   window.removeEventListener('online', onOnline)
   window.removeEventListener('offline', onOffline)
+  unregisterPaneChrome(props.state.id)
 })
 </script>
 
@@ -975,68 +1005,10 @@ onBeforeUnmount(() => {
     class="flex h-full min-h-0 min-w-0 flex-1 flex-col outline-none"
     tabindex="0"
     :data-pane-root="state.id"
+    :class="{ 'pane-focused': paneFocused }"
     @mousedown.capture="focusPane"
     @keydown="onKeydown"
   >
-    <!-- 第 2 行：地址行（导航 + 地址栏 + 搜索；禁止换行保证多窗格头部等高） -->
-    <div class="flex h-11 flex-nowrap items-center gap-0.5 overflow-hidden border-b border-base-border px-1.5 py-1">
-      <button class="icon-btn" title="后退" :disabled="!canBack" @click="tabs.goBack(state.id)">
-        <ArrowLeft :size="16" />
-      </button>
-      <button class="icon-btn" title="前进" :disabled="!canForward" @click="tabs.goForward(state.id)">
-        <ArrowRight :size="16" />
-      </button>
-      <button class="icon-btn shrink-0" title="上级目录" @click="tabs.goUp(state.id)">
-        <ArrowUp :size="16" />
-      </button>
-      <button class="icon-btn shrink-0" title="刷新" @click="load()">
-        <RefreshCw :size="15" />
-      </button>
-
-      <Breadcrumb
-        ref="breadcrumbRef"
-        :path="state.path"
-        class="ml-1 min-w-0 flex-1"
-        @navigate="navigate"
-        @drop-to="onBreadcrumbDrop"
-      />
-
-      <div class="relative ml-1 w-32 min-w-16 shrink transition-all focus-within:w-44">
-        <Search :size="13" class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-faint" />
-        <input
-          ref="searchEl"
-          :value="state.search"
-          placeholder="搜索"
-          class="input h-7 min-h-0 w-full rounded-[0.625rem] border-0 bg-base-content/3 pl-7 text-xs focus:bg-base-content/5 focus:outline-none"
-          @input="onSearchInput"
-        />
-      </div>
-    </div>
-
-    <!-- 第 3 行：命令栏（新建 / 剪贴板 / 排序 / 查看 / 更多） -->
-    <CommandBar
-      :sel-count="state.selection.length"
-      :solo="solo"
-      :can-paste="canPaste"
-      :sort-key="state.sortKey"
-      :sort-asc="state.sortAsc"
-      :view-mode="state.viewMode"
-      @new-folder="newFolder"
-      @upload-file="pickAndUploadFiles"
-      @upload-folder="pickAndUploadFolder"
-      @cut="cutSelection"
-      @copy="copySelection"
-      @paste="pasteFromClip"
-      @rename="renameSelection"
-      @delete="deleteSelection"
-      @sort="(key, asc) => tabs.setSort(state.id, key, asc)"
-      @view="(mode) => tabs.setViewMode(state.id, mode)"
-      @split="(dir) => tabs.splitPane(tabId, state.id, dir)"
-      @select-all="selectAll"
-      @refresh="load()"
-      @close="tabs.closePane(tabId, state.id)"
-    />
-
     <!-- 内容区 -->
     <div
       ref="contentEl"
@@ -1128,3 +1100,10 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 分屏时聚焦窗格的内描边：不占布局（不位移），主题色浅色 / 深色下都可见 */
+.pane-focused {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-primary) 55%, transparent);
+}
+</style>
