@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, header};
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::remote::Session;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::util;
@@ -29,14 +31,18 @@ pub struct CreateDownloadDto {
 /// `POST /api/downloads`：创建下载任务。
 pub async fn create(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Json(dto): Json<CreateDownloadDto>,
 ) -> ApiResult<Json<Value>> {
     let path = dto.remote_path.trim().to_string();
     if path.is_empty() || path == "/" {
         return Err(ApiError::bad_request("remote_path 不能为空或根目录"));
     }
+    session.check_path(&path)?;
     let name = util::basename_of(&path);
     let transfer = state.register_transfer(TransferKind::Download, name.clone(), path.clone());
+    // 登记发起的账号（本机 / 主人是 None）：任务列表与事件按发起者隔离。
+    transfer.set_owner(session.account_name().map(str::to_string));
     let dir = state.downloads_dir.join(transfer.id.to_string());
     transfer.register_cleanup(dir.clone());
 

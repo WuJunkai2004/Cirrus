@@ -18,6 +18,12 @@
 //! 例外：挂载在 `/dav` 的 WebDAV（见 [`is_dav`]）对上述浏览器规则全部让路——
 //! WebDAV 客户端不是浏览器，只认自己的 Basic 账号密码（`webdav::auth`）。
 //! 来源分类照常先行：被拒绝的来源到不了 `/dav`。
+//!
+//! 通过认证的请求带上一条会话（[`Session`]，放进请求扩展）：本机直连是
+//! [`Session::local`]，远程按凭据是主人或账号。账号会话按权限受限、只看得到
+//! 自己根文件夹内的东西：本模块按「路由需要什么访问」执行权限
+//! （[`required_access`] + [`access_denial`]），根文件夹限定由各 handler 调
+//! `Session::check_path` 完成。
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -29,8 +35,9 @@ use axum::http::{HeaderMap, Method, Version, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::config::RemoteSettings;
+use crate::config::{Permission, RemoteSettings};
 use crate::error::ApiError;
+use crate::remote::Session;
 use crate::state::AppState;
 
 /// 判定请求是否放行；拒绝时返回 `Err(原因描述)`（用于日志与响应消息）。
@@ -175,6 +182,135 @@ pub fn is_dav(path: &str) -> bool {
     path == "/dav" || path.starts_with("/dav/")
 }
 
+/// 一条路由需要的访问类别（见 [`required_access`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// 浏览、预览、浏览器下载、传输任务与事件流：登录网页会话即可（账号的
+    /// `web` 权限是登录前提，恒具备）。
+    Web,
+    /// 浏览器上传：账号要有 `web-upload`。
+    Upload,
+    /// 管理操作（新建 / 改名 / 移动 / 复制 / 删除 / 回收站）：账号要有
+    /// `web-manage`；范围受限的账号另见 [`access_denial`] 的回收站规则。
+    Manage,
+    /// 主人专属（设置、账号管理、同步任务、登录 / 登出）；未知的 `/api`
+    /// 路径也归此类（fail closed：以后新增路由忘了归类也不会对账号放开）。
+    Owner,
+    /// 仅本机（依赖本机桌面 / 本机文件系统）。
+    LocalOnly,
+}
+
+/// 路由需要的访问类别（纯函数，表与 `api/mod.rs::router` 的注册清单一一对应）。
+///
+/// - 非 `/api` 路径是页面与静态资源（含 SPA 回退），登录会话即可；
+/// - `/dav` 在闸门入口已让路（WebDAV 只认自己的账号密码），到不了这里；
+/// - 方法按注册口径判：`get` 路由的 `HEAD` 与 `GET` 同类；没注册的方法组合
+///   一律 [`Access::Owner`]（本就 405，fail closed 不影响正确性）。
+pub fn required_access(method: &Method, path: &str) -> Access {
+    let read = matches!(*method, Method::GET | Method::HEAD);
+    let post = *method == Method::POST;
+    let put = *method == Method::PUT;
+    let delete = *method == Method::DELETE;
+    if !path.starts_with("/api/") {
+        return Access::Web;
+    }
+    match path {
+        // 认证：查看状态人人可做；改身份的动作只有主人能做。
+        "/api/auth/status" if read => Access::Web,
+        "/api/auth/login" | "/api/auth/logout" if post => Access::Owner,
+        // 文件浏览与管理。
+        "/api/files/list" if read => Access::Web,
+        "/api/files/mkdir" | "/api/files/rename" | "/api/files/move" | "/api/files/copy"
+        | "/api/files/delete"
+            if post =>
+        {
+            Access::Manage
+        }
+        // 回收站（账号的根不是 `/` 时在 access_denial 再拒一次）。
+        "/api/recycle" if read => Access::Manage,
+        "/api/recycle/restore" | "/api/recycle/delete" if post => Access::Manage,
+        // 下载：创建与产物读取 / 移除是浏览侧动作。
+        "/api/downloads" if post => Access::Web,
+        "/api/downloads/local" | "/api/upload/local" | "/api/dialog/pick" | "/api/system/open"
+            if post =>
+        {
+            Access::LocalOnly
+        }
+        // 浏览器上传。
+        "/api/upload" if post => Access::Upload,
+        // 传输任务与事件流。
+        "/api/transfers" if read => Access::Web,
+        "/api/events" if read => Access::Web,
+        // 同步：一次性执行与任务管理都是主人专属。
+        "/api/sync/plan" | "/api/sync/execute" if post => Access::Owner,
+        "/api/sync/tasks" if read || post => Access::Owner,
+        // 媒体。
+        "/api/preview" | "/api/thumb" | "/api/gallery" if read => Access::Web,
+        // 系统信息与设置（含远程访问、WebDAV 服务、账号管理）。
+        "/api/system/info" if read => Access::Owner,
+        "/api/system/settings" | "/api/system/remote" | "/api/system/webdav" if read || put => {
+            Access::Owner
+        }
+        "/api/system/quit" | "/api/system/clear-cache" if post => Access::Owner,
+        "/api/system/accounts" if read || post => Access::Owner,
+        // 动态段（`/api/downloads/local` 等固定路径已在上面先匹配）。
+        _ if path.starts_with("/api/downloads/") => {
+            if read || delete {
+                Access::Web
+            } else {
+                Access::Owner
+            }
+        }
+        _ if path.starts_with("/api/transfers/") => {
+            if delete {
+                Access::Web
+            } else {
+                Access::Owner
+            }
+        }
+        _ if path.starts_with("/api/sync/tasks/") => Access::Owner,
+        _ if path.starts_with("/api/system/accounts/") => Access::Owner,
+        // 未知的 /api 路径一律按主人专属（fail closed）。
+        _ => Access::Owner,
+    }
+}
+
+/// 账号会话被拒时统一返回的业务码与提示。
+const DENIED: (&str, &str) = ("forbidden", "账号没有此权限");
+
+/// 路径是否是回收站接口（条目没有路径，无法按账号的根过滤）。
+fn is_recycle_api(path: &str) -> bool {
+    path == "/api/recycle" || path.starts_with("/api/recycle/")
+}
+
+/// 会话能否做这类访问（纯函数，闸门与单测共用）：`Some((code, message))` =
+/// 拒绝，`None` = 放行。本机与主人会话除 [`Access::LocalOnly`] 外恒放行。
+pub fn access_denial(
+    session: &Session,
+    access: Access,
+    path: &str,
+) -> Option<(&'static str, &'static str)> {
+    match access {
+        // 本机桌面专用：任何远程会话（主人 / 账号）一律不可用。
+        Access::LocalOnly => session.is_remote().then_some(("local_only", "仅本机可用")),
+        // 主人专属：账号一律不可用。
+        Access::Owner => session.is_account().then_some(DENIED),
+        Access::Manage => {
+            if !session.has(Permission::WebManage) {
+                Some(DENIED)
+            } else if is_recycle_api(path) && session.scoped() {
+                // 回收站条目只有名字不带路径，没法按账号的根过滤：
+                // 范围受限的账号一律拒绝。
+                Some(DENIED)
+            } else {
+                None
+            }
+        }
+        Access::Upload => (!session.has(Permission::WebUpload)).then_some(DENIED),
+        Access::Web => None,
+    }
+}
+
 /// 远程会话免密码的静态资源：PWA 清单与图标（`GET` / `HEAD`）。
 ///
 /// 浏览器抓取 PWA 清单时不带凭据（credentials 模式为 omit），Basic 密码会让远程站点
@@ -256,7 +392,7 @@ pub fn classify(
 pub async fn origin_guard(
     State(state): State<Arc<AppState>>,
     ConnectInfo(conn): ConnectInfo<crate::remote::ConnInfo>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let snapshot = state.remote.snapshot();
@@ -285,32 +421,37 @@ pub async fn origin_guard(
                 tracing::warn!("已拒绝请求 {} {}：{reason}", req.method(), req.uri().path());
                 return ApiError::forbidden(reason).into_response();
             }
+            // 本机直连是全权限会话；handler 经 `Extension<Session>` 取用。
+            req.extensions_mut().insert(Session::local());
             next.run(req).await
         }
         Source::Remote => remote_request(&state, &conn, req, next).await,
     }
 }
 
-/// 允许的远程请求：一律 Basic 访问密码 → 禁用本机桌面接口 →
-/// 适配远程的跨站规则（scheme 忽略）。PWA 清单与图标例外（见
-/// [`is_public_static`]）：免密码，也不套跨站规则。
+/// 允许的远程请求：一律 Basic 访问密码 → 会话放进请求扩展 → 禁用本机桌面
+/// 接口 → 按路由需要的访问类别执行权限（[`required_access`] +
+/// [`access_denial`]）→ 适配远程的跨站规则（scheme 忽略）。PWA 清单与图标
+/// 例外（见 [`is_public_static`]）：免密码，也不套跨站规则。
 async fn remote_request(
     state: &Arc<AppState>,
     conn: &crate::remote::ConnInfo,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     if is_public_static(req.method(), req.uri().path()) {
         return next.run(req).await;
     }
     // 访问密码：认证发生在读取请求体之前。
-    if let Err(response) = state
+    let session = match state
         .remote
         .authorize(req.headers().get(header::AUTHORIZATION), conn.peer.ip())
         .await
     {
-        return response;
-    }
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    req.extensions_mut().insert(session.clone());
     // 远程会话禁用依赖本机桌面的接口。
     if is_local_only(req.method(), req.uri().path()) {
         return ApiError::new(
@@ -319,6 +460,18 @@ async fn remote_request(
             "仅本机可用",
         )
         .into_response();
+    }
+    // 按路由需要的访问类别执行权限（LocalOnly 已在上面拦下）。
+    let path = req.uri().path();
+    if let Some((code, message)) =
+        access_denial(&session, required_access(req.method(), path), path)
+    {
+        tracing::warn!(
+            "已拒绝远程请求 {} {path}：{code}（{}）",
+            req.method(),
+            session.account_name().unwrap_or("主人会话")
+        );
+        return ApiError::new(axum::http::StatusCode::FORBIDDEN, code, message).into_response();
     }
     // 跨站规则（适配远程）：Host 已在 classify 中确认命中白名单；
     // 非幂等方法携带 Origin 时，Origin 的主机与端口须与 Host 一致（scheme 忽略）。
@@ -351,6 +504,37 @@ fn header_str(headers: &HeaderMap, name: impl AsHeaderName) -> Option<&str> {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
+}
+
+/// 【仅测试】经认证表换取账号会话（`Session::account` 是私有的，测试统一走
+/// 公开的认证入口）。argon2 哈希按明文缓存，整个测试进程每个明文只算一次。
+#[cfg(test)]
+pub(crate) async fn account_session_for_test(root: &str, permissions: &[Permission]) -> Session {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    fn test_hash() -> String {
+        static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        HASH.get_or_init(|| crate::remote::hash_password("测试密码").expect("hash_password"))
+            .clone()
+    }
+
+    let gate = crate::remote::RemoteGate::new(
+        &crate::config::RemoteSettings::default(),
+        &[crate::config::Account {
+            id: "t1".into(),
+            name: "alice".into(),
+            password_hash: test_hash(),
+            root: root.into(),
+            permissions: permissions.to_vec(),
+        }],
+    );
+    let header =
+        axum::http::HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("alice:测试密码")))
+            .expect("Basic 头");
+    gate.authorize(Some(&header), IpAddr::from([203, 0, 113, 50]))
+        .await
+        .expect("账号凭据应放行")
 }
 
 #[cfg(test)]
@@ -932,5 +1116,190 @@ mod tests {
         ] {
             assert!(!is_dav(path), "{path} 不应算 /dav 路径");
         }
+    }
+
+    // ---- required_access（路由 × 访问类别，表与 router 注册清单一一对应） ----
+
+    /// 覆盖 `api/mod.rs::router` 注册的全部路由（含 `dialog` 与 `sync_tasks`
+    /// 的子 router）、页面与静态资源、以及未知路径与未注册方法的兜底。
+    #[test]
+    fn required_access_covers_every_registered_route() {
+        use Access::{LocalOnly, Manage, Owner, Upload, Web};
+        let table: &[(Method, &str, Access)] = &[
+            // 认证。
+            (Method::GET, "/api/auth/status", Web),
+            (Method::POST, "/api/auth/login", Owner),
+            (Method::POST, "/api/auth/logout", Owner),
+            // 文件。
+            (Method::GET, "/api/files/list", Web),
+            (Method::POST, "/api/files/mkdir", Manage),
+            (Method::POST, "/api/files/rename", Manage),
+            (Method::POST, "/api/files/move", Manage),
+            (Method::POST, "/api/files/copy", Manage),
+            (Method::POST, "/api/files/delete", Manage),
+            // 回收站。
+            (Method::GET, "/api/recycle", Manage),
+            (Method::POST, "/api/recycle/restore", Manage),
+            (Method::POST, "/api/recycle/delete", Manage),
+            // 下载。
+            (Method::POST, "/api/downloads", Web),
+            (Method::GET, "/api/downloads/e7b8a1", Web),
+            (Method::DELETE, "/api/downloads/e7b8a1", Web),
+            (Method::POST, "/api/downloads/local", LocalOnly),
+            // 上传。
+            (Method::POST, "/api/upload", Upload),
+            (Method::POST, "/api/upload/local", LocalOnly),
+            // 传输任务与事件流。
+            (Method::GET, "/api/transfers", Web),
+            (Method::DELETE, "/api/transfers/e7b8a1", Web),
+            (Method::GET, "/api/events", Web),
+            // 同步：一次性执行与任务管理。
+            (Method::POST, "/api/sync/plan", Owner),
+            (Method::POST, "/api/sync/execute", Owner),
+            (Method::GET, "/api/sync/tasks", Owner),
+            (Method::POST, "/api/sync/tasks", Owner),
+            (Method::PUT, "/api/sync/tasks/e7b8a1", Owner),
+            (Method::DELETE, "/api/sync/tasks/e7b8a1", Owner),
+            (Method::POST, "/api/sync/tasks/e7b8a1/run", Owner),
+            (Method::POST, "/api/sync/tasks/e7b8a1/preview", Owner),
+            (Method::POST, "/api/sync/tasks/e7b8a1/execute", Owner),
+            // 媒体。
+            (Method::GET, "/api/preview", Web),
+            (Method::GET, "/api/thumb", Web),
+            (Method::GET, "/api/gallery", Web),
+            // 系统。
+            (Method::GET, "/api/system/info", Owner),
+            (Method::GET, "/api/system/settings", Owner),
+            (Method::PUT, "/api/system/settings", Owner),
+            (Method::POST, "/api/system/open", LocalOnly),
+            (Method::POST, "/api/system/quit", Owner),
+            (Method::POST, "/api/system/clear-cache", Owner),
+            (Method::GET, "/api/system/remote", Owner),
+            (Method::PUT, "/api/system/remote", Owner),
+            (Method::GET, "/api/system/webdav", Owner),
+            (Method::PUT, "/api/system/webdav", Owner),
+            // 账号管理（路由由另一路变更加入，归类先行写死）。
+            (Method::GET, "/api/system/accounts", Owner),
+            (Method::POST, "/api/system/accounts", Owner),
+            (Method::PUT, "/api/system/accounts/e7b8a1", Owner),
+            (Method::DELETE, "/api/system/accounts/e7b8a1", Owner),
+            // 系统选择器。
+            (Method::POST, "/api/dialog/pick", LocalOnly),
+            // HEAD 与 GET 同类（axum 的 get 路由自动处理 HEAD）。
+            (Method::HEAD, "/api/files/list", Web),
+            (Method::HEAD, "/api/auth/status", Web),
+            (Method::HEAD, "/api/gallery", Web),
+            (Method::HEAD, "/api/system/info", Owner),
+            // 页面与静态资源（含 SPA 回退与任意非 /api 路径）→ Web。
+            (Method::GET, "/", Web),
+            (Method::GET, "/index.html", Web),
+            (Method::GET, "/assets/app-a1b2c3.js", Web),
+            (Method::GET, "/manifest.webmanifest", Web),
+            (Method::GET, "/随便什么路径", Web),
+            // 未注册的方法组合与未知 /api 路径：fail closed → Owner。
+            (Method::GET, "/api/auth/login", Owner),
+            (Method::POST, "/api/files/list", Owner),
+            (Method::PUT, "/api/downloads/e7b8a1", Owner),
+            (Method::GET, "/api/transfers/e7b8a1", Owner),
+            (Method::GET, "/api/system/accounts/e7b8a1", Owner),
+            (Method::GET, "/api/未知接口", Owner),
+            (Method::POST, "/api/新加的路由", Owner),
+        ];
+        for (method, path, want) in table {
+            assert_eq!(required_access(method, path), *want, "{method} {path}");
+        }
+    }
+
+    // ---- access_denial（会话 × 访问类别） ----
+
+    /// 本机、主人远程、全盘全权限账号、受限账号四类会话 × 五类访问的代表组合。
+    #[tokio::test]
+    async fn access_denial_by_session_kind() {
+        let local = Session::local();
+        let owner = Session::owner_remote();
+        let full = account_session_for_test(
+            "/",
+            &[
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebManage,
+            ],
+        )
+        .await;
+        let limited = account_session_for_test("/相册", &[Permission::Web]).await;
+        // 有 web-manage 但范围受限的账号：专测回收站的根限定规则。
+        let scoped_manager =
+            account_session_for_test("/相册", &[Permission::Web, Permission::WebManage]).await;
+
+        // Web：登录会话都可做（含受限账号）。
+        for session in [&local, &owner, &full, &limited] {
+            assert_eq!(
+                access_denial(session, Access::Web, "/api/files/list"),
+                None,
+                "{}",
+                session.account_name().unwrap_or("本机 / 主人")
+            );
+        }
+        // LocalOnly：本机可以；远程会话（主人 / 账号）一律拒绝。
+        assert_eq!(
+            access_denial(&local, Access::LocalOnly, "/api/dialog/pick"),
+            None
+        );
+        for session in [&owner, &full, &limited] {
+            let (code, _) = access_denial(session, Access::LocalOnly, "/api/dialog/pick").unwrap();
+            assert_eq!(code, "local_only");
+        }
+        // Owner：本机与主人可以；账号一律拒绝。
+        assert_eq!(
+            access_denial(&local, Access::Owner, "/api/system/info"),
+            None
+        );
+        assert_eq!(
+            access_denial(&owner, Access::Owner, "/api/system/info"),
+            None
+        );
+        for session in [&full, &limited] {
+            let (code, _) = access_denial(session, Access::Owner, "/api/system/info").unwrap();
+            assert_eq!(code, "forbidden");
+        }
+        // Manage：要有 web-manage。
+        for session in [&local, &owner, &full] {
+            assert_eq!(
+                access_denial(session, Access::Manage, "/api/files/delete"),
+                None
+            );
+        }
+        assert_eq!(
+            access_denial(&limited, Access::Manage, "/api/files/delete").map(|(code, _)| code),
+            Some("forbidden")
+        );
+        // 回收站：全盘账号可做；范围受限的账号即使有 web-manage 也一律拒绝
+        // （条目没有路径，无法按根过滤）。
+        assert_eq!(access_denial(&full, Access::Manage, "/api/recycle"), None);
+        assert_eq!(
+            access_denial(&full, Access::Manage, "/api/recycle/restore"),
+            None
+        );
+        assert_eq!(
+            access_denial(&full, Access::Manage, "/api/recycle/delete"),
+            None
+        );
+        assert_eq!(
+            access_denial(&scoped_manager, Access::Manage, "/api/recycle").map(|(code, _)| code),
+            Some("forbidden")
+        );
+        assert_eq!(
+            access_denial(&scoped_manager, Access::Manage, "/api/files/delete"),
+            None,
+            "范围受限但目录操作按根限定，权限上放行"
+        );
+        // Upload：要有 web-upload。
+        for session in [&local, &owner, &full] {
+            assert_eq!(access_denial(session, Access::Upload, "/api/upload"), None);
+        }
+        assert_eq!(
+            access_denial(&limited, Access::Upload, "/api/upload").map(|(code, _)| code),
+            Some("forbidden")
+        );
     }
 }

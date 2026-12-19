@@ -83,6 +83,9 @@ pub struct Transfer {
     artifact: Mutex<Option<PathBuf>>,
     /// 取消/清理时需要删除的本地路径。
     cleanup: Mutex<Vec<PathBuf>>,
+    /// 发起这次传输的账号名（账号会话才有；本机 / 主人 / 同步任务为 `None`）。
+    /// 只用于任务按发起者隔离，不进 [`TransferDto`]（不发给前端）。
+    owner: Mutex<Option<String>>,
     last_emit: Mutex<Option<Instant>>,
 }
 
@@ -128,8 +131,22 @@ impl Transfer {
             handle: Mutex::new(None),
             artifact: Mutex::new(None),
             cleanup: Mutex::new(Vec::new()),
+            owner: Mutex::new(None),
             last_emit: Mutex::new(None),
         })
+    }
+
+    /// 登记发起的账号名（只设一次：已有值的槽位忽略后续调用，先到先得）。
+    pub fn set_owner(&self, owner: Option<String>) {
+        let mut slot = self.owner.lock().unwrap();
+        if slot.is_none() {
+            *slot = owner;
+        }
+    }
+
+    /// 发起这次传输的账号名；`None` = 本机 / 主人 / 同步任务发起。
+    pub fn owner(&self) -> Option<String> {
+        self.owner.lock().unwrap().clone()
     }
 
     /// 饱和累加计数（重试回退时 delta 可为负）。
@@ -258,5 +275,37 @@ impl Transfer {
 
     pub fn snapshot_json(&self) -> String {
         serde_json::to_string(&self.snapshot()).unwrap_or_else(|_| "{}".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 发起者默认为空；`set_owner` 只设一次，后续调用（含传 `None`）不再改写。
+    #[test]
+    fn owner_is_set_once_and_defaults_to_none() {
+        let transfer = Transfer::new(TransferKind::Upload, "任务", "/目标");
+        assert_eq!(transfer.owner(), None);
+        transfer.set_owner(Some("alice".into()));
+        assert_eq!(transfer.owner(), Some("alice".into()));
+        // 已有值：任何后续调用都不改写（先到先得）。
+        transfer.set_owner(Some("bob".into()));
+        transfer.set_owner(None);
+        assert_eq!(transfer.owner(), Some("alice".into()));
+        // 槽位为空时传 `None` 是无害的空操作。
+        let other = Transfer::new(TransferKind::Sync, "同步", "/");
+        other.set_owner(None);
+        assert_eq!(other.owner(), None);
+    }
+
+    /// DTO（前端契约）不含发起者：快照 JSON 里看不到账号名。
+    #[test]
+    fn dto_json_does_not_leak_owner() {
+        let transfer = Transfer::new(TransferKind::Upload, "任务", "/目标");
+        transfer.set_owner(Some("alice".into()));
+        let json = transfer.snapshot_json();
+        assert!(!json.contains("alice"), "快照不应包含发起者账号名：{json}");
+        assert!(!json.contains("owner"), "快照不应包含 owner 字段：{json}");
     }
 }

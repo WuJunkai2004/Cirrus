@@ -250,13 +250,13 @@ fn drain_commands(cmd_rx: &mpsc::Receiver<TrayCommand>, autostart_item: &CheckMe
 /// 消费传输快照并更新托盘提示（有变化才写）。
 fn update_tooltip(
     tray: &TrayIcon,
-    events: &mut tokio::sync::broadcast::Receiver<String>,
+    events: &mut tokio::sync::broadcast::Receiver<crate::state::TransferEvent>,
     progress: &mut TrayProgress,
     last_tip: &mut String,
 ) {
     loop {
         match events.try_recv() {
-            Ok(raw) => progress.apply(&raw),
+            Ok(event) => progress.apply(&event.json),
             // Lagged：丢了几条过期快照，靠后续快照纠正；Empty / Closed：本轮结束。
             Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
             Err(_) => break,

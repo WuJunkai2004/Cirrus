@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::{Query, State};
 use cloud139::{EntryKind, FileItem};
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiResult;
+use crate::remote::Session;
 use crate::state::AppState;
 
 /// 递归遍历的目录数上限。冷缓存下每个目录都是一次云端列表请求，
@@ -172,14 +174,28 @@ where
     }
 }
 
+/// 遍历起点按会话收敛（纯函数）：账号会话强制从自己的根文件夹开始
+/// （显式携带越界起点在这里拒绝）；本机 / 主人用请求的起点（缺省 `/`）。
+fn gallery_root(session: &Session, requested: Option<&str>) -> ApiResult<String> {
+    if session.is_account() {
+        if let Some(path) = requested {
+            session.check_path(path)?;
+        }
+        Ok(session.root().to_string())
+    } else {
+        Ok(requested.unwrap_or("/").to_string())
+    }
+}
+
 /// `GET /api/gallery?path=/`：`{items, dirs, truncated}`。
 pub async fn gallery(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Query(q): Query<GalleryQuery>,
 ) -> ApiResult<Json<Value>> {
     // 未登录在这里统一 401，并顺带完成临期续期；遍历复用同一客户端。
     state.client().await?;
-    let root = q.path.unwrap_or_else(|| "/".to_string());
+    let root = gallery_root(&session, q.path.as_deref())?;
     let state = Arc::clone(&state);
     let mut walked = walk(&root, move |dir: String| {
         let state = Arc::clone(&state);
@@ -418,5 +434,41 @@ mod tests {
         assert_eq!(walked.dirs, 0);
         assert!(walked.items.is_empty());
         assert!(!walked.truncated);
+    }
+
+    /// 遍历起点按会话收敛：本机 / 主人用请求的起点（缺省 `/`）。
+    #[test]
+    fn gallery_root_follows_request_for_local_and_owner() {
+        assert_eq!(gallery_root(&Session::local(), None).unwrap(), "/");
+        assert_eq!(
+            gallery_root(&Session::local(), Some("/相册")).unwrap(),
+            "/相册"
+        );
+        assert_eq!(
+            gallery_root(&Session::owner_remote(), Some("/手机图片")).unwrap(),
+            "/手机图片"
+        );
+    }
+
+    /// 账号会话：起点强制收敛到自己的根文件夹；显式携带的越界起点 403
+    /// `out_of_scope`；根内起点放行（往下遍历仍在根内）。
+    #[tokio::test]
+    async fn gallery_root_is_pinned_to_account_scope() {
+        use crate::config::Permission;
+        let scoped = crate::guard::account_session_for_test("/相册", &[Permission::Web]).await;
+        // 没带起点：从账号的根开始，而不是整盘 `/`。
+        assert_eq!(gallery_root(&scoped, None).unwrap(), "/相册");
+        // 根内的起点放行（不报错），但起点仍强制收敛到账号的根。
+        assert_eq!(gallery_root(&scoped, Some("/相册/2024")).unwrap(), "/相册");
+        // 越界起点拒绝（含同前缀的兄弟目录与点段形态）。
+        for path in ["/", "/手机图片", "/相册2/x", "/相册/../手机图片"] {
+            let err = gallery_root(&scoped, Some(path)).unwrap_err();
+            assert_eq!(err.code, "out_of_scope", "{path}");
+        }
+        // 根为 `/` 的账号同样按会话收敛（简报口径：账号会话一律忽略请求
+        // 起点，从 `session.root()` 开始遍历）。
+        let full = crate::guard::account_session_for_test("/", &[Permission::Web]).await;
+        assert_eq!(gallery_root(&full, None).unwrap(), "/");
+        assert_eq!(gallery_root(&full, Some("/手机图片")).unwrap(), "/");
     }
 }

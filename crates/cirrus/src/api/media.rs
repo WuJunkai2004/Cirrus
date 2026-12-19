@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
@@ -12,6 +13,7 @@ use cloud139::{Cloud139, DownloadOptions, EntryKind, FileItem};
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
+use crate::remote::Session;
 use crate::state::AppState;
 use crate::util;
 
@@ -24,10 +26,12 @@ pub struct MediaQuery {
 /// `GET /api/preview?path=`：原文件缓存后以 Range 方式流式服务（视频 seek）。
 pub async fn preview(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Query(q): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let path = q.path.trim().to_string();
+    session.check_path(&path)?;
     let client = state.client().await?;
     let item = stat_remote(&state, &path).await?;
     let key = cache_key(&path, &item);
@@ -55,10 +59,12 @@ pub async fn preview(
 /// 3. 直链缺失/失败且为图片 → 下载原图本地缩放兜底；再失败回原图。
 pub async fn thumb(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Query(q): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let path = q.path.trim().to_string();
+    session.check_path(&path)?;
     let client = state.client().await?;
     let item = stat_remote(&state, &path).await?;
     let key = cache_key(&path, &item);

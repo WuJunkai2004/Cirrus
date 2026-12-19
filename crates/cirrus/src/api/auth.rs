@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::{ApiError, ApiResult};
+use crate::remote::Session;
 use crate::state::AppState;
 
 /// `GET /api/auth/status` 的响应（绝不回传 token 本体）。
@@ -17,21 +19,39 @@ pub struct AuthStatus {
     pub account: Option<String>,
     pub token_expire_time: Option<i64>,
     pub refresh_due: bool,
+    /// 当前会话（种类 / 名字 / 根文件夹 / 权限），见 `Session::json`。
+    pub session: serde_json::Value,
 }
 
-pub async fn status(State(state): State<Arc<AppState>>) -> Json<AuthStatus> {
+pub async fn status(
+    State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
+) -> Json<AuthStatus> {
+    // 账号会话不外泄 139 的信息：139 账号名与 token 到期时间一律隐藏，
+    // 续期状态同样不给（那是主人凭据的事）。
+    let hide_139 = session.is_account();
     let status = match state.credentials() {
         Some(config) => AuthStatus {
             logged_in: true,
-            account: Some(config.account.clone()),
-            token_expire_time: config.token_expire_time,
-            refresh_due: config.is_token_refresh_due(),
+            account: if hide_139 {
+                None
+            } else {
+                Some(config.account.clone())
+            },
+            token_expire_time: if hide_139 {
+                None
+            } else {
+                config.token_expire_time
+            },
+            refresh_due: !hide_139 && config.is_token_refresh_due(),
+            session: session.json(),
         },
         None => AuthStatus {
             logged_in: false,
             account: None,
             token_expire_time: None,
             refresh_due: false,
+            session: session.json(),
         },
     };
     Json(status)

@@ -21,6 +21,18 @@ use crate::transfer::{Transfer, TransferKind};
 /// SSE 事件通道容量（慢消费者由 broadcast 丢弃并提示 lagged）。
 const EVENT_CHANNEL: usize = 256;
 
+/// SSE `transfer` 事件的载荷：任务快照 JSON + 发起账号名。
+///
+/// 广播小结构而不是裸 JSON 文本，订阅方（SSE / 托盘）按发起者过滤：
+/// 账号会话只收自己发起的任务事件。
+#[derive(Debug, Clone)]
+pub struct TransferEvent {
+    /// 任务快照的 JSON 文本（与 REST 的任务列表同形）。
+    pub json: String,
+    /// 发起这次传输的账号名；`None` = 本机 / 主人 / 同步任务发起（全员可见）。
+    pub owner: Option<String>,
+}
+
 /// 缩略图缓存目录体积上限。
 const THUMBS_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// 预览原图缓存目录体积上限（原图一张可达数 MB，放任不管会无限累积）。
@@ -53,7 +65,7 @@ pub struct AppState {
     /// 云端目录列表 TTL 缓存（进目录零等待的关键）。
     pub list_cache: crate::list_cache::ListCache,
     /// SSE 广播。
-    pub events_tx: broadcast::Sender<String>,
+    pub events_tx: broadcast::Sender<TransferEvent>,
     /// 上次触发缓存清理的时刻（节流用）。
     last_cache_trim: Mutex<Option<Instant>>,
     /// 当前生效的 WebDAV 设置（与 `config.toml` 同步）。
@@ -328,7 +340,10 @@ impl AppState {
         if !transfer.throttle_emit(force) {
             return;
         }
-        let _ = self.events_tx.send(transfer.snapshot_json());
+        let _ = self.events_tx.send(TransferEvent {
+            json: transfer.snapshot_json(),
+            owner: transfer.owner(),
+        });
     }
 
     /// 注册新任务并立即广播。

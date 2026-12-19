@@ -3,9 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{Multipart, State};
+use axum::http::StatusCode;
 use cloud139::UploadOptions;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,6 +15,7 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::remote::Session;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::util;
@@ -38,6 +41,7 @@ pub struct LocalUploadDto {
 /// 目录拖拽上传），后端会先对父目录 `mkdir_all` 再上传。
 pub async fn multipart(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Value>> {
     let upload_dir = state.uploads_dir.join(Uuid::new_v4().to_string());
@@ -58,7 +62,20 @@ pub async fn multipart(
         let Some(field) = field else { break };
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
-            "path" => remote_dir = field.text().await.unwrap_or_default(),
+            "path" => {
+                remote_dir = field.text().await.unwrap_or_default();
+                // 账号会话：目标目录必须落在根文件夹内。读到即检查，
+                // 出错清掉已落的临时目录再返回（与其它错误路径一致）。
+                let probe = if remote_dir.trim().is_empty() {
+                    "/"
+                } else {
+                    remote_dir.trim()
+                };
+                if let Err(e) = session.check_path(probe) {
+                    let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+                    return Err(e);
+                }
+            }
             "force" => {
                 force = matches!(
                     field.text().await.unwrap_or_default().trim(),
@@ -71,6 +88,16 @@ pub async fn multipart(
                     Some(f) if !f.is_empty() => f.to_string(),
                     _ => continue,
                 };
+                // 账号会话：携带的相对子路径必须是安全的相对路径——后端会按它
+                // mkdir_all 出云端父目录，绝不能让它爬出目标目录。
+                if session.is_account() && !sub_path_in_scope(&filename) {
+                    let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "out_of_scope",
+                        "超出账号的根文件夹",
+                    ));
+                }
                 match store_field(&upload_dir, &filename, field).await {
                     Ok(item) => items.push(item),
                     Err(e) => {
@@ -95,12 +122,20 @@ pub async fn multipart(
             d.to_string()
         }
     };
+    // 兜底：请求没带 `path` 字段时目标默认是 `/`——账号会话同样要过根限定
+    // （上面的字段级检查只在带 `path` 字段时发生）。出错同样清掉临时目录。
+    if let Err(e) = session.check_path(&remote_dir) {
+        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+        return Err(e);
+    }
     let name = if items.len() == 1 {
         util::basename_of(&items[0].sub_path)
     } else {
         format!("上传 {} 个文件", items.len())
     };
     let transfer = state.register_transfer(TransferKind::Upload, name, remote_dir.clone());
+    // 登记发起的账号（本机 / 主人是 None）：任务列表与事件按发起者隔离。
+    transfer.set_owner(session.account_name().map(str::to_string));
     transfer.register_cleanup(upload_dir.clone());
 
     let items = Arc::new(items);
@@ -211,6 +246,18 @@ async fn local_upload_task(
     state.emit_transfer(&transfer, true);
 }
 
+/// 账号会话下的上传子路径校验（纯函数）：必须是相对路径且不含 `.` / `..` 段。
+///
+/// 后端会拿子路径的父目录部分 `mkdir_all`（见 [`run_upload`]），反斜杠按
+/// 路径分隔符同样拒绝——绝不能让目录拖拽上传的文件爬出目标目录。
+/// 本机 / 主人会话不做此检查（沿用原有行为）。
+fn sub_path_in_scope(sub_path: &str) -> bool {
+    !sub_path.is_empty()
+        && !sub_path.starts_with('/')
+        && !sub_path.contains('\\')
+        && sub_path.split('/').all(|seg| seg != "." && seg != "..")
+}
+
 /// 把 multipart 文件字段流式写入临时目录。
 ///
 /// 临时文件名保留原始 basename（cloud139 以本地文件名作为云端文件名），
@@ -311,4 +358,28 @@ async fn run_local_upload(
     }
     state.invalidate_dirs(&[&remote_dir]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 账号会话下的相对子路径校验：普通相对路径放行；绝对路径、点段、
+    /// 反斜杠分隔、空串都拒绝。
+    #[test]
+    fn sub_path_scope_rules() {
+        assert!(sub_path_in_scope("a.txt"));
+        assert!(sub_path_in_scope("sub/a.txt"));
+        assert!(sub_path_in_scope("sub/dir/a.txt"));
+        assert!(sub_path_in_scope("子 目录/图 片.jpg"));
+        assert!(!sub_path_in_scope(""), "空子路径");
+        assert!(!sub_path_in_scope("/a.txt"), "绝对路径");
+        assert!(!sub_path_in_scope("/abs/a.txt"), "绝对路径");
+        assert!(!sub_path_in_scope("../a.txt"), "点段爬出目标目录");
+        assert!(!sub_path_in_scope("sub/../a.txt"), "中途点段");
+        assert!(!sub_path_in_scope("./a.txt"), "当前目录段");
+        assert!(!sub_path_in_scope("a/.."), "尾随点段");
+        assert!(!sub_path_in_scope("sub\\a.txt"), "反斜杠分隔");
+        assert!(!sub_path_in_scope("..\\a.txt"), "反斜杠 + 点段");
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::{Query, State};
 use cloud139::{ConflictOptions, EntryKind, RemoveOptions};
@@ -9,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
+use crate::remote::Session;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -23,6 +25,7 @@ pub struct ListQuery {
 /// 重复进入目录零网络等待。
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Value>> {
     let page = q.page.unwrap_or(1);
@@ -34,6 +37,7 @@ pub async fn list(
         return Err(ApiError::bad_request("page_size 必须在 1~500 之间"));
     }
     let path = q.path.unwrap_or_else(|| "/".to_string());
+    session.check_path(&path)?;
     let (normalized, items) = state.dir_items(&path).await?;
     let start = ((page - 1) as usize) * (size as usize);
     let items_json: Vec<Value> = items
@@ -74,12 +78,14 @@ pub struct PathDto {
 /// `POST /api/files/mkdir`：递归创建云端目录（mkdir_all 语义）。
 pub async fn mkdir(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Json(dto): Json<PathDto>,
 ) -> ApiResult<Json<Value>> {
     let path = dto.path.trim().to_string();
     if path.is_empty() {
         return Err(ApiError::bad_request("path 不能为空"));
     }
+    session.check_path(&path)?;
     let parent = crate::util::parent_of(&path).unwrap_or_else(|| "/".to_string());
     // mkdir_all 只确定最后一段：解除该名的墓碑（删除后重建同名可见）。
     let name = crate::util::basename_of(&path);
@@ -105,6 +111,7 @@ pub struct RenameDto {
 /// `POST /api/files/rename`：重命名云端条目。
 pub async fn rename(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Json(dto): Json<RenameDto>,
 ) -> ApiResult<Json<Value>> {
     let source = dto.source.trim().to_string();
@@ -115,6 +122,8 @@ pub async fn rename(
     if target_name.is_empty() {
         return Err(ApiError::bad_request("target_name 不能为空"));
     }
+    // 只检查来源路径：新名落在同一父目录下，出不了来源的根。
+    session.check_path(&source)?;
     let client = state.client().await?;
     let conflict = if dto.force {
         ConflictOptions::allow_file_conflict()
@@ -151,6 +160,7 @@ pub struct MoveDto {
 /// `POST /api/files/move`：批量移动到目标目录。
 pub async fn move_entries(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Json(dto): Json<MoveDto>,
 ) -> ApiResult<Json<Value>> {
     if dto.sources.is_empty() {
@@ -160,6 +170,10 @@ pub async fn move_entries(
     if target_dir.is_empty() {
         return Err(ApiError::bad_request("target_dir 不能为空"));
     }
+    for source in &dto.sources {
+        session.check_path(source)?;
+    }
+    session.check_path(&target_dir)?;
     let client = state.client().await?;
     // 失效清单先算好（sources 会被移进闭包）：目标目录 + 各来源的父目录 + 来源目录本身。
     let mut inv: Vec<String> = vec![target_dir.clone()];
@@ -206,6 +220,7 @@ pub struct CopyDto {
 /// `POST /api/files/copy`：批量复制到目标目录。
 pub async fn copy(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Json(dto): Json<CopyDto>,
 ) -> ApiResult<Json<Value>> {
     if dto.sources.is_empty() {
@@ -215,6 +230,10 @@ pub async fn copy(
     if target_dir.is_empty() {
         return Err(ApiError::bad_request("target_dir 不能为空"));
     }
+    for source in &dto.sources {
+        session.check_path(source)?;
+    }
+    session.check_path(&target_dir)?;
     let client = state.client().await?;
     // 目标目录的墓碑解除清单先算好（sources 会被移进闭包）：复制的落地名即来源名。
     let created: Vec<String> = dto
@@ -254,12 +273,14 @@ pub struct DeleteDto {
 /// `POST /api/files/delete`：移入回收站。
 pub async fn delete(
     State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
     Json(dto): Json<DeleteDto>,
 ) -> ApiResult<Json<Value>> {
     let path = dto.path.trim().to_string();
     if path.is_empty() || path == "/" {
         return Err(ApiError::bad_request("不能删除根目录"));
     }
+    session.check_path(&path)?;
     let client = state.client().await?;
     let options = if dto.recursive {
         RemoveOptions::recursive()
