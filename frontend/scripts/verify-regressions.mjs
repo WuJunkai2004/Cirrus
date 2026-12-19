@@ -2405,8 +2405,9 @@ async function viewsSection(browser, check, errors) {
 // ---------- 第七节：账号管理（SettingsView 账号卡） ----------
 // 对 mock 验证设置页账号的增删改全流程（mock 的账号是内存态，重启即清空）。
 // 账号模型：全局的「名字 + 密码 + 根文件夹 + 一组权限」；权限胶囊即点即存，
-// 隐含项由后端补齐后界面回填（dav-write ⇒ dav-read，web-upload / web-manage ⇒ web）。
-// mock 里有种子账号 demoUser（五种权限全有）；用例的名字带随机后缀，连跑两遍互不冲突。
+// 隐含项由后端补齐后界面回填（dav-write ⇒ dav-read，web-delete ⇒ web-upload ⇒ web）。
+// mock 里有种子账号 demoUser（权限全有，含兼容别名 web-manage——界面不再展示「管理」胶囊）；
+// 用例的名字带随机后缀，连跑两遍互不冲突。
 // - 重名 / 空密码的负向用例会真的收到 400，wireErrors 的 ignore4xx 把这类资源错误
 //   当预期噪音过滤；
 // - DOM 部分之后还有接口级护栏（没有 WebDAV 账号时开启被拒、开启时删最后一个 WebDAV
@@ -2432,7 +2433,7 @@ async function accountsSection(browser, check, errors) {
     const prefix = 'wdtest-'
 
     // 权限胶囊：组名 + 文案，勾选 = 胶囊按钮里有对勾 svg（title 是探针的定位锚点）
-    const CAPS = ['读 WebDAV', '写 WebDAV', '访问网页', '网页上传', '网页管理']
+    const CAPS = ['读 WebDAV', '写 WebDAV', '访问网页', '网页上传', '网页删除']
 
     // 记录打到 /api/system/accounts 的请求（即存断言用），其余放行
     const accountRequests = [] // { method, id, body }
@@ -2705,6 +2706,11 @@ async function accountsSection(browser, check, errors) {
         s.pwInputs === 0 && s.checkCount === 0,
         JSON.stringify({ pwInputs: s.pwInputs, checkCount: s.checkCount })
       )
+      // 种子账号 demoUser 的权限里有兼容别名 web-manage：界面不展示「管理」胶囊
+      const manageCaps = await page.evaluate(
+        () => document.querySelectorAll('[data-settings-group="dav-users"] button[title="网页管理"]').length
+      )
+      hit('W2b 账号列表与弹窗都没有「管理」胶囊（兼容别名不展示）', manageCaps === 0, String(manageCaps))
 
       // 添加：名称 / 密码 / 手输根文件夹 / 只带「读 WebDAV」的权限
       await openAdd()
@@ -2714,7 +2720,7 @@ async function accountsSection(browser, check, errors) {
         name: alice,
         password: 'pw-123456',
         root: '/相册/测试',
-        perms: { '读 WebDAV': true, '写 WebDAV': false, '访问网页': false, '网页上传': false, '网页管理': false },
+        perms: { '读 WebDAV': true, '写 WebDAV': false, '访问网页': false, '网页上传': false, '网页删除': false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === alice), '保存后列表出现该行')
@@ -2787,24 +2793,32 @@ async function accountsSection(browser, check, errors) {
         JSON.stringify(s.titles)
       )
 
-      // 对话框里勾「网页上传」：隐含项「访问网页」立即自动带上；保存后 PUT + 回填
-      await fillModal({ name: null, password: null, root: null, perms: { '网页上传': true } })
+      // 对话框里勾「网页删除」：隐含链 web-delete ⇒ web-upload ⇒ web，两颗前置自动带上
+      await fillModal({ name: null, password: null, root: null, perms: { '网页删除': true } })
       const dlgCaps = await modalCaps()
       hit(
-        'W9 对话框里勾「网页上传」：「访问网页」（隐含项）自动带上',
-        dlgCaps['网页上传'] === true && dlgCaps['访问网页'] === true,
+        'W9 对话框里勾「网页删除」：「网页上传」「访问网页」（隐含项）自动带上',
+        dlgCaps['网页删除'] === true && dlgCaps['网页上传'] === true && dlgCaps['访问网页'] === true,
         JSON.stringify(dlgCaps)
       )
+      // 对话框里关「网页上传」：「网页删除」连带关掉，「访问网页」保持
+      await fillModal({ name: null, password: null, root: null, perms: { '网页上传': false } })
+      const dlgCapsOff = await modalCaps()
+      hit(
+        'W9a 对话框里关「网页上传」：「网页删除」连带关、「访问网页」保持',
+        dlgCapsOff['网页删除'] === false && dlgCapsOff['网页上传'] === false && dlgCapsOff['访问网页'] === true,
+        JSON.stringify(dlgCapsOff)
+      )
       await modalButton('保存')
-      s = await waitFor(snap, (x) => !x.titles.length && capsOfRow(x, alice)?.['网页上传'] === true, 'W9 保存后回填')
+      s = await waitFor(snap, (x) => !x.titles.length && capsOfRow(x, alice)?.['访问网页'] === true, 'W9 保存后回填')
       const put9 = lastWrite()
       hit(
         'W9b 保存的 PUT：permissions 是对话框的全量集合（隐含项「访问网页」随勾选带上），后端回填后界面一致',
         put9?.method === 'PUT' &&
-          put9?.body?.permissions?.join() === 'dav-read,web,web-upload' &&
+          put9?.body?.permissions?.join() === 'dav-read,web' &&
           capsOfRow(s, alice)?.['访问网页'] === true &&
           capsOfRow(s, alice)?.['读 WebDAV'] === true &&
-          capsOfRow(s, alice)?.['网页管理'] === false,
+          capsOfRow(s, alice)?.['网页删除'] === false,
         JSON.stringify({ put: put9?.body ?? null, caps: capsOfRow(s, alice) })
       )
 
@@ -2860,7 +2874,7 @@ async function accountsSection(browser, check, errors) {
         name: bob,
         password: 'pw-654321',
         root: '/文档',
-        perms: { '读 WebDAV': true, '写 WebDAV': true, '访问网页': true, '网页上传': false, '网页管理': false },
+        perms: { '读 WebDAV': true, '写 WebDAV': true, '访问网页': true, '网页上传': false, '网页删除': false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === bob), '第二个账号出现')
@@ -2903,6 +2917,87 @@ async function accountsSection(browser, check, errors) {
           capsOfRow(s, bob)?.['访问网页'] === true &&
           capsOfRow(s, bob)?.['网页上传'] === true,
         JSON.stringify({ put: putC?.body ?? null, caps: capsOfRow(s, bob) })
+      )
+
+      // —— 新的删除维度联动（行内即存，每步等回填落定再点下一颗）——
+      // 行内开「网页删除」：隐含项「网页上传」「访问网页」保持勾选，PUT 全集正确
+      await rowCapsule(bob, '网页删除')
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['网页删除'] === true && busyOfRow(x, bob) === false,
+        '行内开「网页删除」并回填'
+      )
+      const putD = lastWrite()
+      hit(
+        'W12d 行内开「网页删除」：上传与访问保持勾选，PUT 集合正确',
+        putD?.method === 'PUT' &&
+          putD?.body?.permissions?.join() === 'web,web-upload,web-delete' &&
+          capsOfRow(s, bob)?.['网页上传'] === true &&
+          capsOfRow(s, bob)?.['访问网页'] === true,
+        JSON.stringify({ put: putD?.body ?? null, caps: capsOfRow(s, bob) })
+      )
+
+      // 行内关「网页上传」：「网页删除」连带关闭，「访问网页」保持
+      await rowCapsule(bob, '网页上传')
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['网页上传'] === false && busyOfRow(x, bob) === false,
+        '行内关「网页上传」并回填'
+      )
+      const putE = lastWrite()
+      hit(
+        'W12e 行内关「网页上传」：「网页删除」连带关、「访问网页」保持，PUT 集合正确',
+        putE?.body?.permissions?.join() === 'web' &&
+          capsOfRow(s, bob)?.['网页删除'] === false &&
+          capsOfRow(s, bob)?.['访问网页'] === true,
+        JSON.stringify({ put: putE?.body ?? null, caps: capsOfRow(s, bob) })
+      )
+
+      // 行内开「读 WebDAV」（补回 WebDAV 权限，后面关「访问网页」时集合才不会变空被 400）
+      await rowCapsule(bob, '读 WebDAV')
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['读 WebDAV'] === true && busyOfRow(x, bob) === false,
+        '行内开「读 WebDAV」并回填'
+      )
+      const putF = lastWrite()
+      hit(
+        'W12f 行内开「读 WebDAV」：写不隐含带上，PUT 集合正确',
+        putF?.body?.permissions?.join() === 'dav-read,web',
+        JSON.stringify({ put: putF?.body ?? null })
+      )
+
+      // 行内开「网页上传」（为「关访问」铺：上传 / 删除都要在，才能观测连带关）
+      await rowCapsule(bob, '网页上传')
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['网页上传'] === true && busyOfRow(x, bob) === false,
+        '行内开「网页上传」并回填'
+      )
+
+      // 行内开「网页删除」
+      await rowCapsule(bob, '网页删除')
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['网页删除'] === true && busyOfRow(x, bob) === false,
+        '行内再开「网页删除」并回填'
+      )
+
+      // 行内关「访问网页」：上传、删除连带关闭（网页组整组清空），WebDAV 权限保持
+      await rowCapsule(bob, '访问网页')
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['访问网页'] === false && busyOfRow(x, bob) === false,
+        '行内关「访问网页」并回填'
+      )
+      const putG = lastWrite()
+      hit(
+        'W12g 行内关「访问网页」：上传与删除连带关、WebDAV 权限保持，PUT 集合正确',
+        putG?.body?.permissions?.join() === 'dav-read' &&
+          capsOfRow(s, bob)?.['网页上传'] === false &&
+          capsOfRow(s, bob)?.['网页删除'] === false &&
+          capsOfRow(s, bob)?.['读 WebDAV'] === true,
+        JSON.stringify({ put: putG?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
       await rowButton(bob, '删除')

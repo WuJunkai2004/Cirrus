@@ -188,11 +188,13 @@ pub enum Access {
     /// 浏览、预览、浏览器下载、传输任务与事件流：登录网页会话即可（账号的
     /// `web` 权限是登录前提，恒具备）。
     Web,
-    /// 浏览器上传：账号要有 `web-upload`。
+    /// 浏览器上传与新建目录（mkdir 不碰已有内容，归上传档）：账号要有
+    /// `web-upload`。
     Upload,
-    /// 管理操作（新建 / 改名 / 移动 / 复制 / 删除 / 回收站）：账号要有
-    /// `web-manage`；范围受限的账号另见 [`access_denial`] 的回收站规则。
-    Manage,
+    /// 删除类操作（改名 / 移动 / 复制 / 删除 / 回收站）：账号要有
+    /// `web-delete`（旧配置里只有 `web-manage` 的账号经隐含链同样具备）；
+    /// 范围受限的账号另见 [`access_denial`] 的回收站规则。
+    Delete,
     /// 主人专属（设置、账号管理、同步任务、登录 / 登出）；未知的 `/api`
     /// 路径也归此类（fail closed：以后新增路由忘了归类也不会对账号放开）。
     Owner,
@@ -218,17 +220,19 @@ pub fn required_access(method: &Method, path: &str) -> Access {
         // 认证：查看状态人人可做；改身份的动作只有主人能做。
         "/api/auth/status" if read => Access::Web,
         "/api/auth/login" | "/api/auth/logout" if post => Access::Owner,
-        // 文件浏览与管理。
+        // 文件浏览与目录操作：新建目录归上传档（不碰已有内容，配合上传侧的
+        // 覆盖闸，只有 web-upload 的账号传不了已存在的名字）；改名 / 移动 /
+        // 复制 / 删除要删除权限。
         "/api/files/list" if read => Access::Web,
-        "/api/files/mkdir" | "/api/files/rename" | "/api/files/move" | "/api/files/copy"
-        | "/api/files/delete"
+        "/api/files/mkdir" if post => Access::Upload,
+        "/api/files/rename" | "/api/files/move" | "/api/files/copy" | "/api/files/delete"
             if post =>
         {
-            Access::Manage
+            Access::Delete
         }
         // 回收站（账号的根不是 `/` 时在 access_denial 再拒一次）。
-        "/api/recycle" if read => Access::Manage,
-        "/api/recycle/restore" | "/api/recycle/delete" if post => Access::Manage,
+        "/api/recycle" if read => Access::Delete,
+        "/api/recycle/restore" | "/api/recycle/delete" if post => Access::Delete,
         // 下载：创建与产物读取 / 移除是浏览侧动作。
         "/api/downloads" if post => Access::Web,
         "/api/downloads/local" | "/api/upload/local" | "/api/dialog/pick" | "/api/system/open"
@@ -295,8 +299,8 @@ pub fn access_denial(
         Access::LocalOnly => session.is_remote().then_some(("local_only", "仅本机可用")),
         // 主人专属：账号一律不可用。
         Access::Owner => session.is_account().then_some(DENIED),
-        Access::Manage => {
-            if !session.has(Permission::WebManage) {
+        Access::Delete => {
+            if !session.has(Permission::WebDelete) {
                 Some(DENIED)
             } else if is_recycle_api(path) && session.scoped() {
                 // 回收站条目只有名字不带路径，没法按账号的根过滤：
@@ -1124,23 +1128,23 @@ mod tests {
     /// 的子 router）、页面与静态资源、以及未知路径与未注册方法的兜底。
     #[test]
     fn required_access_covers_every_registered_route() {
-        use Access::{LocalOnly, Manage, Owner, Upload, Web};
+        use Access::{Delete, LocalOnly, Owner, Upload, Web};
         let table: &[(Method, &str, Access)] = &[
             // 认证。
             (Method::GET, "/api/auth/status", Web),
             (Method::POST, "/api/auth/login", Owner),
             (Method::POST, "/api/auth/logout", Owner),
-            // 文件。
+            // 文件：mkdir 归上传档；改名 / 移动 / 复制 / 删除归删除档。
             (Method::GET, "/api/files/list", Web),
-            (Method::POST, "/api/files/mkdir", Manage),
-            (Method::POST, "/api/files/rename", Manage),
-            (Method::POST, "/api/files/move", Manage),
-            (Method::POST, "/api/files/copy", Manage),
-            (Method::POST, "/api/files/delete", Manage),
+            (Method::POST, "/api/files/mkdir", Upload),
+            (Method::POST, "/api/files/rename", Delete),
+            (Method::POST, "/api/files/move", Delete),
+            (Method::POST, "/api/files/copy", Delete),
+            (Method::POST, "/api/files/delete", Delete),
             // 回收站。
-            (Method::GET, "/api/recycle", Manage),
-            (Method::POST, "/api/recycle/restore", Manage),
-            (Method::POST, "/api/recycle/delete", Manage),
+            (Method::GET, "/api/recycle", Delete),
+            (Method::POST, "/api/recycle/restore", Delete),
+            (Method::POST, "/api/recycle/delete", Delete),
             // 下载。
             (Method::POST, "/api/downloads", Web),
             (Method::GET, "/api/downloads/e7b8a1", Web),
@@ -1212,7 +1216,9 @@ mod tests {
 
     // ---- access_denial（会话 × 访问类别） ----
 
-    /// 本机、主人远程、全盘全权限账号、受限账号四类会话 × 五类访问的代表组合。
+    /// 本机、主人远程、删除账号、仅上传账号、受限账号五类会话 × 各类访问的代表
+    /// 组合：mkdir / 上传只看 `web-upload`；改名 / 移动 / 复制 / 删除 / 回收站
+    /// 看 `web-delete`；本机 / 主人恒放行。
     #[tokio::test]
     async fn access_denial_by_session_kind() {
         let local = Session::local();
@@ -1222,14 +1228,26 @@ mod tests {
             &[
                 Permission::Web,
                 Permission::WebUpload,
-                Permission::WebManage,
+                Permission::WebDelete,
             ],
         )
         .await;
+        // 只有上传权限（没有 web-delete）：能新建目录与上传，动不了已有内容。
+        let uploader =
+            account_session_for_test("/", &[Permission::Web, Permission::WebUpload]).await;
         let limited = account_session_for_test("/相册", &[Permission::Web]).await;
-        // 有 web-manage 但范围受限的账号：专测回收站的根限定规则。
-        let scoped_manager =
-            account_session_for_test("/相册", &[Permission::Web, Permission::WebManage]).await;
+        // 只有 `web-manage` 的老账号（隐含链的别名语义）：删除类照旧放行。
+        let legacy = account_session_for_test("/", &[Permission::WebManage]).await;
+        // 有 web-delete 但范围受限的账号：专测回收站的根限定规则。
+        let scoped_deleter = account_session_for_test(
+            "/相册",
+            &[
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebDelete,
+            ],
+        )
+        .await;
 
         // Web：登录会话都可做（含受限账号）。
         for session in [&local, &owner, &full, &limited] {
@@ -1262,44 +1280,72 @@ mod tests {
             let (code, _) = access_denial(session, Access::Owner, "/api/system/info").unwrap();
             assert_eq!(code, "forbidden");
         }
-        // Manage：要有 web-manage。
-        for session in [&local, &owner, &full] {
+        // Upload（mkdir 与浏览器上传）：要有 web-upload。
+        for session in [&local, &owner, &full, &uploader] {
             assert_eq!(
-                access_denial(session, Access::Manage, "/api/files/delete"),
-                None
+                access_denial(session, Access::Upload, "/api/files/mkdir"),
+                None,
+                "{}",
+                session.account_name().unwrap_or("本机 / 主人")
             );
-        }
-        assert_eq!(
-            access_denial(&limited, Access::Manage, "/api/files/delete").map(|(code, _)| code),
-            Some("forbidden")
-        );
-        // 回收站：全盘账号可做；范围受限的账号即使有 web-manage 也一律拒绝
-        // （条目没有路径，无法按根过滤）。
-        assert_eq!(access_denial(&full, Access::Manage, "/api/recycle"), None);
-        assert_eq!(
-            access_denial(&full, Access::Manage, "/api/recycle/restore"),
-            None
-        );
-        assert_eq!(
-            access_denial(&full, Access::Manage, "/api/recycle/delete"),
-            None
-        );
-        assert_eq!(
-            access_denial(&scoped_manager, Access::Manage, "/api/recycle").map(|(code, _)| code),
-            Some("forbidden")
-        );
-        assert_eq!(
-            access_denial(&scoped_manager, Access::Manage, "/api/files/delete"),
-            None,
-            "范围受限但目录操作按根限定，权限上放行"
-        );
-        // Upload：要有 web-upload。
-        for session in [&local, &owner, &full] {
             assert_eq!(access_denial(session, Access::Upload, "/api/upload"), None);
         }
         assert_eq!(
+            access_denial(&limited, Access::Upload, "/api/files/mkdir").map(|(code, _)| code),
+            Some("forbidden")
+        );
+        assert_eq!(
             access_denial(&limited, Access::Upload, "/api/upload").map(|(code, _)| code),
             Some("forbidden")
+        );
+        // Delete（改名 / 移动 / 复制 / 删除 / 回收站）：要有 web-delete。
+        let delete_paths = [
+            "/api/files/rename",
+            "/api/files/move",
+            "/api/files/copy",
+            "/api/files/delete",
+            "/api/recycle",
+            "/api/recycle/restore",
+            "/api/recycle/delete",
+        ];
+        for session in [&local, &owner, &full, &legacy] {
+            for path in delete_paths {
+                assert_eq!(
+                    access_denial(session, Access::Delete, path),
+                    None,
+                    "{} {path}",
+                    session.account_name().unwrap_or("本机 / 主人")
+                );
+            }
+        }
+        for session in [&uploader, &limited] {
+            for path in delete_paths {
+                assert_eq!(
+                    access_denial(session, Access::Delete, path).map(|(code, _)| code),
+                    Some("forbidden"),
+                    "{path}"
+                );
+            }
+        }
+        // 回收站：全盘的删除账号可做；范围受限的账号即使有 web-delete 也一律
+        // 拒绝（条目没有路径，无法按根过滤）；目录删除按根限定，权限上放行。
+        assert_eq!(access_denial(&full, Access::Delete, "/api/recycle"), None);
+        assert_eq!(
+            access_denial(&full, Access::Delete, "/api/recycle/restore"),
+            None
+        );
+        assert_eq!(
+            access_denial(&full, Access::Delete, "/api/recycle/delete"),
+            None
+        );
+        assert_eq!(
+            access_denial(&scoped_deleter, Access::Delete, "/api/recycle").map(|(code, _)| code),
+            Some("forbidden")
+        );
+        assert_eq!(
+            access_denial(&scoped_deleter, Access::Delete, "/api/files/delete"),
+            None,
+            "范围受限但目录操作按根限定，权限上放行"
         );
     }
 }

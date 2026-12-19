@@ -1,7 +1,7 @@
 //! 应用共享状态：cloud139 客户端、凭据与自动续期、任务注册表、
 //! 同步计划表与 SSE 广播通道。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use uuid::Uuid;
 
+use axum::http::StatusCode;
 use cloud139::auth::{RefreshOptions, refresh_token_if_due};
 use cloud139::progress::Progress;
 use cloud139::{Cloud139, Config as CloudConfig, FileItem, ListOptions};
@@ -240,10 +241,40 @@ impl AppState {
             let items = self.list_cache.filter_tombstones(dir, items);
             return Ok((crate::list_cache::cache_key(dir), items));
         }
+        let (normalized, items) = self.fetch_dir_items(dir).await?;
+        self.list_cache.insert(dir, items.clone());
+        // 新拉取的列表也可能带着云端滞后的旧条目，返回前同样过墓碑
+        // （缓存里保留原始列表，墓碑过期后无需重拉即可恢复显示）。
+        let items = self.list_cache.filter_tombstones(dir, Arc::new(items));
+        Ok((normalized, items))
+    }
+
+    /// 目标目录的实时条目名集合（上传的覆盖判定用）：绕过 TTL 缓存直接向云端
+    /// 翻页拉全，再按墓碑过滤。两个方向都要想清楚——
+    /// - 缓存可能落后 TTL 5 分钟（手机端刚建的条目缓存里没有），用它判
+    ///   「不存在」会放走真正的覆盖，所以判定必须实时拉取；
+    /// - 墓碑要照常生效：刚删掉的名字视为不存在（云端列表最终一致滞后期间
+    ///   仍会返回它），「删了马上重传同名」不该被挡。
+    ///
+    /// 目标目录在云端还不存在时按空集处理：目录拖拽上传的中间目录由上传任务
+    /// 自己逐级建出来，新文件夹里不可能有东西，不能因此拒掉整批上传。
+    /// 其余错误（未登录、网络故障）原样上抛——判不了「不存在」就不放行。
+    pub async fn fresh_dir_names(self: &Arc<Self>, dir: &str) -> ApiResult<HashSet<String>> {
+        let items = match self.fetch_dir_items(dir).await {
+            Ok((_, items)) => items,
+            // 库解析不到这个路径时抛 FileNotFound（→ 404 not_found）。
+            Err(e) if e.status == StatusCode::NOT_FOUND && e.code == "not_found" => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let items = self.list_cache.filter_tombstones(dir, Arc::new(items));
+        Ok(items.iter().map(|item| item.name.clone()).collect())
+    }
+
+    /// 向云端翻页拉全一个目录的条目（不经缓存）。返回 (库归一化路径, 全量条目)。
+    async fn fetch_dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<(String, Vec<FileItem>)> {
         let client = Arc::clone(&self.client().await?);
         let dir_owned = dir.to_string();
-        let dir = dir.to_string();
-        let (normalized, items) = self
+        Ok(self
             .blocking(move || {
                 tokio::runtime::Handle::current().block_on(async move {
                     let mut page = 1i32;
@@ -275,12 +306,7 @@ impl AppState {
                     }
                 })
             })
-            .await??;
-        self.list_cache.insert(&dir, items.clone());
-        // 新拉取的列表也可能带着云端滞后的旧条目，返回前同样过墓碑
-        // （缓存里保留原始列表，墓碑过期后无需重拉即可恢复显示）。
-        let items = self.list_cache.filter_tombstones(&dir, Arc::new(items));
-        Ok((normalized, items))
+            .await??)
     }
 
     /// 失效受影响目录的列表缓存（自动覆盖其后代目录）。

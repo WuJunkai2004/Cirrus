@@ -38,8 +38,8 @@ function isSelected(item: FileItem): boolean {
 const dropTarget = ref<string | null>(null)
 
 function onItemDragStart(e: DragEvent, item: FileItem) {
-  // 内部拖拽（移动/复制）是写操作：没有管理权限的账号会话直接取消拖拽
-  if (!session.can('web-manage')) {
+  // 内部拖拽（移动/复制）要删除权限：没有 web-delete 的账号会话直接取消拖拽
+  if (!session.can('web-delete')) {
     e.preventDefault()
     return
   }

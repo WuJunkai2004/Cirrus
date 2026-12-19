@@ -6,8 +6,9 @@
 // 账号会话模拟（用于验证受限的远程形态）：设 CIRRUS_MOCK_SESSION=account 后，
 // /api/auth/status 的 session 变成账号形态（名字 / 根文件夹 / 权限可用
 // CIRRUS_MOCK_SESSION_NAME / CIRRUS_MOCK_SESSION_ROOT / CIRRUS_MOCK_SESSION_PERMS
-// 覆盖），并且模拟后端对该账号的拒绝：管理 / 回收站要 web-manage、上传要
-// web-upload、系统 / 同步 / 登录接口一律拒绝、根文件夹之外的路径一律 403。
+// 覆盖），并且模拟后端对该账号的拒绝：新建文件夹要 web-upload，改名 / 移动 / 复制 /
+// 删除 / 回收站要 web-delete（回收站还要求根为全盘），没有 web-delete 的账号上传
+// 已存在的名字整请求 403，系统 / 同步 / 登录接口一律拒绝、根文件夹之外的路径一律 403。
 // 不设这些变量时行为与从前完全一样。
 import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
@@ -126,9 +127,15 @@ let loggedIn = true
 const account = 'mock_user@139.com'
 
 // ---------- 账号（内存状态）：全局的「名字 + 密码 + 根文件夹 + 一组权限」 ----------
-// 权限五种（按此顺序输出）；dav-write 隐含 dav-read，web-upload / web-manage 隐含 web
-const PERMISSION_ORDER = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-manage']
-const IMPLIED_PERMISSIONS = { 'dav-write': 'dav-read', 'web-upload': 'web', 'web-manage': 'web' }
+// 权限按此顺序输出；隐含链（照后端契约）：web-delete ⇒ web-upload ⇒ web，dav-write ⇒ dav-read。
+// web-manage 是兼容别名（⇒ web-delete）：旧配置里可能还带着，可识别、可回显（排最后），不再有独立语义
+const PERMISSION_ORDER = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-delete', 'web-manage']
+const IMPLIED_PERMISSIONS = {
+  'dav-write': 'dav-read',
+  'web-upload': 'web',
+  'web-delete': 'web-upload',
+  'web-manage': 'web-delete',
+}
 const MAX_ACCOUNTS = 64
 const accounts = []
 // 种子账号（与开发环境的常用配置等价）：名字 / 根 / 五种权限全有
@@ -151,12 +158,17 @@ function accountView(a) {
   return { id: a.id, name: a.name, root: a.root, permissions: a.permissions, password_set: a.password_set }
 }
 
-/** 登录名：trim 后非空、不含冒号、全部账号之间大小写不敏感地唯一 */
+/** 登录名：trim 后非空、不含冒号、不占用远程主人的保留名 admin、全部账号之间大小写不敏感地唯一 */
 function validateUserName(raw, excludeId) {
   const name = String(raw ?? '').trim()
   if (!name) return { error: '用户名不能为空' }
   if (name.includes(':')) return { error: '用户名不能包含冒号' }
   const lower = name.toLowerCase()
+  // 保留名出现之前就在配置里的同名账号不迁移：原样保存（名字没变）放行
+  const keepsOwnName = excludeId && accounts.some((a) => a.id === excludeId && a.name === name)
+  if (lower === 'admin' && !keepsOwnName) {
+    return { error: 'admin 是远程主人的保留用户名，不能用作账号名' }
+  }
   if (accounts.some((a) => a.id !== excludeId && a.name.toLowerCase() === lower)) {
     return { error: '用户名已存在' }
   }
@@ -221,10 +233,28 @@ const SESSION_ROOT = (() => {
   }
   return segments.length ? `/${segments.join('/')}` : '/'
 })()
-const SESSION_PERMS = (process.env.CIRRUS_MOCK_SESSION_PERMS ?? 'web,web-upload')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean)
+const SESSION_PERMS = expandPerms(
+  (process.env.CIRRUS_MOCK_SESSION_PERMS ?? 'web,web-upload')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+)
+
+/** 生效权限要含全部隐含项（照后端：web-delete ⇒ web-upload ⇒ web）：环境变量只写叶子也展开 */
+function expandPerms(list) {
+  const set = new Set(list)
+  for (;;) {
+    let grew = false
+    for (const [perm, implied] of Object.entries(IMPLIED_PERMISSIONS)) {
+      if (set.has(perm) && !set.has(implied)) {
+        set.add(implied)
+        grew = true
+      }
+    }
+    if (!grew) break
+  }
+  return PERMISSION_ORDER.filter((p) => set.has(p))
+}
 
 // 账号会话的根目录要真实存在、里面有可见条目（页面与探针都要用）；不设账号会话时种子树不变
 if (SESSION_MODE) {
@@ -560,17 +590,19 @@ const server = createServer(async (req, res) => {
     if (isPost && ['/api/upload/local', '/api/downloads/local', '/api/dialog/pick', '/api/system/open'].includes(p)) {
       return { status: 403, code: 'local_only', message: '仅本机可用' }
     }
-    // 权限：新建 / 改名 / 移动 / 复制 / 删除要 web-manage；回收站要 web-manage 且根为全盘；上传要 web-upload
+    // 权限（照后端归类）：新建文件夹要 web-upload；改名 / 移动 / 复制 / 删除要 web-delete；
+    // 回收站要 web-delete 且根为全盘（回收站条目没有路径，没法按根过滤）
+    if (isPost && p === '/api/files/mkdir' && !perms.includes('web-upload')) {
+      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    }
     if (
       isPost &&
-      ['/api/files/mkdir', '/api/files/rename', '/api/files/move', '/api/files/copy', '/api/files/delete'].includes(
-        p
-      ) &&
-      !perms.includes('web-manage')
+      ['/api/files/rename', '/api/files/move', '/api/files/copy', '/api/files/delete'].includes(p) &&
+      !perms.includes('web-delete')
     ) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
-    if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('web-manage'))) {
+    if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('web-delete'))) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
     if (isPost && p === '/api/upload') {
@@ -591,6 +623,26 @@ const server = createServer(async (req, res) => {
         !raw.startsWith('/') &&
         !raw.includes('\\') &&
         raw.split('/').every((seg) => seg !== '.' && seg !== '..')
+      const fileNameOf = (raw) => {
+        let decoded = raw
+        try {
+          decoded = decodeURIComponent(raw)
+        } catch {
+          /* 保持原样 */
+        }
+        return baseName(decoded.replace(/\\/g, '/'))
+      }
+      // 没有 web-delete 的账号只允许上传目标位置不存在的名字（防篡改：不能顶掉已有条目）
+      if (!perms.includes('web-delete')) {
+        for (const m of text.matchAll(/filename="([^"]*)"/g)) {
+          const raw = m[1]
+          if (!raw || !safeSubPath(raw)) continue // 空字段后端当普通文本忽略；形状不合法交给下面的子路径检查
+          const full = resolvePathScope(`${target}/${fileNameOf(raw)}`)
+          if (dirs.get(parentOf(full))?.has(baseName(full))) {
+            return { status: 403, code: 'forbidden', message: `目标目录已有同名条目：${baseName(full)}` }
+          }
+        }
+      }
       for (const m of text.matchAll(/filename="([^"]*)"/g)) {
         // 空文件名的字段后端当作普通文本字段忽略，不做子路径检查
         if (m[1] && !safeSubPath(m[1])) {

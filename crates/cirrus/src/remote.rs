@@ -9,9 +9,10 @@
 //!   对端 IP 过闸，不合格的直接重置（一个字节都不读）；读入请求头后中间件
 //!   仍可经 [`ConnInfo`] 的重置标志把连接判死；
 //! - [`AuthGate`]：远程会话的 Basic 认证（凭据缓存、失败限速、argon2 并发闸），
-//!   与 WebDAV 的认证表完全独立。凭据有两种身份：**主人**（访问密码，用户名
-//!   随意，全权限）与**账号**（用户名 + 密码，要有 `web` 权限，按权限受限、
-//!   只看得到自己根文件夹内的东西），认证结果是一个 [`Session`]；
+//!   与 WebDAV 的认证表完全独立。凭据有两种身份：**主人**（固定用户名
+//!   [`OWNER_USERNAME`] + 访问密码，全权限）与**账号**（用户名 + 密码，要有
+//!   `web` 权限，按权限受限、只看得到自己根文件夹内的东西），认证结果是一个
+//!   [`Session`]；
 //! - [`RemoteGate`]：当前生效的 [`RemoteSettings`] 与账号表的快照，设置变更后
 //!   立即刷新，供 accept 与每个请求读取。
 //!
@@ -228,6 +229,15 @@ pub fn valid_hostname(entry: &str) -> bool {
 
 // ---------- 远程会话认证（主人访问密码 / 账号） ----------
 
+/// 主人身份的固定用户名（区分大小写）。
+///
+/// 主人不能只看密码：它一旦与某个子账号的密码相同，拿子账号的密码随便填个
+/// 用户名就是主人权限。用户名固定成 `admin` 之后，还必须禁止账号表占用这个名字
+/// （[`crate::api::accounts`] 的保留名校验）——认证先账号后主人，「同名账号 +
+/// 相同密码」会把真正的主人挤成受限账号。保留名出现之前就在配置里的同名账号
+/// 不迁移，照常按账号身份登录。
+pub(crate) const OWNER_USERNAME: &str = "admin";
+
 /// 访问密码 / 账号密码哈希成 argon2id 的 PHC 字符串（存进 `config.toml`，不存明文）。
 pub fn hash_password(password: &str) -> Result<String, String> {
     if password.is_empty() {
@@ -291,8 +301,9 @@ impl AuthGate {
     /// 必须发生在读取请求体之前。
     ///
     /// 身份有两种，见 [`AuthGate::check_credentials`]：账号（用户名 + 密码，要有
-    /// `web` 权限）或主人（访问密码，用户名随意）。缓存只认「用户名 + 密码」的
-    /// 摘要，命中即放行——账号表或密码一变，[`RemoteGate::replace`] 会清空缓存。
+    /// `web` 权限）或主人（固定用户名 [`OWNER_USERNAME`] + 访问密码）。缓存只认
+    /// 「用户名 + 密码」的摘要，命中即放行——账号表或密码一变，
+    /// [`RemoteGate::replace`] 会清空缓存。
     async fn verify(
         &self,
         snapshot: &RemoteSettings,
@@ -344,8 +355,9 @@ impl AuthGate {
         }
     }
 
-    /// 依次校验：先账号（用户名精确匹配、能登网页、密码对得上），再主人访问密码
-    /// （用户名随意）。都不对返回 `Ok(None)`；`Err` 只用于校验任务本身异常。
+    /// 依次校验：先账号（用户名精确匹配、能登网页、密码对得上），再主人（用户名
+    /// 必须精确等于 [`OWNER_USERNAME`] + 访问密码）。都不对返回 `Ok(None)`；
+    /// `Err` 只用于校验任务本身异常。
     async fn check_credentials(
         &self,
         snapshot: &RemoteSettings,
@@ -360,7 +372,9 @@ impl AuthGate {
         {
             return Ok(Some(Session::account(account)));
         }
-        if verify_hash(password, &snapshot.password_hash).await? {
+        // 主人只认固定用户名：其它用户名即使密码正确也判负（走调用方的失败路径，
+        // 日志只报「用户名或密码不匹配」，不多花一次 argon2 校验）。
+        if user == OWNER_USERNAME && verify_hash(password, &snapshot.password_hash).await? {
             return Ok(Some(Session::owner_remote()));
         }
         Ok(None)
@@ -373,7 +387,7 @@ impl AuthGate {
     }
 
     /// 凭据摘要（128 位）：进程内随机键的 SipHash 跑两路（不同域分隔）。
-    /// 摘要覆盖用户名与密码（账号按用户名区分身份；主人密码配任意用户名各算一条）。
+    /// 摘要覆盖用户名与密码：身份由两者共同决定，任一不同都要重新校验。
     fn digest(&self, user: &str, password: &str) -> [u64; 2] {
         [
             self.hasher.hash_one((0u8, user, password)),
@@ -502,7 +516,7 @@ impl Session {
         }
     }
 
-    /// 远程会话 + 访问密码（主人）。
+    /// 远程会话 + 访问密码（主人；登录用户名必须是 [`OWNER_USERNAME`]）。
     pub fn owner_remote() -> Self {
         Self {
             remote: true,
@@ -547,14 +561,12 @@ impl Session {
         self.root() != "/"
     }
 
-    /// 是否有某项权限：本机 / 主人恒有；账号按权限表（没补齐隐含项也认）。
+    /// 是否有某项权限：本机 / 主人恒有；账号按权限表沿隐含链认整条
+    /// （没补齐隐含项也认：只有 `web-manage` 也算能上传）。
     pub fn has(&self, permission: Permission) -> bool {
-        self.account.as_ref().is_none_or(|a| {
-            a.permissions.contains(&permission)
-                || a.permissions
-                    .iter()
-                    .any(|p| p.implied() == Some(permission))
-        })
+        self.account
+            .as_ref()
+            .is_none_or(|a| a.permissions.iter().any(|p| p.implies(permission)))
     }
 
     /// 路径必须落在可见范围内：账号会话限定在自己的根文件夹内（见 [`path_in_root`]），
@@ -619,7 +631,7 @@ pub fn path_in_root(root: &str, path: &str) -> bool {
 
 /// 解析 `Authorization: Basic <base64(用户名:密码)>`（RFC 7617）。
 ///
-/// 用户名决定身份（账号按它查找；主人的访问密码不看用户名）；按 UTF-8 解码、
+/// 用户名决定身份（账号按它查找；主人只认 [`OWNER_USERNAME`]）；按 UTF-8 解码、
 /// 依第一个冒号分隔（密码本身允许含冒号）。
 /// 缺头、scheme 不符、base64 非法、非 UTF-8、没有冒号都返回 `None`。
 fn parse_basic(value: Option<&HeaderValue>) -> Option<(String, String)> {
@@ -786,12 +798,12 @@ mod tests {
     // ---- Basic 解析 ----
 
     #[test]
-    fn parses_any_username() {
-        let value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("whatever:secret")))
+    fn parses_utf8_username() {
+        let value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode("网关用户:secret")))
             .unwrap();
         assert_eq!(
             parse_basic(Some(&value)),
-            Some(("whatever".into(), "secret".into()))
+            Some(("网关用户".into(), "secret".into()))
         );
     }
 
@@ -836,23 +848,28 @@ mod tests {
             .await
     }
 
+    /// 主人登录 = 固定用户名 admin + 正确访问密码；其它用户名（大小写不同、带
+    /// 空白、非 ASCII、空用户名）即使密码正确也认证失败。
     #[tokio::test]
-    async fn accepts_correct_password_with_any_username() {
-        let session = verify_with(sample_hash(), Some(basic("alice", "secret")))
+    async fn owner_login_requires_admin_username() {
+        let session = verify_with(sample_hash(), Some(basic(OWNER_USERNAME, "secret")))
             .await
-            .expect("任意用户名 + 正确密码应放行");
+            .expect("admin + 正确访问密码应放行为主人");
         assert!(!session.is_account());
         assert!(session.is_remote());
         assert!(!session.scoped());
         assert!(session.has(Permission::WebManage));
-        verify_with(sample_hash(), Some(basic("", "secret")))
-            .await
-            .expect("空用户名同样只看密码");
+        assert_eq!(session.json()["kind"], "owner");
+        for user in ["Admin", "ADMIN", "admin ", "网关用户", ""] {
+            verify_with(sample_hash(), Some(basic(user, "secret")))
+                .await
+                .expect_err("非 admin 用户名 + 正确访问密码应拒绝");
+        }
     }
 
     #[tokio::test]
     async fn rejects_wrong_password_with_401() {
-        let response = verify_with(sample_hash(), Some(basic("alice", "bad")))
+        let response = verify_with(sample_hash(), Some(basic(OWNER_USERNAME, "bad")))
             .await
             .unwrap_err();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -864,10 +881,10 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_missing_or_empty_hash() {
-        verify_with("", Some(basic("alice", "secret")))
+        verify_with("", Some(basic(OWNER_USERNAME, "secret")))
             .await
             .unwrap_err();
-        verify_with("not-a-phc", Some(basic("alice", "secret")))
+        verify_with("not-a-phc", Some(basic(OWNER_USERNAME, "secret")))
             .await
             .unwrap_err();
     }
@@ -888,7 +905,7 @@ mod tests {
             gate.authorize(None, peer).await.unwrap_err();
         }
         let response = gate
-            .authorize(Some(&basic("alice", "secret")), peer)
+            .authorize(Some(&basic(OWNER_USERNAME, "secret")), peer)
             .await
             .unwrap_err();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -905,7 +922,7 @@ mod tests {
             &[],
         );
         gate.authorize(
-            Some(&basic("alice", "secret")),
+            Some(&basic(OWNER_USERNAME, "secret")),
             IpAddr::from([203, 0, 113, 9]),
         )
         .await
@@ -918,13 +935,13 @@ mod tests {
             Vec::new(),
         );
         gate.authorize(
-            Some(&basic("alice", "secret")),
+            Some(&basic(OWNER_USERNAME, "secret")),
             IpAddr::from([203, 0, 113, 9]),
         )
         .await
         .expect_err("旧密码应失效");
         gate.authorize(
-            Some(&basic("bob", "new-secret")),
+            Some(&basic(OWNER_USERNAME, "new-secret")),
             IpAddr::from([203, 0, 113, 9]),
         )
         .await
@@ -1024,9 +1041,45 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// 主人访问密码配任意用户名照常能过——哪怕用户名正是一个账号的名字。
+    /// 配置里已存在名叫 admin 的账号（保留名校验之前建的，不迁移）：admin +
+    /// 账号密码 → 账号会话（先账号）；admin + 访问密码 → 主人会话。两条凭据
+    /// 各有会话，互不挤占。
     #[tokio::test]
-    async fn owner_password_works_even_with_account_username() {
+    async fn existing_admin_account_logs_in_as_account() {
+        let gate = RemoteGate::new(
+            &RemoteSettings {
+                password_hash: hash_password("owner-secret").expect("hash"),
+                ..RemoteSettings::default()
+            },
+            &[account(
+                "id001",
+                "admin",
+                hash_password("acc-secret").expect("hash"),
+                "/相册",
+                &[Permission::Web],
+            )],
+        );
+        let peer = IpAddr::from([203, 0, 113, 12]);
+        let as_account = gate
+            .authorize(Some(&basic("admin", "acc-secret")), peer)
+            .await
+            .expect("已有 admin 账号 + 账号密码应按账号身份放行");
+        assert!(as_account.is_account());
+        assert_eq!(as_account.account_name(), Some("admin"));
+        assert_eq!(as_account.root(), "/相册");
+        let as_owner = gate
+            .authorize(Some(&basic("admin", "owner-secret")), peer)
+            .await
+            .expect("admin + 访问密码应按主人身份放行");
+        assert!(!as_owner.is_account());
+        assert!(as_owner.is_remote());
+        assert_eq!(as_owner.root(), "/");
+    }
+
+    /// 访问密码必须配固定用户名 admin：拿别的用户名（哪怕正是一个账号的名字）
+    /// + 访问密码不再能当主人，一律 401。
+    #[tokio::test]
+    async fn owner_password_rejected_for_other_usernames() {
         let gate = RemoteGate::new(
             &RemoteSettings {
                 password_hash: hash_password("owner-secret").expect("hash"),
@@ -1041,15 +1094,11 @@ mod tests {
             )],
         );
         let peer = IpAddr::from([203, 0, 113, 12]);
-        for user in ["alice", "nobody", ""] {
-            let session = gate
-                .authorize(Some(&basic(user, "owner-secret")), peer)
-                .await
-                .unwrap_or_else(|e| panic!("主人凭据（用户名 {user:?}）应放行：{e:?}"));
-            assert!(!session.is_account());
-            assert!(session.is_remote());
-            assert_eq!(session.root(), "/");
-        }
+        let response = gate
+            .authorize(Some(&basic("alice", "owner-secret")), peer)
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// 账号表一变凭据缓存就清空：改了权限立即生效；被删掉的账号不能靠缓存继续通过。
@@ -1146,7 +1195,7 @@ mod tests {
         let local = Session::local().json();
         assert_eq!(local["kind"], "local");
         assert_eq!(local["root"], "/");
-        assert_eq!(local["permissions"].as_array().unwrap().len(), 5);
+        assert_eq!(local["permissions"].as_array().unwrap().len(), 6);
         assert_eq!(Session::owner_remote().json()["kind"], "owner");
         let account_session = Session::account(&Account {
             name: "alice".into(),

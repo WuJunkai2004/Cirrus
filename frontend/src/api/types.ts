@@ -26,11 +26,16 @@ export interface AuthStatus {
   session?: SessionInfo
 }
 
-/** 账号权限（配置与接口里的写法） */
-export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-manage'
+/**
+ * 账号权限（配置与接口里的写法）。
+ * 隐含链：web-delete ⇒ web-upload ⇒ web；dav-write ⇒ dav-read。
+ * `web-manage` 是兼容别名（⇒ web-delete）：旧配置 / 旧后端的权限列表里可能仍带着它，
+ * 界面不再展示，解析时不能因它出错。
+ */
+export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-delete' | 'web-manage'
 
-/** 全部权限，按展示顺序：WebDAV 两项在前，网页三项在后 */
-export const PERMISSIONS: readonly Permission[] = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-manage']
+/** 全部权限，按展示顺序：WebDAV 两项在前，网页三项在后（web-manage 兼容别名不展示） */
+export const PERMISSIONS: readonly Permission[] = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-delete']
 
 /** `/api/auth/status` 里的会话信息 */
 export interface SessionInfo {
@@ -81,7 +86,7 @@ export interface AccountView {
   name: string
   /** 根文件夹（云盘路径，`/` = 整个云盘）：WebDAV 与网页都以它为可见范围的顶 */
   root: string
-  /** 生效的权限（后端已补齐隐含项：写含读、上传 / 管理含访问网页） */
+  /** 生效的权限（后端已补齐隐含项：写含读、删除 ⇒ 上传 ⇒ 访问网页） */
   permissions: Permission[]
   password_set: boolean
 }

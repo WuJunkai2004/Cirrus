@@ -40,12 +40,12 @@ const props = defineProps<{
 
 const session = useSessionStore()
 
-/** 写操作（新建文件夹 / 剪切 / 复制 / 粘贴 / 重命名 / 删除）：没有 web-manage 的账号会话整组隐藏 */
-const canManage = computed(() => session.can('web-manage'))
-/** 上传：没有 web-upload 的账号会话隐藏上传入口（内部剪贴板粘贴只跟 web-manage 走） */
+/** 删除类写操作（剪切 / 复制 / 粘贴 / 重命名 / 删除）：没有 web-delete 的账号会话整组隐藏 */
+const canDelete = computed(() => session.can('web-delete'))
+/** 上传类写操作（新建文件夹 / 上传文件 / 上传文件夹）：没有 web-upload 的账号会话隐藏 */
 const canUpload = computed(() => session.can('web-upload'))
-/** 「新建」下拉还有没有内容（文件夹 = 管理；上传文件 / 文件夹 = 上传 + 非远程会话） */
-const hasNew = computed(() => canManage.value || (canUpload.value && !isRemoteSession))
+/** 「新建」下拉的内容（文件夹 = 上传；上传文件 / 文件夹 = 上传 + 非远程会话） */
+const hasNew = computed(() => canUpload.value)
 
 // 只上报意图不执行：具体动作都在 FileView 里
 const emit = defineEmits<{
@@ -130,7 +130,7 @@ watch(
   () => void relayout()
 )
 // 权限就位（状态接口返回 session）改变项列表，容器宽度可能没变，同样要手动重排
-watch([hasNew, canManage], () => void relayout())
+watch([hasNew, canDelete], () => void relayout())
 
 /** 菜单面板 Teleport 到 body：点下菜单项时拦住焦点转移，键盘焦点全程留在窗格根 */
 function preventFocus(e: MouseEvent) {
@@ -149,7 +149,7 @@ function preventFocus(e: MouseEvent) {
     @mousedown.capture="preventFocus"
   >
     <div class="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
-      <!-- 新建（写操作 + 上传入口，按权限隐藏；下拉空了整组连同分隔线一起不出现） -->
+      <!-- 新建（上传类写操作 + 上传入口，按权限隐藏；下拉空了整组连同分隔线一起不出现） -->
       <Dropdown v-if="hasNew" panel-class="min-w-36" data-cb-item="new" data-cb-keep>
         <template #trigger>
           <button class="cb-btn" title="新建">
@@ -159,7 +159,7 @@ function preventFocus(e: MouseEvent) {
           </button>
         </template>
         <div class="contents" @mousedown.capture="preventFocus">
-          <button v-if="canManage" class="menu-item" @click="emit('newFolder')">
+          <button v-if="canUpload" class="menu-item" @click="emit('newFolder')">
             <FolderPlus :size="15" class="opacity-70" />
             文件夹
           </button>
@@ -179,8 +179,8 @@ function preventFocus(e: MouseEvent) {
 
       <div v-if="hasNew" class="cb-sep" data-cb-item="sep" />
 
-      <!-- 剪贴板 / 编辑（写操作，按权限隐藏） -->
-      <template v-if="canManage">
+      <!-- 剪贴板 / 编辑（删除类写操作，按权限隐藏） -->
+      <template v-if="canDelete">
         <button class="cb-btn" data-cb-item="cut" title="剪切" :disabled="selCount === 0" @click="emit('cut')">
           <Scissors :size="15" />
           <span class="cb-label">剪切</span>
@@ -203,7 +203,7 @@ function preventFocus(e: MouseEvent) {
         </button>
       </template>
 
-      <div v-if="canManage" class="cb-sep" data-cb-item="sep" />
+      <div v-if="canDelete" class="cb-sep" data-cb-item="sep" />
 
       <!-- 排序 -->
       <Dropdown align="right" panel-class="min-w-40" data-cb-item="sort" data-cb-keep>

@@ -9,16 +9,18 @@
 //   node frontend/scripts/diag-remote.mjs
 //
 // 覆盖：本机直连不受影响；未开启时非本机请求一律连接重置；设置校验（开启先密码后白名单、
-// 请求体多带 listen 字段被忽略）；开启后白名单域名 + Basic 访问密码（用户名随意）；远程会话
+// 请求体多带 listen 字段被忽略）；开启后白名单域名 + Basic 访问密码（固定用户名 admin）；远程会话
 // 禁用本机桌面接口；跨站写保护；经「穿透」（Host 原样透传的反向代理）与 nginx 默认形态
 // （Host 被改写）两种代理的表现；SSE 与 PWA 清单；错密码限速；关闭后恢复重置；设置落盘在
 // 重启后仍在。/dav 一段：未开启时到不了 /dav；开启后 OPTIONS 免凭据、进 /dav 只认 WebDAV
 // 账号密码（主服务访问密码对它无效）、爬出前缀的路径 4xx、服务关闭时 404 空体。账号会话一段：
 // 有 web 的账号过认证（session.kind=account、root / permissions 正确）、错密码与没有 web 的
-// 账号 401、主人身份不变、根文件夹限定（out_of_scope）、权限限定（forbidden）、管理 / 同步 /
-// 登出接口一律 403、传输列表只含账号自己的任务。这个实例没有 139 凭据，所以 /dav 与账号会话
+// 账号 401、主人凭据（admin + 访问密码）照常登录、账号名 admin 保留（新建 / 改名 400）、根文件夹
+// 限定（out_of_scope）、权限限定（forbidden：mkdir 归上传、删除类与回收站归删除，回收站另要根为 /）、
+// 离线实例上只上传账号的上传判不了同名就不放行（fail closed）、管理 / 同步 / 登出接口一律 403、
+// 传输列表只含账号自己的任务。这个实例没有 139 凭据，所以 /dav 与账号会话
 // 里「过权限检查」的请求只测到业务层为止（401）；临时账号经主人身份（本机直连）的管理接口建删，
-// 不碰任何真实账号。
+// 不碰任何真实账号。「同名 → 403、不同名 → 放行」要真实账号，见 diag-delete-perm.mjs。
 //
 // **只打回环地址，不弹任何系统窗口。** 实例以 CIRRUS_NO_PUBLIC_LISTEN=1 启动：远程访问开启时
 // 主服务本会在线换绑到 0.0.0.0，开发机首次监听非回环地址会弹 Windows 防火墙提示，这个钩子强制
@@ -356,13 +358,17 @@ async function apiChecks() {
     !r.reset && r.status === 401 && /basic/i.test(r.headers['www-authenticate'] ?? ''),
     `${r.status} ${r.headers['www-authenticate'] ?? ''}`
   )
-  r = await json('GET', '/api/system/info', undefined, { ...withHost, ...asBasic(PASSWORD, '用户名随意') })
-  check('UTF-8 用户名随意 + 正确密码 → 200', !r.reset && r.status === 200, String(r.status))
+  r = await json('GET', '/api/system/info', undefined, { ...withHost, ...asBasic(PASSWORD, 'admin') })
+  check('admin + 正确密码 → 200', !r.reset && r.status === 200, String(r.status))
+  r = await json('GET', '/api/system/info', undefined, { ...withHost, ...asBasic(PASSWORD, '路人甲') })
+  check('非 admin 用户名（UTF-8）+ 正确密码 → 401', !r.reset && r.status === 401, String(r.status))
+  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD, 'ADMIN') } })
+  check('大小写不同（ADMIN）+ 正确密码 → 401', !r.reset && r.status === 401, String(r.status))
   r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD, '') } })
-  check('空用户名 + 正确密码 → 200', !r.reset && r.status === 200, String(r.status))
-  r = await raw('GET', '/', { headers: { ...withHost, ...asBasic(PASSWORD) } })
+  check('空用户名 + 正确密码 → 401', !r.reset && r.status === 401, String(r.status))
+  r = await raw('GET', '/', { headers: { ...withHost, ...asBasic(PASSWORD, 'admin') } })
   check('白名单域名 + 密码，打开首页 → 200', !r.reset && r.status === 200, String(r.status))
-  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic('wrong-once') } })
+  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic('wrong-once', 'admin') } })
   check('白名单域名 + 错密码 → 401', !r.reset && r.status === 401, String(r.status))
   r = await raw('GET', '/manifest.webmanifest', { headers: withHost })
   check('PWA 清单免密码 → 200', !r.reset && r.status === 200, String(r.status))
@@ -373,7 +379,7 @@ async function apiChecks() {
     ['/api/upload/local', '/api/upload/local', '{}'],
   ]) {
     r = await raw('POST', path, {
-      headers: { ...withHost, ...asBasic(PASSWORD), 'content-type': 'application/json' },
+      headers: { ...withHost, ...asBasic(PASSWORD, 'admin'), 'content-type': 'application/json' },
       body,
     })
     check(
@@ -382,12 +388,12 @@ async function apiChecks() {
       `${r.status} ${r.text.slice(0, 50)}`
     )
   }
-  r = await raw('GET', '/api/system/info', { headers: { host: 'other.example', ...asBasic(PASSWORD) } })
+  r = await raw('GET', '/api/system/info', { headers: { host: 'other.example', ...asBasic(PASSWORD, 'admin') } })
   check('域名不在白名单（即使带正确密码）→ 连接重置', r.reset, r.reset ? '' : `状态 ${r.status}`)
   r = await raw('GET', '/api/system/info', { headers: { ...withHost, 'x-forwarded-for': '203.0.113.9' } })
   check('转发头 + 白名单域名、无凭据 → 401（转发头不算本机）', !r.reset && r.status === 401, String(r.status))
   r = await raw('GET', '/api/system/info', {
-    headers: { ...withHost, 'x-forwarded-for': '203.0.113.9', ...asBasic(PASSWORD) },
+    headers: { ...withHost, 'x-forwarded-for': '203.0.113.9', ...asBasic(PASSWORD, 'admin') },
   })
   check('转发头 + 白名单域名、带凭据 → 200', !r.reset && r.status === 200, String(r.status))
   r = await raw('GET', '/api/system/info', { headers: { 'x-real-ip': '198.51.100.4' } })
@@ -398,7 +404,7 @@ async function apiChecks() {
     'PUT',
     '/api/system/remote',
     { enabled: false },
-    { ...withHost, ...asBasic(PASSWORD), origin: 'https://evil.example' }
+    { ...withHost, ...asBasic(PASSWORD, 'admin'), origin: 'https://evil.example' }
   )
   check('远程 + 异源 Origin 的写请求 → 403', !r.reset && r.status === 403, String(r.status))
 }
@@ -433,7 +439,7 @@ async function browserChecks(browser) {
   }
   {
     const page = await observedPage(browser)
-    page.authenticate({ username: 'x', password: 'wrong-password' })
+    page.authenticate({ username: 'admin', password: 'wrong-password' })
     const resp = await page
       .goto(`http://127.0.0.1:${TUNNEL_PORT}/`, { waitUntil: 'domcontentloaded', timeout: 20000 })
       .catch((e) => ({ status: () => String(e).slice(0, 60) }))
@@ -442,7 +448,7 @@ async function browserChecks(browser) {
   }
   {
     const page = await observedPage(browser)
-    page.authenticate({ username: '', password: PASSWORD })
+    page.authenticate({ username: 'admin', password: PASSWORD })
     const resp = await page.goto(`http://127.0.0.1:${TUNNEL_PORT}/`, { waitUntil: 'networkidle2', timeout: 45000 })
     check('经穿透、正确密码打开首页 → 200', resp?.status() === 200, String(resp?.status()))
     const shell = await page
@@ -575,7 +581,7 @@ async function davChecks() {
   )
   r = await raw('PROPFIND', '/dav/', {
     port: TUNNEL_PORT,
-    headers: { depth: '0', 'content-length': '0', ...asBasic(PASSWORD, '网关用户') },
+    headers: { depth: '0', 'content-length': '0', ...asBasic(PASSWORD, 'admin') },
   })
   check(
     '经穿透、只带主服务访问密码 → 仍是 WebDAV 的 401（访问密码对 /dav 无效）',
@@ -591,7 +597,7 @@ async function davChecks() {
     !r.reset && !r.headers['www-authenticate'] && r.status !== 401 && r.status !== 429,
     `${r.status} ${r.text.slice(0, 60)}`
   )
-  r = await raw('GET', '/api/system/info', { port: TUNNEL_PORT, headers: asBasic(PASSWORD) })
+  r = await raw('GET', '/api/system/info', { port: TUNNEL_PORT, headers: asBasic(PASSWORD, 'admin') })
   check('对照：同一来源、访问密码打普通接口 → 200', !r.reset && r.status === 200, String(r.status))
 
   console.log('—— /dav：经 nginx 默认代理（Host 被改写 + 转发头）——')
@@ -667,7 +673,8 @@ async function davChecks() {
  * 账号会话：登录与限定。账号经「本机直连 = 主人身份」的管理接口建出来（临时配置的脱网实例，
  * 不会碰任何真实账号），账号侧的请求经穿透代理（Host 原样透传）+ Basic 账号凭据发出。
  * 离线实例没有 139 凭据：过权限 / 根检查的请求会打到业务层才失败（401），这类用例断言
- * 「没有被 403 forbidden / out_of_scope 拒掉」，真正「200 + 数据」的验证在冒烟的账号会话节。
+ * 「没有被 403 forbidden / out_of_scope 拒掉」，真正「200 + 数据」的验证在冒烟的账号会话节
+ * 与 diag-delete-perm.mjs（真实账号）。
  */
 async function accountChecks() {
   console.log('—— 账号会话：登录与限定 ——')
@@ -676,6 +683,7 @@ async function accountChecks() {
     { name: 'diag-acc-web', password: 'diag-acc-web-pass', root: ACC_ROOT, permissions: ['web'] },
     { name: 'diag-acc-davonly', password: 'diag-acc-dav-pass', root: ACC_ROOT, permissions: ['dav-read'] },
     { name: 'diag-acc-upload', password: 'diag-acc-up-pass', root: ACC_ROOT, permissions: ['web', 'web-upload'] },
+    { name: 'diag-acc-delete', password: 'diag-acc-del-pass', root: ACC_ROOT, permissions: ['web', 'web-delete'] },
   ]
   const created = []
   for (const u of accUsers) {
@@ -689,12 +697,44 @@ async function accountChecks() {
     check(`临时账号 ${u.name} 创建成功`, !r.reset && r.status === 200 && !!id, `${r.status} ${r.text.slice(0, 80)}`)
     if (id) created.push({ ...u, id })
   }
+  // 账号名 admin 保留给远程主人：新建 / 改名都 400（大小写不敏感）
+  for (const name of ['admin', 'ADMIN']) {
+    const reserved = await json('POST', '/api/system/accounts', {
+      name,
+      password: 'whatever-pass',
+      root: ACC_ROOT,
+      permissions: ['web'],
+    })
+    check(
+      `账号名 ${name} 是保留名：新建 → 400`,
+      !reserved.reset && reserved.status === 400 && reserved.text.includes('保留'),
+      `${reserved.status} ${reserved.text.slice(0, 60)}`
+    )
+  }
   const webAcc = created.find((a) => a.name === 'diag-acc-web')
   const uploadAcc = created.find((a) => a.name === 'diag-acc-upload')
   const davOnlyAcc = created.find((a) => a.name === 'diag-acc-davonly')
-  if (!webAcc || !davOnlyAcc) {
+  const deleteAcc = created.find((a) => a.name === 'diag-acc-delete')
+  if (!webAcc || !davOnlyAcc || !uploadAcc || !deleteAcc) {
     check('账号会话前提（临时账号建齐）', false, '缺账号，本段其余用例跳过')
     return
+  }
+  {
+    const renamed = await json('PUT', `/api/system/accounts/${webAcc.id}`, {
+      name: 'Admin',
+      permissions: ['web'],
+    })
+    check(
+      '已有账号改名成 Admin → 400（保留名）',
+      !renamed.reset && renamed.status === 400 && renamed.text.includes('保留'),
+      `${renamed.status} ${renamed.text.slice(0, 60)}`
+    )
+    const after = await json('GET', '/api/system/accounts')
+    check(
+      '被拒的改名没有落盘（账号名未变）',
+      after.text.includes('"diag-acc-web"') && !after.text.includes('"Admin"'),
+      after.status
+    )
   }
 
   /** 经穿透代理的账号请求头 */
@@ -702,6 +742,17 @@ async function accountChecks() {
     port: TUNNEL_PORT,
     headers: { ...withHost, ...asBasic(password, a.name) },
   })
+  /** 取会话里的权限表（取不到给 null，由断言报告） */
+  const sessionOf = async (a) => {
+    const res = await raw('GET', '/api/auth/status', asAccount(a))
+    try {
+      return { res, session: JSON.parse(res.text)?.session ?? null }
+    } catch {
+      return { res, session: null }
+    }
+  }
+  /** 这条请求有没有被权限闸以 403 forbidden 拒掉 */
+  const denied = (res) => !res.reset && res.status === 403 && res.text.includes('forbidden')
 
   // ① 有 web 的账号过认证，session 形态正确
   let r = await raw('GET', '/api/auth/status', asAccount(webAcc))
@@ -734,10 +785,10 @@ async function accountChecks() {
   r = await raw('GET', '/api/auth/status', asAccount(davOnlyAcc))
   check('没有 web 权限的账号 → 401', !r.reset && r.status === 401, `${r.status} ${r.text.slice(0, 60)}`)
 
-  // ④ 主人访问密码配任意用户名照常能过
+  // ④ 主人凭据 = 固定用户名 admin + 访问密码
   r = await raw('GET', '/api/auth/status', {
     port: TUNNEL_PORT,
-    headers: { ...withHost, ...asBasic(PASSWORD, '网关用户') },
+    headers: { ...withHost, ...asBasic(PASSWORD, 'admin') },
   })
   let ownerSession = null
   try {
@@ -746,15 +797,22 @@ async function accountChecks() {
     /* 形态问题由断言报告 */
   }
   check(
-    '主人访问密码配任意用户名照常能过：session.kind=owner、root=/、权限全有',
+    '主人凭据（admin + 访问密码）过认证：session.kind=owner、root=/、权限全有',
     !r.reset &&
       r.status === 200 &&
       ownerSession?.kind === 'owner' &&
       ownerSession?.root === '/' &&
       JSON.stringify(ownerSession?.permissions) ===
-        JSON.stringify(['dav-read', 'dav-write', 'web', 'web-upload', 'web-manage']),
+        JSON.stringify(['dav-read', 'dav-write', 'web', 'web-upload', 'web-delete', 'web-manage']),
     `${r.status} ${r.text.slice(0, 120)}`
   )
+  // 主人只认固定用户名 admin：拿账号的用户名 + 访问密码 → 401（先账号后主人，
+  // 账号密码对不上、主人又只认 admin，两头落空）。
+  r = await raw('GET', '/api/auth/status', {
+    port: TUNNEL_PORT,
+    headers: { ...withHost, ...asBasic(PASSWORD, webAcc.name) },
+  })
+  check('账号用户名 + 主人访问密码 → 401', !r.reset && r.status === 401, String(r.status))
 
   // ⑤ 根文件夹限定
   r = await raw('GET', `/api/files/list?path=${encodeURIComponent(ACC_ROOT)}`, asAccount(webAcc))
@@ -795,7 +853,7 @@ async function accountChecks() {
     skip('gallery 条目全部落在根文件夹内', `实例未登录 139，/api/gallery → ${r.reset ? '连接重置' : r.status}`)
   }
 
-  // ⑥ 权限限定（webAcc 只有 web）
+  // ⑥ 权限限定（webAcc 只有 web）：上传 / 新建 / 删除类 / 回收站全部 403 forbidden
   r = await json(
     'POST',
     '/api/files/mkdir',
@@ -803,23 +861,90 @@ async function accountChecks() {
     { ...withHost, ...asBasic(webAcc.password, webAcc.name) },
     TUNNEL_PORT
   )
-  check(
-    '没有 web-manage：POST /api/files/mkdir → 403 forbidden',
-    !r.reset && r.status === 403 && r.text.includes('forbidden'),
-    `${r.status} ${r.text.slice(0, 60)}`
-  )
+  check('没有 web-upload：POST /api/files/mkdir → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
   r = await raw('GET', '/api/recycle', asAccount(webAcc))
-  check(
-    '没有 web-manage：GET /api/recycle → 403 forbidden',
-    !r.reset && r.status === 403 && r.text.includes('forbidden'),
-    `${r.status} ${r.text.slice(0, 60)}`
-  )
+  check('没有 web-delete：GET /api/recycle → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
   r = await uploadRaw(`${ACC_ROOT}/`, asAccount(webAcc).headers, 'no-permission.txt')
-  check(
-    '没有 web-upload：POST /api/upload → 403 forbidden',
-    !r.reset && r.status === 403 && r.text.includes('forbidden'),
-    `${r.status} ${r.text.slice(0, 60)}`
-  )
+  check('没有 web-upload：POST /api/upload → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
+
+  /** 以账号身份经穿透代理发一个 JSON 请求 */
+  const accJson = (a, method, path, value) =>
+    json(method, path, value, { ...withHost, ...asBasic(a.password, a.name) }, TUNNEL_PORT)
+  /** 删除类的四条写路由，请求体都指向根内的样本路径 */
+  const deleteRoutes = [
+    ['rename', '/api/files/rename', { source: `${ACC_ROOT}/a.txt`, target_name: 'b.txt' }],
+    ['move', '/api/files/move', { sources: [`${ACC_ROOT}/a.txt`], target_dir: `${ACC_ROOT}/sub` }],
+    [
+      'copy',
+      '/api/files/copy',
+      { sources: [`${ACC_ROOT}/a.txt`], target_dir: `${ACC_ROOT}/sub`, allow_file_conflict: true },
+    ],
+    ['delete', '/api/files/delete', { path: `${ACC_ROOT}/a.txt`, recursive: false }],
+  ]
+
+  // ⑥b 只上传账号（web + web-upload）：新建放行；删除类与回收站 403 forbidden
+  {
+    const { res, session } = await sessionOf(uploadAcc)
+    check(
+      '只上传账号的会话权限 = web, web-upload',
+      res.status === 200 && JSON.stringify(session?.permissions) === JSON.stringify(['web', 'web-upload']),
+      `${res.status} ${res.text.slice(0, 100)}`
+    )
+    const mk = await accJson(uploadAcc, 'POST', '/api/files/mkdir', { path: `${ACC_ROOT}/u-dir` })
+    check(
+      '只上传账号：POST /api/files/mkdir 不被权限闸拒（离线实例停在业务层）',
+      !mk.reset && !denied(mk),
+      `${mk.status} ${mk.text.slice(0, 60)}`
+    )
+    for (const [label, path, value] of deleteRoutes) {
+      const res = await accJson(uploadAcc, 'POST', path, value)
+      check(`只上传账号：${label} → 403 forbidden`, denied(res), `${res.status} ${res.text.slice(0, 60)}`)
+    }
+    const rc = await raw('GET', '/api/recycle', asAccount(uploadAcc))
+    check('只上传账号：GET /api/recycle → 403 forbidden', denied(rc), `${rc.status} ${rc.text.slice(0, 60)}`)
+    // 覆盖闸要先实时拉云端列表；离线实例拉不到 → 判不了就不传（不是 403 forbidden，也不建任务）。
+    // 「同名 → 403、不同名 → 放行」要真实账号，见 diag-delete-perm.mjs。
+    const up = await uploadRaw(`${ACC_ROOT}/`, asAccount(uploadAcc).headers, 'acc-task.txt')
+    const list = await raw('GET', '/api/transfers', asAccount(uploadAcc))
+    let own = []
+    try {
+      own = JSON.parse(list.text) ?? []
+    } catch {
+      /* 形态问题由断言报告 */
+    }
+    check(
+      '只上传账号上传：离线实例判不了同名 → 不放行、不建任务',
+      !up.reset && !denied(up) && up.status !== 200 && own.length === 0,
+      `${up.status} ${up.text.slice(0, 60)}；任务 ${own.length} 个`
+    )
+  }
+
+  // ⑥c 删除账号（web + web-delete，根不是 /）：新建与删除类放行；回收站因根限定 403
+  {
+    const { res, session } = await sessionOf(deleteAcc)
+    check(
+      '删除账号的会话权限补齐为 web, web-upload, web-delete',
+      res.status === 200 &&
+        JSON.stringify(session?.permissions) === JSON.stringify(['web', 'web-upload', 'web-delete']),
+      `${res.status} ${res.text.slice(0, 100)}`
+    )
+    const mk = await accJson(deleteAcc, 'POST', '/api/files/mkdir', { path: `${ACC_ROOT}/d-dir` })
+    check(
+      '删除账号：POST /api/files/mkdir 不被权限闸拒（离线实例停在业务层）',
+      !mk.reset && !denied(mk),
+      `${mk.status} ${mk.text.slice(0, 60)}`
+    )
+    for (const [label, path, value] of deleteRoutes) {
+      const res = await accJson(deleteAcc, 'POST', path, value)
+      check(
+        `删除账号：${label} 不被权限闸拒（离线实例停在业务层）`,
+        !res.reset && !denied(res),
+        `${res.status} ${res.text.slice(0, 60)}`
+      )
+    }
+    const rc = await raw('GET', '/api/recycle', asAccount(deleteAcc))
+    check('删除账号但根不是 /：GET /api/recycle → 403 forbidden', denied(rc), `${rc.status} ${rc.text.slice(0, 60)}`)
+  }
 
   // ⑦ 账号会话访问管理 / 同步 / 登出接口一律 403 forbidden
   for (const [label, method, path, body] of [
@@ -871,9 +996,10 @@ async function accountChecks() {
     !r.reset && r.status === 200 && !accIds.includes(ownerTaskId),
     `账号可见 ${accIds.length} 个`
   )
-  // 账号有 web-upload 时自己发起的任务在列表里、主人的仍不在
-  if (uploadAcc) {
-    r = await uploadRaw(`${ACC_ROOT}/`, asAccount(uploadAcc).headers, 'acc-task.txt')
+  // 账号（带 web-delete，不过覆盖闸）自己发起的任务在列表里、主人的仍不在。
+  // 不用只上传账号：它的上传要先过覆盖闸，离线实例判不了同名就拒了、建不出任务（见 ⑥b）。
+  {
+    r = await uploadRaw(`${ACC_ROOT}/`, asAccount(deleteAcc).headers, 'acc-task.txt')
     let accTaskId = null
     try {
       accTaskId = JSON.parse(r.text)?.task_id ?? null
@@ -881,7 +1007,7 @@ async function accountChecks() {
       /* 形态问题由断言报告 */
     }
     if (accTaskId) {
-      r = await raw('GET', '/api/transfers', asAccount(uploadAcc))
+      r = await raw('GET', '/api/transfers', asAccount(deleteAcc))
       let accOwn = []
       try {
         accOwn = (JSON.parse(r.text) ?? []).map((t) => t.id)
@@ -892,6 +1018,18 @@ async function accountChecks() {
         '账号自己的任务在列表里、主人的不在',
         accOwn.includes(accTaskId) && !accOwn.includes(ownerTaskId),
         `ids=${accOwn.join(',')}`
+      )
+      r = await raw('GET', '/api/transfers', asAccount(uploadAcc))
+      let upOwn = []
+      try {
+        upOwn = (JSON.parse(r.text) ?? []).map((t) => t.id)
+      } catch {
+        /* 形态问题由断言报告 */
+      }
+      check(
+        '另一个账号的任务也不可见',
+        !r.reset && r.status === 200 && !upOwn.includes(accTaskId) && !upOwn.includes(ownerTaskId),
+        `账号可见 ${upOwn.length} 个`
       )
     } else {
       skip('账号自己的任务在列表里、主人的不在', `账号发起上传被拒（${r.status}），无法构造`)
@@ -919,13 +1057,13 @@ async function lockoutAndDisable() {
     statuses.at(-1) === 429 && statuses.includes(401) && statuses.indexOf(429) > statuses.indexOf(401),
     statuses.join(' ')
   )
-  let r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
+  let r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD, 'admin') } })
   check('封禁期间正确密码也 → 429', !r.reset && r.status === 429, String(r.status))
   r = await raw('GET', '/api/system/info')
   check('封禁不影响本机直连 → 200', !r.reset && r.status === 200, String(r.status))
   r = await json('PUT', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
   check('本机关闭远程访问 → 200', !r.reset && r.status === 200, String(r.status))
-  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
+  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD, 'admin') } })
   check('关闭后白名单域名 + 正确密码 → 连接重置', r.reset, r.reset ? '' : `状态 ${r.status}`)
 }
 
@@ -1022,7 +1160,7 @@ try {
       .join(' ')
       .slice(0, 120)
   )
-  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD) } })
+  r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD, 'admin') } })
   check('重启后白名单域名 + 密码 → 200（限速表随重启清空）', !r.reset && r.status === 200, String(r.status))
 } finally {
   if (browser) await browser.close()

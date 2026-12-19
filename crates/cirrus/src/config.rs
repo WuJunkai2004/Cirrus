@@ -233,42 +233,84 @@ pub enum Permission {
     DavWrite,
     /// 访问网页：登录网页界面，浏览、预览、浏览器下载（范围 = 根文件夹）。
     Web,
-    /// 网页上传（隐含访问网页）。
+    /// 网页上传：浏览器上传、新建目录（隐含访问网页）。
     WebUpload,
-    /// 网页管理：新建、改名、移动、复制、删除、回收站（隐含访问网页）。
+    /// 网页删除：改名、移动、复制、删除、回收站（隐含上传与访问网页）。
+    /// 单独设一项的目的是防篡改：没有它的账号上传时不能覆盖云端已有条目，
+    /// 也动不了改名 / 移动 / 删除 / 回收站。
+    WebDelete,
+    /// 网页管理：兼容别名，等价 `web-delete`（隐含删除、上传与访问网页）。
+    /// 只为旧配置保留——旧账号里可能只有它（甚至没有 web-upload），读取与
+    /// 保存时按隐含链补齐，接口里不应再新授。
     WebManage,
 }
 
 /// 全部权限，固定顺序（配置、接口与界面都按它排列）。
-pub const ALL_PERMISSIONS: [Permission; 5] = [
+pub const ALL_PERMISSIONS: [Permission; 6] = [
     Permission::DavRead,
     Permission::DavWrite,
     Permission::Web,
     Permission::WebUpload,
+    Permission::WebDelete,
     Permission::WebManage,
 ];
 
 impl Permission {
-    /// 这项权限隐含的另一项（写含读；上传 / 管理含访问网页）；没有则 `None`。
+    /// 这项权限直接隐含的另一项（隐含链的相邻一级）；链尾没有。
+    ///
+    /// 网页侧是一条链：`web-manage`（兼容别名）⇒ `web-delete` ⇒ `web-upload`
+    /// ⇒ `web`；WebDAV 侧 `dav-write` ⇒ `dav-read`。只表达一级，跨级判定请
+    /// 用 [`Permission::implies`]。
     pub fn implied(self) -> Option<Permission> {
         match self {
             Permission::DavWrite => Some(Permission::DavRead),
-            Permission::WebUpload | Permission::WebManage => Some(Permission::Web),
+            Permission::WebManage => Some(Permission::WebDelete),
+            Permission::WebDelete => Some(Permission::WebUpload),
+            Permission::WebUpload => Some(Permission::Web),
             Permission::DavRead | Permission::Web => None,
         }
     }
+
+    /// 是否（直接或沿隐含链传递地）具备另一项；对自身恒真。
+    ///
+    /// [`Account::has`] 与 [`normalize_permissions`] 用它认整条链——配置里
+    /// 只有 `web-manage` 的老账号要能一路推到 `web-upload` 与 `web`。
+    pub fn implies(self, other: Permission) -> bool {
+        let mut current = Some(self);
+        while let Some(p) = current {
+            if p == other {
+                return true;
+            }
+            current = p.implied();
+        }
+        false
+    }
 }
 
-/// 补齐隐含项、去重、按固定顺序排列（纯函数）。
+/// 补齐隐含项（沿隐含链整条认）、去重、按固定顺序排列（纯函数）。
 ///
-/// 手改过的配置里权限可能没补齐（只有 `dav-write`），保存时统一过一遍；
-/// 读取侧的 [`Account::has`] 自己也会认隐含项，两边不依赖彼此。
+/// 手改过的配置里权限可能没补齐（只有 `dav-write`、只有 `web-manage`），
+/// 保存时统一过一遍；读取侧的 [`Account`] 反序列化也走它（见
+/// [`deserialize_closed_permissions`]），两边不依赖彼此。
 pub fn normalize_permissions(raw: &[Permission]) -> Vec<Permission> {
     ALL_PERMISSIONS
         .iter()
         .copied()
-        .filter(|p| raw.contains(p) || raw.iter().any(|r| r.implied() == Some(*p)))
+        .filter(|p| raw.iter().any(|r| r.implies(*p)))
         .collect()
+}
+
+/// 读入账号时补齐隐含项（`Account::permissions` 的 `deserialize_with`）：
+/// 手改配置里只有 `web-manage`（甚至没有 web-upload）的老账号，进内存就是
+/// 整条链齐全的表——账号接口的返回（`account_json` / `Session::json`）与
+/// 远程闸门的会话判定直接用它，不用各处再处理隐含链。
+fn deserialize_closed_permissions<'de, D>(deserializer: D) -> Result<Vec<Permission>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(normalize_permissions(&Vec::<Permission>::deserialize(
+        deserializer,
+    )?))
 }
 
 /// 一个账号（TOML 顶层 `[[accounts]]`）：名字 + 密码 + 根文件夹 + 权限。
@@ -287,7 +329,9 @@ pub struct Account {
     pub password_hash: String,
     /// 根文件夹的云端路径，如 `/相册/旅行`；`/` 表示整个云盘。
     pub root: String,
-    /// 权限（保存时已补齐隐含项并按固定顺序排列）。
+    /// 权限（保存时已补齐隐含项并按固定顺序排列；读取时同样补齐，见
+    /// [`deserialize_closed_permissions`]）。
+    #[serde(default, deserialize_with = "deserialize_closed_permissions")]
     pub permissions: Vec<Permission>,
 }
 
@@ -304,13 +348,10 @@ impl Default for Account {
 }
 
 impl Account {
-    /// 是否有某项权限：权限表没补齐隐含项时也认（只有 `dav-write` 也算能读）。
+    /// 是否有某项权限：沿隐含链认整条（只有 `dav-write` 也算能读、只有
+    /// `web-manage` 也算能上传能删除）。
     pub fn has(&self, permission: Permission) -> bool {
-        self.permissions.contains(&permission)
-            || self
-                .permissions
-                .iter()
-                .any(|p| p.implied() == Some(permission))
+        self.permissions.iter().any(|p| p.implies(permission))
     }
 
     /// 能否经 WebDAV 浏览 / 下载。
@@ -593,7 +634,7 @@ mod tests {
                 "alice",
                 "$argon2id$hash",
                 "/相册/旅行",
-                &[Permission::DavRead, Permission::WebUpload, Permission::Web],
+                &[Permission::DavRead, Permission::Web, Permission::WebUpload],
             )],
             ..AppSettings::default()
         };
@@ -963,7 +1004,7 @@ read_only = true
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 补齐隐含项：写含读、上传 / 管理含访问网页；去重；按固定顺序输出。
+    /// 补齐隐含项：写含读、上传含访问网页；去重；按固定顺序输出。
     #[test]
     fn normalize_permissions_closes_implications_in_order() {
         assert_eq!(normalize_permissions(&[]), Vec::<Permission>::new());
@@ -972,10 +1013,15 @@ read_only = true
             [Permission::DavRead, Permission::DavWrite]
         );
         assert_eq!(
+            normalize_permissions(&[Permission::WebUpload]),
+            [Permission::Web, Permission::WebUpload]
+        );
+        assert_eq!(
             normalize_permissions(&[Permission::WebManage, Permission::WebUpload]),
             [
                 Permission::Web,
                 Permission::WebUpload,
+                Permission::WebDelete,
                 Permission::WebManage
             ]
         );
@@ -987,12 +1033,68 @@ read_only = true
                 Permission::DavRead,
                 Permission::DavWrite,
                 Permission::WebUpload,
+                Permission::WebDelete,
             ]),
             ALL_PERMISSIONS.to_vec()
         );
     }
 
-    /// 读取侧不依赖权限表是否补齐：只有 `dav-write` 也算能读、只有 `web-upload` 也算能登网页。
+    /// 网页侧的隐含链（防篡改权限的兼容契约）：只有 `web-manage` 的老账号要
+    /// 补出 `web`、`web-upload`、`web-delete`；只有 `web-delete` 补出
+    /// `web`、`web-upload`；输出顺序恒与 `ALL_PERMISSIONS` 一致。
+    #[test]
+    fn normalize_permissions_closes_web_chain() {
+        assert_eq!(
+            normalize_permissions(&[Permission::WebManage]),
+            [
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebDelete,
+                Permission::WebManage
+            ]
+        );
+        assert_eq!(
+            normalize_permissions(&[Permission::WebDelete]),
+            [
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebDelete
+            ]
+        );
+        // 顺序只由 ALL_PERMISSIONS 决定，与输入顺序无关。
+        let expected: Vec<Permission> = ALL_PERMISSIONS.to_vec();
+        assert_eq!(normalize_permissions(&expected), expected);
+        let reversed: Vec<Permission> = expected.iter().rev().copied().collect();
+        assert_eq!(normalize_permissions(&reversed), expected);
+    }
+
+    /// 手改配置里没补齐的老账号读入即补齐：只有 `web-manage`（甚至没有
+    /// web-upload）的权限表，进内存就是整条链——账号接口的返回与会话判定
+    /// 都直接受益，不需要各处再补。`web-delete` 的 kebab-case 名字往返不丢。
+    #[test]
+    fn unclosed_permissions_close_on_deserialize() {
+        let text = "[[accounts]]\nid = \"ab12cd34\"\nname = \"old\"\npassword_hash = \"$argon2id$h\"\nroot = \"/\"\npermissions = [\"web-manage\"]\n";
+        let settings: AppSettings = toml::from_str(text).expect("反序列化");
+        assert_eq!(
+            settings.accounts[0].permissions,
+            [
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebDelete,
+                Permission::WebManage
+            ]
+        );
+        let written = toml::to_string_pretty(&settings).expect("序列化");
+        assert!(
+            written.contains("\"web-delete\""),
+            "应含 web-delete：{written}"
+        );
+        let back: AppSettings = toml::from_str(&written).expect("再读回");
+        assert_eq!(back.accounts, settings.accounts);
+    }
+
+    /// 读取侧不依赖权限表是否补齐：`has` 沿隐含链认整条——只有 `web-manage`
+    /// 的老账号照旧能上传、能删除；只有 `web-delete` 能上传但不是管理别名。
     #[test]
     fn account_accessors_tolerate_unclosed_permissions() {
         let a = account(
@@ -1006,6 +1108,16 @@ read_only = true
         assert!(a.dav_writable());
         assert!(a.web());
         assert!(!a.has(Permission::WebManage));
+        assert!(!a.has(Permission::WebDelete));
+        let legacy = account("id", "n", "h", "/", &[Permission::WebManage]);
+        assert!(legacy.has(Permission::Web));
+        assert!(legacy.has(Permission::WebUpload));
+        assert!(legacy.has(Permission::WebDelete));
+        assert!(legacy.web());
+        let deleter = account("id", "n", "h", "/", &[Permission::WebDelete]);
+        assert!(deleter.has(Permission::Web));
+        assert!(deleter.has(Permission::WebUpload));
+        assert!(!deleter.has(Permission::WebManage));
         let b = account("id", "n", "h", "/", &[Permission::Web]);
         assert!(b.web());
         assert!(!b.dav_readable());

@@ -12,7 +12,7 @@ const session = useSessionStore()
 const settings = useSettingsStore()
 const tabs = useTabsStore()
 
-/** 导航项 = 页面种类；点一下顶替当前标签页。账号会话按权限隐藏（同步 / 设置 / 无管理权限的回收站） */
+/** 导航项 = 页面种类；点一下顶替当前标签页。账号会话按权限隐藏（同步 / 设置 / 回收站） */
 const allItems: Array<{ key: TabKind; label: string; icon: unknown }> = [
   { key: 'files', label: '个人云', icon: Cloud },
   { key: 'gallery', label: '图片', icon: Images },

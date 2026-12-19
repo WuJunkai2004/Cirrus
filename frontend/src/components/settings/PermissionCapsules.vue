@@ -16,29 +16,31 @@ const emit = defineEmits<{
 /** 分组展示：组名小字在前，组内是切换胶囊（顺序与 PERMISSIONS 一致） */
 const GROUPS: Array<{ label: string; perms: Permission[] }> = [
   { label: 'WebDAV', perms: ['dav-read', 'dav-write'] },
-  { label: '网页', perms: ['web', 'web-upload', 'web-manage'] },
+  { label: '网页', perms: ['web', 'web-upload', 'web-delete'] },
 ]
 
-/** 每颗胶囊的文案：显示字与 title 都只写功能名 */
+/** 每颗胶囊的文案：显示字与 title 都只写功能名（web-manage 是兼容别名，不再展示） */
 const LABEL: Record<Permission, { text: string; title: string }> = {
   'dav-read': { text: '读', title: '读 WebDAV' },
   'dav-write': { text: '写', title: '写 WebDAV' },
   web: { text: '访问', title: '访问网页' },
   'web-upload': { text: '上传', title: '网页上传' },
+  'web-delete': { text: '删除', title: '网页删除' },
   'web-manage': { text: '管理', title: '网页管理' },
 }
 
-/** 打开一项自动带上它隐含的前置项（写含读；上传 / 管理含访问网页） */
+/** 打开一项自动带上它隐含的前置项（写含读；删除 ⇒ 上传 ⇒ 访问网页，一次列全） */
 const IMPLIED_BY: Partial<Record<Permission, Permission[]>> = {
   'dav-write': ['dav-read'],
   'web-upload': ['web'],
-  'web-manage': ['web'],
+  'web-delete': ['web-upload', 'web'],
 }
 
 /** 关掉前置项时连带关掉的项（IMPLIED_BY 的反向；最终以后端回填为准） */
 const DEPENDENTS: Partial<Record<Permission, Permission[]>> = {
   'dav-read': ['dav-write'],
-  web: ['web-upload', 'web-manage'],
+  web: ['web-upload', 'web-delete'],
+  'web-upload': ['web-delete'],
 }
 
 function toggle(p: Permission) {

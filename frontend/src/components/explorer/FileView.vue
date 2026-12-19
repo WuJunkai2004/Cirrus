@@ -79,9 +79,9 @@ const labels = useLabelsStore()
 const pins = usePinsStore()
 const session = useSessionStore()
 
-/** 写操作（新建 / 重命名 / 删除 / 剪切 / 复制 / 粘贴 / 内部拖拽）：没有 web-manage 的账号会话入口全部隐藏 */
-const canManage = computed(() => session.can('web-manage'))
-/** 浏览器上传（拖放文件 / 系统剪贴板文件 / 上传入口）：没有 web-upload 的账号会话全部隐藏 */
+/** 删除类写操作（重命名 / 删除 / 剪切 / 复制 / 粘贴 / 内部拖拽）：没有 web-delete 的账号会话入口全部隐藏 */
+const canDelete = computed(() => session.can('web-delete'))
+/** 上传类写操作（新建文件夹 / 浏览器上传）：没有 web-upload 的账号会话全部隐藏 */
 const canUpload = computed(() => session.can('web-upload'))
 
 // ---------- 数据加载（stale-while-revalidate：有缓存瞬间上屏，后台刷新） ----------
@@ -660,8 +660,8 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
     ...(!isRemoteSession ? [menuItem('下载到…', HardDriveDownload, () => void downloadToTargets(targets))] : []),
     ...(pinItem ? [pinItem] : []),
     ...(colorItem ? [colorItem] : []),
-    // 剪切 / 复制 / 重命名 / 删除是写操作：没有管理权限的账号会话整组不出现
-    ...(canManage.value
+    // 剪切 / 复制 / 重命名 / 删除要删除权限：没有 web-delete 的账号会话整组不出现
+    ...(canDelete.value
       ? [
           menuDivider(),
           menuItem('剪切', Scissors, () =>
@@ -698,15 +698,16 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
 function buildBlankMenu(): MenuItem[] {
   const s = props.state
   const items: MenuItem[] = []
-  // 粘贴（内部剪贴板）是写操作；粘贴上传（系统剪贴板文件）是上传，各自按权限出现
-  if (canManage.value) {
+  // 粘贴（内部剪贴板）要删除权限；粘贴上传（系统剪贴板文件）要上传权限，各自按权限出现
+  if (canDelete.value) {
     items.push(menuItem('粘贴', ClipboardPaste, () => void pasteFromClip(), { disabled: !canPaste.value }))
   }
   if (canUpload.value) {
     items.push(menuItem('粘贴上传', ClipboardPaste, () => void pasteFromSystemClipboard()))
   }
   const newChildren: MenuItem[] = [
-    ...(canManage.value ? [menuItem('文件夹', FolderPlus, newFolder)] : []),
+    // 新建文件夹归上传权限（后端把 mkdir 归在 web-upload）
+    ...(canUpload.value ? [menuItem('文件夹', FolderPlus, newFolder)] : []),
     // 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现
     ...(!isRemoteSession && canUpload.value
       ? [
@@ -794,8 +795,8 @@ async function startUpload(list: UploadEntry[], force: boolean) {
 
 function onDragOver(e: DragEvent) {
   if (dragPayload()) {
-    // 内部拖拽（移动/复制）是写操作：没有管理权限时不作落点
-    if (!canManage.value) return
+    // 内部拖拽（移动/复制）要删除权限：没有 web-delete 时不作落点
+    if (!canDelete.value) return
     // 内部拖拽：整块内容区可作落点（空白 = 移动/复制到当前目录）
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'
@@ -817,7 +818,7 @@ function onDrop(e: DragEvent) {
   if (!dt) return
   e.preventDefault()
   if (dragPayload()) {
-    if (canManage.value) void performDragInto(props.state.path, e)
+    if (canDelete.value) void performDragInto(props.state.path, e)
     return
   }
   if (!canUpload.value) return
@@ -876,7 +877,7 @@ function onWindowPaste(e: ClipboardEvent) {
   const pathText = !isRemoteSession && canUpload.value && !!text && looksLikeLocalPath(text)
   // 系统剪贴板没有可上传内容时不拦，留给内部剪贴板兜底（armInternalPaste）
   if (!files.length && !pathText) return
-  // 上传分支需要 web-upload：没有权限时不处理（内部剪贴板兜底自行判断 web-manage）
+  // 上传分支需要 web-upload：没有权限时不处理（内部剪贴板兜底自行判断 web-delete）
   if (!canUpload.value) return
   pastePending = false
   const active = document.activeElement
@@ -917,8 +918,8 @@ function armInternalPaste() {
   window.setTimeout(() => {
     if (!pastePending) return
     pastePending = false
-    // 内部剪贴板粘贴是写操作
-    if (!canManage.value) return
+    // 内部剪贴板粘贴要删除权限
+    if (!canDelete.value) return
     void pasteFromClip()
   }, 150)
 }
@@ -949,12 +950,12 @@ function onKeydown(e: KeyboardEvent) {
         selectAll()
         break
       case 'c':
-        // 内部剪贴板复制是写操作的前半段（与剪切 / 粘贴同属 web-manage）
-        if (!canManage.value) break
+        // 内部剪贴板复制是删除类写操作的前半段（与剪切 / 粘贴同属 web-delete）
+        if (!canDelete.value) break
         copySelection()
         break
       case 'x':
-        if (!canManage.value) break
+        if (!canDelete.value) break
         cutSelection()
         break
       case 'v':
@@ -980,7 +981,7 @@ function onKeydown(e: KeyboardEvent) {
       props.state.selection = []
       break
     case 'F2':
-      if (!canManage.value) break
+      if (!canDelete.value) break
       renameSelection()
       break
     case 'F5':
@@ -988,7 +989,7 @@ function onKeydown(e: KeyboardEvent) {
       void load()
       break
     case 'Delete':
-      if (!canManage.value) break
+      if (!canDelete.value) break
       e.preventDefault()
       deleteSelection()
       break

@@ -26,6 +26,13 @@
 //   CIRRUS_VERIFY_ACCOUNT_BASE=http://127.0.0.3:5175 npm run verify
 // 未设 CIRRUS_VERIFY_ACCOUNT_BASE 时该节跳过、零计数。
 //
+// 账号删除会话回归一节（deleteScopedScenario）：同一套起法的第三套 mock + dev，
+// 权限带 web-delete 但根文件夹仍不是 /（回收站接口对限定根的账号一律拒绝，入口要隐藏）：
+//   CIRRUS_MOCK_PORT=13913 CIRRUS_MOCK_SESSION=account CIRRUS_MOCK_SESSION_PERMS=web,web-upload,web-delete node scripts/mock-server.mjs
+//   CIRRUS_API_TARGET=http://127.0.0.1:13913 CIRRUS_VITE_HOST=127.0.0.4 npx vite --port 5176 --strictPort
+//   CIRRUS_VERIFY_ACCOUNT_DELETE_BASE=http://127.0.0.4:5176 npm run verify
+// 未设 CIRRUS_VERIFY_ACCOUNT_DELETE_BASE 时该节跳过、零计数。
+//
 // 与 verify-regressions.mjs 同一套隔离约定（勿破坏）：
 // - 每个场景各开一个独立的隐身上下文（createBrowserContext），节末随上下文销毁；
 // - 本模块新产生的截图一律落在临时目录，不进 frontend/verify-*.png。
@@ -40,6 +47,8 @@ const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace
 const REMOTE_BASE = (process.env.CIRRUS_VERIFY_REMOTE_BASE ?? '').replace(/\/+$/, '')
 // 账号会话地址：一套 CIRRUS_MOCK_SESSION=account 的 mock + dev（见文件头注释）
 const ACCOUNT_BASE = (process.env.CIRRUS_VERIFY_ACCOUNT_BASE ?? '').replace(/\/+$/, '')
+// 账号删除会话地址：权限带 web-delete、根文件夹不是 / 的第三套 mock + dev（见文件头注释）
+const ACCOUNT_DELETE_BASE = (process.env.CIRRUS_VERIFY_ACCOUNT_DELETE_BASE ?? '').replace(/\/+$/, '')
 
 // 临时截图目录：只在排查失败时看，不进仓库（系统临时目录，不依赖用户名）
 const TMP_SHOT_DIR = join(tmpdir(), 'cirrus-verify')
@@ -270,11 +279,13 @@ export async function remoteSection({ browser, check, errors }) {
 // ---------- 账号会话回归：受限账号的界面形态 ----------
 // 针对「账号登录」的远程形态（mock 侧 CIRRUS_MOCK_SESSION=account，默认权限
 // web,web-upload、根文件夹 /相册）断言：
-// - 侧栏没有「同步」「设置」「回收站」（账号没有 web-manage，这些页面进不去）；
+// - 侧栏没有「同步」「设置」「回收站」（账号没有 web-delete，回收站进不去）；
 // - 侧栏固定项只显示根文件夹之内的；
-// - 命令栏没有「新建」（新建文件夹要 web-manage）；右键菜单没有「重命名」「删除」「粘贴」
-//   这类管理项；「上传文件」也不出现（账号会话是远程形态，依赖本机选择器的上传一律
-//   隐藏），浏览器直传的「下载」保留；
+// - 命令栏没有删除类入口（剪切 / 复制 / 粘贴 / 重命名 / 删除都要 web-delete），「新建」在
+//   （新建文件夹归 web-upload）；右键菜单同理；「上传文件」不出现（账号会话是远程形态，
+//   依赖本机选择器的上传一律隐藏），浏览器直传的「下载」与「粘贴上传」保留；
+// - 上传已存在的名字被拒：没有 web-delete 的账号只能上传目标位置不存在的名字，
+//   mock 对同名上传回 403 forbidden，界面要弹出提示；
 // - 面包屑首段是根文件夹名「相册」而不是「根目录」，横幅「上级目录」在根处禁用；
 // - 后端拒绝可观测：fetch /api/files/list?path=/ → 403 out_of_scope，path=/相册 → 200。
 async function accountScenario(browser, hit, errors) {
@@ -322,9 +333,23 @@ async function accountScenario(browser, hit, errors) {
         JSON.stringify(side)
       )
 
-      // —— 命令栏：没有「新建」（要 web-manage）——
-      const cmdNew = await page.evaluate(() => !!document.querySelector('button[title="新建"]'))
-      hit('A3 账号会话：命令栏没有「新建」', !cmdNew, String(cmdNew))
+      // —— 命令栏：没有删除类入口（要 web-delete），有「新建」（新建文件夹归 web-upload）——
+      const cmd = await page.evaluate(() => {
+        const btn = (t) => !!document.querySelector(`button[title="${t}"]`)
+        return {
+          新建: btn('新建'),
+          剪切: btn('剪切'),
+          复制: btn('复制'),
+          粘贴: btn('粘贴'),
+          重命名: btn('重命名'),
+          删除: btn('删除'),
+        }
+      })
+      hit(
+        'A3 账号会话：命令栏没有「剪切」「复制」「粘贴」「重命名」「删除」，有「新建」',
+        !cmd.剪切 && !cmd.复制 && !cmd.粘贴 && !cmd.重命名 && !cmd.删除 && cmd.新建,
+        JSON.stringify(cmd)
+      )
 
       // —— 横幅：上级目录在根处禁用 ——
       const upDisabled = await page.evaluate(
@@ -347,13 +372,16 @@ async function accountScenario(browser, hit, errors) {
       )
       await page.screenshot({ path: tmpShot('account-session-files.png') })
 
-      // —— 右键菜单：管理项没有，「上传文件」保留 ——
+      // —— 右键菜单：删除类入口没有，浏览器上传入口保留 ——
       await page.click('[data-file-item="账号样本.txt"]', { button: 'right' })
       await waitFor(menuOpen, (o) => o, '右键菜单打开')
       const fileMenu = await menuTexts()
       hit(
-        'A6 账号会话：右键菜单没有「重命名」「删除」「粘贴」',
-        !hasExact(fileMenu, '重命名') && !hasExact(fileMenu, '删除') && !hasExact(fileMenu, '粘贴'),
+        'A6 账号会话：右键菜单没有「重命名」「删除」「剪切」「复制」',
+        !hasExact(fileMenu, '重命名') &&
+          !hasExact(fileMenu, '删除') &&
+          !hasExact(fileMenu, '剪切') &&
+          !hasExact(fileMenu, '复制'),
         fileMenu.join(' | ')
       )
       hit(
@@ -364,6 +392,18 @@ async function accountScenario(browser, hit, errors) {
       await page.screenshot({ path: tmpShot('account-session-menu.png') })
       await page.keyboard.press('Escape')
       await waitFor(menuOpen, (o) => !o, '右键菜单关闭')
+
+      // —— 空白处右键：没有「粘贴」（内部剪贴板），有「粘贴上传」（浏览器上传）与「新建」 ——
+      await page.mouse.click(400, 600, { button: 'right' })
+      await waitFor(menuOpen, (o) => o, '空白右键菜单打开')
+      const blankMenu = await menuTexts()
+      hit(
+        'A6b 账号会话：空白右键菜单没有「粘贴」，有「粘贴上传」与「新建」',
+        !hasExact(blankMenu, '粘贴') && hasExact(blankMenu, '粘贴上传') && hasExact(blankMenu, '新建'),
+        blankMenu.join(' | ')
+      )
+      await page.keyboard.press('Escape')
+      await waitFor(menuOpen, (o) => !o, '空白右键菜单关闭')
 
       // —— 后端拒绝可观测（页面内 fetch，经 vite 代理打到 mock）——
       const scope = await page.evaluate(async () => {
@@ -385,10 +425,78 @@ async function accountScenario(browser, hit, errors) {
         JSON.stringify(scope.inside)
       )
 
+      // —— 上传已存在的名字：没有 web-delete 的账号只能上传目标位置不存在的名字 ——
+      // 往窗格内容区投递一个合成 drop 事件（文件名与目录里已有的「账号样本.txt」同名），
+      // mock 对这条上传回 403 forbidden，界面要弹出提示（XHR 失败由调用方自己弹 toast）
+      await page.evaluate(() => {
+        const zone = document.querySelector('[data-pane-root]')?.firstElementChild
+        if (!zone) throw new Error('找不到拖放目标（窗格内容区）')
+        const dt = new DataTransfer()
+        dt.items.add(new File(['hello'], '账号样本.txt', { type: 'text/plain' }))
+        zone.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+      })
+      let deniedToast = false
+      try {
+        await page.waitForFunction(() => document.body.innerText.includes('目标目录已有同名条目'), { timeout: 8000 })
+        deniedToast = true
+      } catch {
+        deniedToast = false
+      }
+      hit('A10 账号会话：上传已存在的名字被 403 拒绝并弹出提示', deniedToast, deniedToast ? '' : '没有看到 403 的提示')
+
       hit('页面没有非 4xx 的控制台报错', consoleErrors.length === 0, consoleErrors.join(' | '))
     } catch (e) {
       hit('账号会话：脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('account-session-error.png') }).catch(() => {})
+    }
+  })
+}
+
+// ---------- 账号删除会话回归：有 web-delete 但根文件夹不是 / ----------
+// 回收站条目没有路径、没法按根过滤，回收站接口对限定根的账号一律拒绝——
+// 这类账号即便有删除权限，「回收站」入口也不能出现（免得点开是报错）；
+// 删除类入口（命令栏的剪切 / 复制 / 粘贴 / 重命名 / 删除）与上传类入口照常在。
+async function deleteScopedScenario(browser, hit, errors) {
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    const consoleErrors = wireErrors(page, '账号删除会话', errors, { ignore4xx: true })
+    await page.evaluateOnNewDocument(() => {
+      localStorage.removeItem('cirrus.session_tabs')
+    })
+    try {
+      await page.goto(`${ACCOUNT_DELETE_BASE}/`, { waitUntil: 'networkidle2', timeout: 90000 })
+      await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, {
+        timeout: 30000,
+      })
+
+      const recycle = await page.evaluate(() => !!document.querySelector('aside nav button[title="回收站"]'))
+      hit('D1 账号删除会话：侧栏没有「回收站」（根不是 /，回收站接口一律拒绝）', !recycle, String(recycle))
+
+      const cmd = await page.evaluate(() => {
+        const btn = (t) => !!document.querySelector(`button[title="${t}"]`)
+        return { 新建: btn('新建'), 剪切: btn('剪切'), 复制: btn('复制'), 重命名: btn('重命名'), 删除: btn('删除') }
+      })
+      hit(
+        'D2 账号删除会话：命令栏有「新建」与删除类入口（剪切 / 复制 / 重命名 / 删除）',
+        cmd.新建 && cmd.剪切 && cmd.复制 && cmd.重命名 && cmd.删除,
+        JSON.stringify(cmd)
+      )
+
+      const scope = await page.evaluate(async () => {
+        const r = await fetch('/api/recycle')
+        return { status: r.status, code: (await r.json().catch(() => ({})))?.code ?? null }
+      })
+      hit(
+        'D3 账号删除会话：fetch /api/recycle → 403 forbidden（限定根的账号与权限无关）',
+        scope.status === 403 && scope.code === 'forbidden',
+        JSON.stringify(scope)
+      )
+
+      hit('页面没有非 4xx 的控制台报错', consoleErrors.length === 0, consoleErrors.join(' | '))
+    } catch (e) {
+      hit('账号删除会话：脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('account-delete-error.png') }).catch(() => {})
     }
   })
 }
@@ -408,6 +516,12 @@ export async function accountSessionSection({ browser, check, errors }) {
     check(name, ok, detail)
   }
   await accountScenario(browser, hit, errors)
+  if (ACCOUNT_DELETE_BASE) {
+    console.log('—— 回归：账号删除会话形态 ——')
+    await deleteScopedScenario(browser, hit, errors)
+  } else {
+    console.log('—— 回归：账号删除会话形态 —— 跳过（未设置 CIRRUS_VERIFY_ACCOUNT_DELETE_BASE）')
+  }
   console.log(`小计 ${total} 项，失败 ${failed} 项`)
   return { total, failed }
 }

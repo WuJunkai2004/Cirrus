@@ -2,6 +2,8 @@
 //!
 //! 账号是全局的（`AppSettings::accounts`，见 [`crate::config::Account`]）：既能登
 //! WebDAV（挂在主服务 `/dav`），也能在远程会话里登网页（要有 `web` 权限）。
+//! 名字 `admin` 保留给远程主人的固定用户名，新建 / 改名都拒绝；配置里保留名
+//! 出现之前就有的同名账号不迁移，照常按账号身份登录。
 //!
 //! - `GET  /api/system/accounts`：全部账号（不外泄密码哈希）；
 //! - `POST /api/system/accounts`：新建（`root` 缺省 `/`，`permissions` 缺省
@@ -23,6 +25,7 @@ use uuid::Uuid;
 
 use crate::config::{self, Account, AppSettings, Permission};
 use crate::error::{ApiError, ApiResult};
+use crate::remote::OWNER_USERNAME;
 use crate::state::AppState;
 use crate::webdav;
 
@@ -169,8 +172,9 @@ fn find_account<'a>(accounts: &'a [Account], id: &str) -> ApiResult<&'a Account>
         .ok_or_else(|| ApiError::not_found("账号不存在"))
 }
 
-/// 校验用户名（纯函数）：trim 后非空、不含冒号、与其他账号大小写不敏感地唯一
-/// （`exclude_id` 排除自己，更新时用）。返回 trim 后的名字。
+/// 校验用户名（纯函数）：trim 后非空、不含冒号、不占用远程主人的保留名
+/// `admin`（大小写不敏感）、与其他账号大小写不敏感地唯一（`exclude_id` 排除
+/// 自己，更新时用）。返回 trim 后的名字。
 fn validate_name(
     raw: &str,
     accounts: &[Account],
@@ -182,6 +186,21 @@ fn validate_name(
     }
     if name.contains(':') {
         return Err(ApiError::bad_request("用户名不能包含冒号"));
+    }
+    // `admin` 是远程主人登录的固定用户名：账号占用它的话，「同名账号 + 相同
+    // 密码」会在先账号后主人的认证顺序下把真正的主人挤成受限账号。保留名出现
+    // 之前就在配置里的同名账号不迁移——它原样保存（名字没变）仍然放行，只是
+    // 新建别的账号、或把别的账号改名成它、或把它改成大小写不同的变体都不行。
+    let keeps_own_name = exclude_id.is_some_and(|id| {
+        accounts
+            .iter()
+            .find(|a| a.id == id)
+            .is_some_and(|a| a.name == name)
+    });
+    if !keeps_own_name && name.eq_ignore_ascii_case(OWNER_USERNAME) {
+        return Err(ApiError::bad_request(
+            "admin 是远程主人的保留用户名，不能用作账号名",
+        ));
     }
     let taken = accounts.iter().any(|a| {
         exclude_id.is_none_or(|id| a.id != id) && a.name.to_lowercase() == name.to_lowercase()
@@ -206,6 +225,7 @@ fn parse_permissions(raw: &[String]) -> Result<Vec<Permission>, ApiError> {
             "dav-write" => Permission::DavWrite,
             "web" => Permission::Web,
             "web-upload" => Permission::WebUpload,
+            "web-delete" => Permission::WebDelete,
             "web-manage" => Permission::WebManage,
             _ => return Err(ApiError::bad_request("包含未知权限")),
         };
@@ -394,6 +414,8 @@ mod tests {
                 Permission::DavRead,
                 Permission::DavWrite,
                 Permission::Web,
+                Permission::WebUpload,
+                Permission::WebDelete,
                 Permission::WebManage
             ]
         );
@@ -417,6 +439,56 @@ mod tests {
         let err =
             build_new_account(&dto(Some("  ALICE "), Some("secret")), &accounts, "h").unwrap_err();
         assert!(err.message.contains("用户名已存在"));
+    }
+
+    /// `admin` 保留给远程主人：新建与改名都拒绝（大小写不敏感，空白 trim 后判等）。
+    #[test]
+    fn admin_name_is_reserved() {
+        for name in ["admin", "ADMIN", "Admin", "  admin "] {
+            let err = build_new_account(&dto(Some(name), Some("secret")), &[], "h").unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert!(
+                err.message.contains("保留"),
+                "{name:?} 应报保留名，实际消息：{}",
+                err.message
+            );
+        }
+        // 改名到 admin 同样被拒。
+        let current = account("id000001", "alice", &[Permission::DavRead]);
+        let accounts = vec![current.clone()];
+        let err = build_updated_account(&dto(Some("ADMIN"), None), &current, &accounts, None)
+            .unwrap_err();
+        assert!(
+            err.message.contains("保留"),
+            "改名应报保留名，实际消息：{}",
+            err.message
+        );
+    }
+
+    /// 保留名出现之前就在配置里的 `admin` 账号不迁移：原样保存（名字不变）
+    /// 放行；改成大小写不同的变体、别的账号占用它，仍然拒绝。
+    #[test]
+    fn existing_admin_account_keeps_its_name() {
+        let legacy = account("id000002", "admin", &[Permission::Web]);
+        let other = account("id000003", "bob", &[Permission::Web]);
+        let accounts = vec![legacy.clone(), other.clone()];
+        let kept = build_updated_account(&dto(Some("admin"), None), &legacy, &accounts, None)
+            .expect("已有 admin 账号原样保存应放行");
+        assert_eq!(kept.name, "admin");
+        let err =
+            build_updated_account(&dto(Some("Admin"), None), &legacy, &accounts, None).unwrap_err();
+        assert!(
+            err.message.contains("保留"),
+            "改成大小写不同的变体应报保留名，实际消息：{}",
+            err.message
+        );
+        let err =
+            build_updated_account(&dto(Some("admin"), None), &other, &accounts, None).unwrap_err();
+        assert!(
+            err.message.contains("保留"),
+            "别的账号改名成 admin 应报保留名，实际消息：{}",
+            err.message
+        );
     }
 
     /// 上限 64：第 65 个被拒。

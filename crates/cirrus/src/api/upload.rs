@@ -1,5 +1,6 @@
 //! 上传：multipart 流式落盘后转发 139，以及本地路径直传。
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+use crate::config::Permission;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
 use crate::state::AppState;
@@ -38,7 +40,7 @@ pub struct LocalUploadDto {
 ///
 /// 表单字段：`path`（远程目录）、`force`（可选）；其余携带 `filename`
 /// 的字段视为文件。`filename` 可能包含相对子路径（如 `sub/dir/a.txt`，
-/// 目录拖拽上传），后端会先对父目录 `mkdir_all` 再上传。
+/// 目录拖拽上传），后端会先对父目录 `mkdir_all`，再把文件传进该父目录。
 pub async fn multipart(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
@@ -127,6 +129,30 @@ pub async fn multipart(
     if let Err(e) = session.check_path(&remote_dir) {
         let _ = tokio::fs::remove_dir_all(&upload_dir).await;
         return Err(e);
+    }
+    // 覆盖闸：没有 web-delete 的账号不能碰云端已有条目——任何一个文件的目标
+    // 位置已有同名条目，整个请求就在这里 403，一个都不传。必须在启动后台任务
+    // 之前判定（HTTP 应答要在任何上传开始前给出）。force 标志不豁免：这条
+    // 上传链路的 force 只是「同名时让云端给新文件另分配名字」（vendor
+    // cloud139 的 `check_upload_conflicts`：force=false 同名直接报错），照样
+    // 会在用户的目录里塞进重复条目。本机 / 主人会话、带 web-delete 的账号
+    // 不受限制。
+    if needs_no_overwrite_gate(&session) {
+        match overwrite_conflict(&state, &remote_dir, &items).await {
+            Ok(Some(path)) => {
+                let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    format!("云端已有同名条目：{path}，该账号不能覆盖"),
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+                return Err(e);
+            }
+        }
     }
     let name = if items.len() == 1 {
         util::basename_of(&items[0].sub_path)
@@ -258,6 +284,81 @@ fn sub_path_in_scope(sub_path: &str) -> bool {
         && sub_path.split('/').all(|seg| seg != "." && seg != "..")
 }
 
+/// 是否要做「不许覆盖」的检查（纯函数）：只有没有 `web-delete` 的账号会话
+/// 受限；本机 / 主人会话、带 `web-delete` 的账号都不受限。
+fn needs_no_overwrite_gate(session: &Session) -> bool {
+    session.is_account() && !session.has(Permission::WebDelete)
+}
+
+/// 一个上传目标的云端落点：(父目录, 落地文件名)。
+type UploadTarget = (String, String);
+
+/// 一个待上传文件的云端落点目录（纯函数）：带相对子路径的归到它的父目录
+/// （目录拖拽上传保持目录结构），其余就是目标目录。
+///
+/// 覆盖闸（[`upload_targets`]）、建父目录、真正的上传三处共用它——判的位置、
+/// 建的目录、传的位置必须是同一个，否则闸门查的是子目录、文件却落在别处。
+/// 库上传单个文件时只认「传进某目录 + 以本地文件名作云端名」，落点目录由这里决定。
+fn target_dir_of(remote_dir: &str, sub_path: &str) -> String {
+    match sub_path.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => util::join_remote(remote_dir, parent),
+        _ => remote_dir.to_string(),
+    }
+}
+
+/// 把待上传清单折算成云端落点清单（纯函数）：带子路径的文件按它的父目录
+/// 归位（目录拖拽上传的中间目录是逐级 `mkdir_all` 出来的）；落地文件名 =
+/// 临时文件名（上传即以本地文件名作云端名，见 [`store_field`]）。
+fn upload_targets(remote_dir: &str, items: &[UploadItem]) -> Vec<UploadTarget> {
+    items
+        .iter()
+        .map(|item| {
+            let name = item
+                .temp
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (target_dir_of(remote_dir, &item.sub_path), name)
+        })
+        .collect()
+}
+
+/// 在已有条目名里找第一个撞上的目标（纯函数）：返回撞名的完整云端路径。
+///
+/// `existing` 是「父目录 → 该目录现有条目名集合」。只比对落地目录的名字：
+/// 顶层文件夹已存在不影响它里面新名字的文件（目录上传按每个文件的完整
+/// 目标路径逐个判）。
+fn first_conflict(
+    targets: &[UploadTarget],
+    existing: &HashMap<String, HashSet<String>>,
+) -> Option<String> {
+    targets.iter().find_map(|(dir, name)| {
+        existing
+            .get(dir)
+            .is_some_and(|names| names.contains(name))
+            .then(|| util::join_remote(dir, name))
+    })
+}
+
+/// 覆盖闸的检查体：逐个目标父目录实时拉取云端条目名（每个目录一次往返），
+/// 返回第一个撞名的完整云端路径（无撞名 = `None`）。拉取失败原样上抛，
+/// 由调用方清掉临时目录后转成响应。
+async fn overwrite_conflict(
+    state: &Arc<AppState>,
+    remote_dir: &str,
+    items: &[UploadItem],
+) -> ApiResult<Option<String>> {
+    let targets = upload_targets(remote_dir, items);
+    let mut parents: Vec<&str> = targets.iter().map(|(dir, _)| dir.as_str()).collect();
+    parents.sort_unstable();
+    parents.dedup();
+    let mut existing: HashMap<String, HashSet<String>> = HashMap::with_capacity(parents.len());
+    for parent in parents {
+        existing.insert(parent.to_string(), state.fresh_dir_names(parent).await?);
+    }
+    Ok(first_conflict(&targets, &existing))
+}
+
 /// 把 multipart 文件字段流式写入临时目录。
 ///
 /// 临时文件名保留原始 basename（cloud139 以本地文件名作为云端文件名），
@@ -294,10 +395,8 @@ async fn run_upload(
     // 共享客户端：为带子路径的文件创建云端父目录。
     let base = state.client().await?;
     for item in items.iter() {
-        if let Some((parent, _)) = item.sub_path.rsplit_once('/')
-            && !parent.is_empty()
-        {
-            let dir = util::join_remote(&remote_dir, parent);
+        let dir = target_dir_of(&remote_dir, &item.sub_path);
+        if dir != remote_dir {
             util::ensure_remote_dir(Arc::clone(&base), dir).await?;
         }
     }
@@ -307,9 +406,12 @@ async fn run_upload(
     let mut options = UploadOptions::default();
     options.force = force;
     for item in items.iter() {
+        // 每个文件传进它自己的落点目录。库上传单个文件只会「传进给定目录」，
+        // 全传进 remote_dir 会让目录拖拽上传的文件平铺、子目录建出来是空的。
+        let dir = target_dir_of(&remote_dir, &item.sub_path);
         client
             .personal()
-            .upload_with_options(&item.temp, &remote_dir, options)
+            .upload_with_options(&item.temp, &dir, options)
             .await?;
     }
     // 解除目标目录的墓碑：带子路径（目录拖拽）不知道会创建哪些名字，解除
@@ -381,5 +483,110 @@ mod tests {
         assert!(!sub_path_in_scope("a/.."), "尾随点段");
         assert!(!sub_path_in_scope("sub\\a.txt"), "反斜杠分隔");
         assert!(!sub_path_in_scope("..\\a.txt"), "反斜杠 + 点段");
+    }
+
+    fn item(temp_name: &str, sub_path: &str) -> UploadItem {
+        UploadItem {
+            temp: PathBuf::from(temp_name),
+            sub_path: sub_path.to_string(),
+        }
+    }
+
+    /// 目标落点：子路径的父目录部分决定云端父目录，临时文件名就是落地名。
+    #[test]
+    fn upload_targets_split_by_sub_path() {
+        let targets = upload_targets(
+            "/目标",
+            &[
+                item("a.txt", "a.txt"),
+                item("b.txt", "sub/b.txt"),
+                item("c.txt", "sub/dir/c.txt"),
+            ],
+        );
+        assert_eq!(
+            targets,
+            vec![
+                ("/目标".to_string(), "a.txt".to_string()),
+                ("/目标/sub".to_string(), "b.txt".to_string()),
+                ("/目标/sub/dir".to_string(), "c.txt".to_string()),
+            ]
+        );
+    }
+
+    /// 落点目录：没有子路径的文件就在目标目录；带子路径的归到父目录；
+    /// 子路径以 `/` 开头（父目录为空）时也按目标目录处理。
+    #[test]
+    fn target_dir_follows_sub_path() {
+        assert_eq!(target_dir_of("/目标", "a.txt"), "/目标");
+        assert_eq!(target_dir_of("/目标", "sub/b.txt"), "/目标/sub");
+        assert_eq!(target_dir_of("/目标", "sub/dir/c.txt"), "/目标/sub/dir");
+        assert_eq!(target_dir_of("/目标", "/a.txt"), "/目标");
+        assert_eq!(target_dir_of("/目标", ""), "/目标");
+    }
+
+    /// 撞名判定只看落地目录的条目名：同名拒、不同名放；顶层文件夹已存在
+    /// 不影响它里面新名字的文件；子路径同名照拒。
+    #[test]
+    fn first_conflict_checks_exact_name_in_target_dir() {
+        let mut existing: HashMap<String, HashSet<String>> = HashMap::new();
+        existing.insert(
+            "/目标".to_string(),
+            ["旧.txt".to_string(), "目录".to_string()].into(),
+        );
+        existing.insert("/目标/目录".to_string(), HashSet::new());
+        // 普通文件同名 → 拒。
+        let targets = vec![("/目标".to_string(), "旧.txt".to_string())];
+        assert_eq!(
+            first_conflict(&targets, &existing).as_deref(),
+            Some("/目标/旧.txt")
+        );
+        // 不同名 → 放。
+        let targets = vec![("/目标".to_string(), "新.txt".to_string())];
+        assert_eq!(first_conflict(&targets, &existing), None);
+        // 顶层「目录」已存在，但里面的文件是新名字 → 放。
+        let targets = vec![("/目标/目录".to_string(), "新.txt".to_string())];
+        assert_eq!(first_conflict(&targets, &existing), None);
+        // 子路径同名 → 拒。
+        existing
+            .get_mut("/目标/目录")
+            .expect("子目录条目")
+            .insert("旧.txt".to_string());
+        let targets = vec![("/目标/目录".to_string(), "旧.txt".to_string())];
+        assert_eq!(
+            first_conflict(&targets, &existing).as_deref(),
+            Some("/目标/目录/旧.txt")
+        );
+        // 多个文件里有一个撞名就拒（整个请求拒绝，返回第一个撞上的）。
+        let targets = vec![
+            ("/目标".to_string(), "新.txt".to_string()),
+            ("/目标".to_string(), "旧.txt".to_string()),
+        ];
+        assert!(first_conflict(&targets, &existing).is_some());
+        // 表里没有的目录不误报。生产路径上走不到这里：overwrite_conflict 先把每个
+        // 目标目录都查一遍（目录不存在 = 空集；拉取失败则整个请求被拒，不放行）。
+        let targets = vec![("/没查过的目录".to_string(), "旧.txt".to_string())];
+        assert_eq!(first_conflict(&targets, &existing), None);
+    }
+
+    /// 覆盖闸只对没有 web-delete 的账号会话生效：本机、主人、带 web-delete
+    /// 的账号都不受限。
+    #[tokio::test]
+    async fn no_overwrite_gate_applies_to_upload_only_accounts() {
+        assert!(!needs_no_overwrite_gate(&Session::local()));
+        assert!(!needs_no_overwrite_gate(&Session::owner_remote()));
+        let deleter = crate::guard::account_session_for_test(
+            "/",
+            &[
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebDelete,
+            ],
+        )
+        .await;
+        assert!(!needs_no_overwrite_gate(&deleter));
+        let uploader =
+            crate::guard::account_session_for_test("/", &[Permission::Web, Permission::WebUpload])
+                .await;
+        assert!(needs_no_overwrite_gate(&uploader));
     }
 }
