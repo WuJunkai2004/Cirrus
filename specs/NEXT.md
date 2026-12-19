@@ -7,10 +7,8 @@
 用户在做体验测试，会连续、快速地报问题：每条都要明确回应（做完了 / 没做完、原因）。**体验测试永远交给用户**，自动化只做 mock 冒烟，不要长时间跑真机测试。
 
 - [ ] 用户在真实窗口里过一遍：横幅在所有页面恒三行（切标签页时内容卡片不跳）、侧栏拖宽（默认 220px，160–400px，松手记住）、固定项上方那条细线、设置页第 3 行的面板跳转、精简后的文案（设置页「模糊」「透明度」「到期时间」等）。有不对的逐条修 → mock 冒烟 → 提交 → 构建（debug 实例读磁盘上的 `frontend/dist`，窗口会自更新，不用提醒重开）。
-- [ ] 后端两句 400 文案（「允许远程连接需要…」，提交 `6f10d54`）要重建 exe 才生效：等用户说可以了再 `taskkill //IM cirrus.exe //F` → `cargo build -p cirrus` → `powershell -NoProfile -Command "Start-Process -FilePath '<仓库>\target\debug\cirrus.exe' -ArgumentList '--hidden' -WindowStyle Hidden"`（独立进程，别挂在后台 shell 任务下）。
-- [ ] 回收站里 4 条 2026-12-16 的旧测试残留（`cirrus-剪贴板测试-mxow5zea`、`cirrus-sync-test-mxow4mng` 及 `-guard` / `-mirror`）：**用户发话后**按 id 精确删，或用户自己删；不清空、不模糊批删。
-- [ ] 本轮没跑的 diag：`diag-remote`（要新 exe）、`diag-sync-tasks`、`diag-webdav`、`diag-update`、`diag-desktop`；`diag-dnd` 仍标记「别跑」，先改成只用自建临时目录。**跑会写云盘的脚本之前先告诉用户**，写操作只落 `/cirrus-test/`。
-- [ ] `%TEMP%\opencode\config.toml.before-dav-mount`（迁移前的配置备份，含密码哈希）：用户确认后删。
+- 回收站里 12-16 留下的 4 条旧测试条目（`cirrus-剪贴板测试-mxow5zea`、`cirrus-sync-test-mxow4mng` 及 `-guard` / `-mirror`）：**用户明确说不用动**——别再提，也别顺手清。
+- [ ] 本轮没跑的 diag：`diag-remote`（新 exe 已就绪，可以直接跑）、`diag-sync-tasks`、`diag-webdav`、`diag-update`、`diag-desktop`；`diag-dnd` 仍标记「别跑」，先改成只用自建临时目录。**跑会写云盘的脚本之前先告诉用户**，写操作只落 `/cirrus-test/`。
 
 ## 第 3 轮：账号登录网页
 
