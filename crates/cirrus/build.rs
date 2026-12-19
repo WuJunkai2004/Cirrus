@@ -62,9 +62,19 @@ END
         println!("cargo:warning=无法写出资源脚本，exe 将不带图标：{e}");
         return;
     }
-    // 图标是锦上添花：嵌不上也不该让构建失败，只告警。
-    let embedded = embed_resource::compile(&rc_path, embed_resource::NONE).manifest_optional();
+    embed(&rc_path);
+}
+
+/// 图标是锦上添花：嵌不上也不该让构建失败，只告警。
+#[cfg(target_os = "windows")]
+fn embed(rc_path: &Path) {
+    let embedded = embed_resource::compile(rc_path, embed_resource::NONE).manifest_optional();
     if let Err(e) = embedded {
         println!("cargo:warning=exe 未能嵌入图标资源：{e:?}");
     }
 }
+
+/// `embed-resource` 是 Windows 专属的 build 依赖，别的平台上那个 crate 不存在；
+/// 构建脚本对所有平台都要编得过，调用点跟着门控。
+#[cfg(not(target_os = "windows"))]
+fn embed(_rc_path: &Path) {}

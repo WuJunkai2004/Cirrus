@@ -6,6 +6,7 @@
 /// 单实例：探测首选端口上是否已有 Cirrus 实例，并通知它打开窗口 / 退出。
 pub(crate) mod instance;
 mod progress;
+#[cfg(target_os = "windows")]
 mod shortcut;
 
 #[cfg(target_os = "windows")]
@@ -101,12 +102,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static APP_SHORTCUT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 /// 是否已安装为应用（开始菜单里有指向浏览器应用模式启动器的
-/// `Cirrus.lnk`，判定规则见 [`shortcut`]）。
+/// `Cirrus.lnk`，判定规则见 Windows 专属的 `shortcut` 模块）。
 pub fn app_installed() -> bool {
     APP_SHORTCUT.read().unwrap().is_some()
 }
 
 /// 重新搜索 PWA 快捷方式并写入缓存；返回找到的路径。
+#[cfg(target_os = "windows")]
 async fn refresh_app_shortcut() -> Option<PathBuf> {
     let roots = shortcut::search_roots();
     let found = tokio::task::spawn_blocking(move || shortcut::find_app_shortcut(&roots))
@@ -115,6 +117,12 @@ async fn refresh_app_shortcut() -> Option<PathBuf> {
         .flatten();
     *APP_SHORTCUT.write().unwrap() = found.clone();
     found
+}
+
+/// 其它平台没有 `.lnk`，不存在「已安装为应用」，缓存恒为空。
+#[cfg(not(target_os = "windows"))]
+async fn refresh_app_shortcut() -> Option<PathBuf> {
+    None
 }
 
 /// 启动时后台预热一次快捷方式搜索，让 `app_installed` 尽早可用。
@@ -126,7 +134,7 @@ pub fn prewarm_app_shortcut() {
 /// 已运行的窗口），否则一律退回默认浏览器，不报错。返回打开方式
 /// （`app` / `browser`）。
 ///
-/// 这里只会启动 [`shortcut::find_app_shortcut`] 认可的快捷方式——绝不
+/// 这里只会启动 `shortcut::find_app_shortcut` 认可的快捷方式——绝不
 /// 包括指向本程序 exe 的自启项，因此不存在「拉起第二个实例、单实例
 /// 逻辑又反过来请求本实例开窗」的循环。
 pub async fn open_window(state: &AppState) -> &'static str {
@@ -197,8 +205,15 @@ pub fn autostart_supported() -> bool {
 }
 
 /// 只做「开机自启」的快捷方式副作用（不落盘设置）。
+#[cfg(target_os = "windows")]
 pub async fn set_autostart(enable: bool) -> Result<(), String> {
     shortcut::set_autostart(enable).await
+}
+
+/// 其它平台不支持（[`autostart_supported`] 为 false，正常到不了这里）。
+#[cfg(not(target_os = "windows"))]
+pub async fn set_autostart(_enable: bool) -> Result<(), String> {
+    Err("当前平台不支持开机自启".into())
 }
 
 /// 托盘勾选「开机自启」：更新快捷方式 + 落盘设置 + 同步勾选状态。

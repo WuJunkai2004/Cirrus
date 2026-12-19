@@ -41,9 +41,15 @@ bytes = "1.12.2"
 dav-server = { version = "0.12.0", default-features = false, features = ["proppatch"] }
 argon2 = "0.6.0"
 base64 = "0.23.1"
-tray-icon = "0.24.2"
-rfd = "0.17.2"
+# 系统选择器。Linux 走 XDG portal（纯 Rust、不依赖 GTK）；默认特性里的 wayland 会动态链接
+# 系统 libwayland-client，musl 就做不成静态链接，关掉（它只在 Linux 上有依赖，其它平台无差别）
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 notify = "8.2.2"
+
+# 仅 Windows：托盘、快捷方式、对话框挂到主窗口（用它们的模块也按 target_os 门控）。
+# tray-icon 在 Linux / macOS 上会拉 GTK / libappindicator / objc，而这些平台没有托盘
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.24.2"
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_FileSystem"] }
 raw-window-handle = "0.6"
 
