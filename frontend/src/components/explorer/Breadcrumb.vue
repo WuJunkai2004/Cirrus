@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronRight, HardDrive } from 'lucide-vue-next'
 import { dragPayload, invalidInto, sameDir } from '../../utils/dnd'
 import { useLabelsStore } from '../../stores/labels'
+import { useSessionStore } from '../../stores/session'
+import { basename } from '../../utils/path'
 
 const props = defineProps<{ path: string }>()
 const emit = defineEmits<{
@@ -12,6 +14,7 @@ const emit = defineEmits<{
 }>()
 
 const labels = useLabelsStore()
+const session = useSessionStore()
 
 // ---------- 内部拖拽落点 ----------
 const dropSeg = ref<string | null>(null)
@@ -44,10 +47,15 @@ interface Segment {
 }
 
 const segments = computed<Segment[]>(() => {
-  const out: Segment[] = [{ name: '根目录', path: '/' }]
-  if (props.path === '/' || !props.path) return out
-  const parts = props.path.replace(/^\//, '').split('/').filter(Boolean)
-  let acc = ''
+  // 账号会话限定根文件夹：首段是根文件夹本身（名字 = 路径最后一段），整个可见范围从它开始
+  const out: Segment[] = [session.scoped
+    ? { name: basename(session.root), path: session.root }
+    : { name: '根目录', path: '/' }]
+  const base = session.scoped ? session.root : ''
+  if (props.path === base || !props.path) return out
+  const rest = props.path.startsWith(base) ? props.path.slice(base.length) : props.path
+  const parts = rest.replace(/^\//, '').split('/').filter(Boolean)
+  let acc = base
   for (const p of parts) {
     acc += `/${p}`
     out.push({ name: p, path: acc })

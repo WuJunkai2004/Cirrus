@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { uid } from '../utils/format'
-import { basename, parentPath } from '../utils/path'
+import { basename, isInRoot, parentPath } from '../utils/path'
+import { useSessionStore } from './session'
 
 /** 每 pane 的文件浏览视图状态 */
 export interface FileViewState {
@@ -165,7 +166,8 @@ export const useTabsStore = defineStore('tabs', {
         if (typeof raw === 'string' && raw.startsWith('/')) path = raw
         kind = 'files'
       }
-      const tab: Tab = { id: uid(), kind, pane: makeLeaf(path), trail: [kind], trailIndex: 0 }
+      // 新标签页的起始路径：账号会话限定根文件夹时从根开始，恢复的越界路径也一并收敛
+      const tab: Tab = { id: uid(), kind, pane: makeLeaf(this.clampToRoot(path || '/')), trail: [kind], trailIndex: 0 }
       this.tabs.push(tab)
       this.activeTabId = tab.id
       this.focusedPane[tab.id] = firstLeafView(tab.pane).id
@@ -197,6 +199,11 @@ export const useTabsStore = defineStore('tabs', {
       }
       this.scheduleSaveSession()
       return this.focusedPane[tab.id] ?? ''
+    },
+    /** 把路径收敛到可见范围（根文件夹）之内：根之外的一律回到根（本机 / 主人恒原样） */
+    clampToRoot(path: string): string {
+      const session = useSessionStore()
+      return isInRoot(session.root, path) ? path : session.root
     },
     closeTab(id: string) {
       const idx = this.tabs.findIndex((t) => t.id === id)
@@ -287,7 +294,8 @@ export const useTabsStore = defineStore('tabs', {
     navigate(paneId: string, path: string) {
       const v = this.findView(paneId)
       if (!v) return
-      const target = path || '/'
+      // 账号会话限定根文件夹：根之外的路径一律收敛到根（后端对这些路径一律 403）
+      const target = this.clampToRoot(path || '/')
       if (target === v.path) return
       v.path = target
       // 新的目录浏览会丢掉页面轨迹上的「前进」分支（同浏览器：去了新地方就回不到原来的前进目标）
@@ -338,8 +346,14 @@ export const useTabsStore = defineStore('tabs', {
     goUp(paneId: string) {
       const v = this.findView(paneId)
       if (!v) return
+      // 账号会话限定根文件夹：上级在根文件夹处停住
+      const session = useSessionStore()
+      const floor = session.scoped ? session.root : '/'
+      if (v.path === floor) return
       const parent = parentPath(v.path)
-      if (parent !== v.path) this.navigate(paneId, parent)
+      if (parent === v.path) return
+      if (!isInRoot(floor, parent)) return
+      this.navigate(paneId, parent)
     },
     setSort(paneId: string, key: FileViewState['sortKey'], asc?: boolean) {
       const v = this.findView(paneId)
@@ -374,10 +388,44 @@ export const useTabsStore = defineStore('tabs', {
     recentDirs(): string[] {
       try {
         const arr: unknown = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? '[]')
-        return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : []
+        const session = useSessionStore()
+        return Array.isArray(arr)
+          ? arr.filter((x): x is string => typeof x === 'string' && isInRoot(session.root, x))
+          : []
       } catch {
         return []
       }
+    },
+
+    // ---------- 账号会话的可见范围收敛 ----------
+    /**
+     * 会话信息就位（session.adopt，发生在 restoreSession 之后）后调用：
+     * 所有标签页里被隐藏的页面（同步 / 设置 / 无管理权限的回收站）回落到文件页、
+     * 页面轨迹同步剔除；所有窗格的当前路径、目录历史里落在根文件夹之外的收敛到根
+     * （后端对这些路径一律 403，不能让界面停在一个必然报错的目录）。
+     * 本机 / 主人会话直接返回，界面零变化。可重复调用（幂等）。
+     */
+    convergeToRoot() {
+      const session = useSessionStore()
+      if (session.isOwner) return
+      const root = session.root
+      for (const tab of this.tabs) {
+        if (!session.kindVisible(tab.kind)) tab.kind = 'files'
+        const kept = tab.trail.filter((k) => session.kindVisible(k))
+        tab.trail = kept.length ? kept : ['files']
+        if (!tab.trail.includes(tab.kind)) tab.trail.push(tab.kind)
+        tab.trailIndex = tab.trail.lastIndexOf(tab.kind)
+        for (const v of allLeafViews(tab.pane)) {
+          if (!isInRoot(root, v.path)) v.path = root
+          const hist = v.history.filter((h) => isInRoot(root, h))
+          if (!hist.includes(v.path)) hist.push(v.path)
+          v.history = hist
+          v.hIndex = v.history.indexOf(v.path)
+          v.selection = []
+          v.search = ''
+        }
+      }
+      this.scheduleSaveSession()
     },
 
     // ---------- 会话持久化（记住上次位置） ----------

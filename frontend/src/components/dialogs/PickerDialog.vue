@@ -4,16 +4,24 @@ import { ChevronRight, FolderOpen, FolderPlus, HardDrive } from 'lucide-vue-next
 import { filesApi } from '../../api/files'
 import type { FileItem } from '../../api/types'
 import { useDialogsStore, type PickerRequest } from '../../stores/dialogs'
+import { useSessionStore } from '../../stores/session'
 import { useToastStore } from '../../stores/toast'
+import { basename, isInRoot } from '../../utils/path'
 import GlassModal from '../common/GlassModal.vue'
 
 const props = defineProps<{ req: PickerRequest }>()
 
 const dialogs = useDialogsStore()
+const session = useSessionStore()
 const toast = useToastStore()
 
-/** 当前目录：面包屑 / 底部路径 / 「选择此目录」的默认值都跟随它 */
-const dir = ref(props.req.initial ?? '/')
+/** 导航下限：账号会话限定根文件夹时到根停住，目标只能落在根之内（本机 / 主人为 `/`） */
+const floor = computed(() => (session.scoped ? session.root : '/'))
+
+/** 当前目录：起始值在根之外（或缺失）时收敛到根；面包屑 / 底部路径 / 「选择此目录」的默认值都跟随它 */
+const dir = ref(
+  props.req.initial && isInRoot(floor.value, props.req.initial) ? props.req.initial : floor.value,
+)
 /**
  * entries 实际所属的目录。行条目的完整路径一律按它拼：加载期间 dir 已指向新目标，
  * 两者会短暂不一致（与 FileView 的 entriesDir 同一思路）
@@ -33,9 +41,15 @@ let loadSeq = 0
 const dirs = computed(() => entries.value.filter((e) => e.kind === 'dir'))
 
 const crumbs = computed(() => {
-  const out: Array<{ name: string; path: string }> = [{ name: '根目录', path: '/' }]
-  const parts = dir.value.replace(/^\//, '').split('/').filter(Boolean)
-  let acc = ''
+  // 账号会话限定根文件夹：首段是根文件夹本身（名字 = 路径最后一段），整个可见范围从它开始
+  const out: Array<{ name: string; path: string }> = [session.scoped
+    ? { name: basename(session.root), path: session.root }
+    : { name: '根目录', path: '/' }]
+  const base = floor.value
+  if (dir.value === base || !dir.value) return out
+  const rest = dir.value.startsWith(base) ? dir.value.slice(base.length) : dir.value
+  const parts = rest.replace(/^\//, '').split('/').filter(Boolean)
+  let acc = base
   for (const p of parts) {
     acc += `/${p}`
     out.push({ name: p, path: acc })
@@ -84,9 +98,11 @@ function enter(item: FileItem) {
 }
 
 function up() {
-  if (dir.value === '/') return
+  // 上级在可见范围的下限（根文件夹）处停住
+  if (dir.value === floor.value) return
   const idx = dir.value.lastIndexOf('/')
-  void goTo(idx <= 0 ? '/' : dir.value.slice(0, idx))
+  const parent = idx <= 0 ? '/' : dir.value.slice(0, idx)
+  void goTo(isInRoot(floor.value, parent) ? parent : floor.value)
 }
 
 async function createFolder() {
@@ -124,7 +140,7 @@ onMounted(() => {
     <div class="flex min-h-0 flex-col gap-3">
       <!-- 面包屑 + 上级 -->
       <div class="flex items-center gap-1 rounded-[0.625rem] bg-base-content/3 px-1 py-0.5">
-        <button class="icon-btn h-7 w-7" title="上级目录" :disabled="dir === '/'" @click="up">
+        <button class="icon-btn h-7 w-7" title="上级目录" :disabled="dir === floor" @click="up">
           <FolderOpen :size="15" />
         </button>
         <div class="no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto">

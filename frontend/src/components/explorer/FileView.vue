@@ -34,6 +34,7 @@ import { useDialogsStore, type ConfirmRequest } from '../../stores/dialogs'
 import { useDirsStore } from '../../stores/dirs'
 import { useLabelsStore } from '../../stores/labels'
 import { usePinsStore } from '../../stores/pins'
+import { useSessionStore } from '../../stores/session'
 import { useTabsStore, type FileViewState } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
@@ -76,6 +77,12 @@ const ctx = useContextMenuStore()
 const clip = useClipStore()
 const labels = useLabelsStore()
 const pins = usePinsStore()
+const session = useSessionStore()
+
+/** 写操作（新建 / 重命名 / 删除 / 剪切 / 复制 / 粘贴 / 内部拖拽）：没有 web-manage 的账号会话入口全部隐藏 */
+const canManage = computed(() => session.can('web-manage'))
+/** 浏览器上传（拖放文件 / 系统剪贴板文件 / 上传入口）：没有 web-upload 的账号会话全部隐藏 */
+const canUpload = computed(() => session.can('web-upload'))
 
 // ---------- 数据加载（stale-while-revalidate：有缓存瞬间上屏，后台刷新） ----------
 const entries = ref<FileItem[]>([])
@@ -654,11 +661,18 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
       : []),
     ...(pinItem ? [pinItem] : []),
     ...(colorItem ? [colorItem] : []),
-    menuDivider(),
-    menuItem('剪切', Scissors, () => clip.cut(dir, targets.map((t) => t.name))),
-    menuItem('复制', Copy, () => clip.copy(dir, targets.map((t) => t.name))),
-    menuItem('重命名', Pencil, single ? () => renameItem(single) : undefined, { disabled: targets.length !== 1 }),
-    menuItem('删除', Trash2, () => deleteItems(targets), { danger: true }),
+    // 剪切 / 复制 / 重命名 / 删除是写操作：没有管理权限的账号会话整组不出现
+    ...(canManage.value
+      ? [
+          menuDivider(),
+          menuItem('剪切', Scissors, () => clip.cut(dir, targets.map((t) => t.name))),
+          menuItem('复制', Copy, () => clip.copy(dir, targets.map((t) => t.name))),
+          menuItem('重命名', Pencil, single ? () => renameItem(single) : undefined, {
+            disabled: targets.length !== 1,
+          }),
+          menuItem('删除', Trash2, () => deleteItems(targets), { danger: true }),
+        ]
+      : []),
     menuDivider(),
     menuItem('属性', Info, single ? () => dialogs.open({ kind: 'props', item: single, path: full }) : undefined, {
       disabled: !single,
@@ -674,21 +688,29 @@ function buildItemMenu(targets: FileItem[]): MenuItem[] {
 
 function buildBlankMenu(): MenuItem[] {
   const s = props.state
-  return [
-    menuItem('粘贴', ClipboardPaste, () => void pasteFromClip(), { disabled: !canPaste.value }),
-    menuItem('粘贴上传', ClipboardPaste, () => void pasteFromSystemClipboard()),
-    menuDivider(),
-    menuSubmenu('新建', FolderPlus, [
-      menuItem('文件夹', FolderPlus, newFolder),
-      // 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现
-      ...(!isRemoteSession
-        ? [
-            menuItem('上传文件', HardDriveUpload, () => void pickAndUploadFiles()),
-            menuItem('上传文件夹', FolderOpen, () => void pickAndUploadFolder()),
-          ]
-        : []),
-    ]),
-    menuDivider(),
+  const items: MenuItem[] = []
+  // 粘贴（内部剪贴板）是写操作；粘贴上传（系统剪贴板文件）是上传，各自按权限出现
+  if (canManage.value) {
+    items.push(menuItem('粘贴', ClipboardPaste, () => void pasteFromClip(), { disabled: !canPaste.value }))
+  }
+  if (canUpload.value) {
+    items.push(menuItem('粘贴上传', ClipboardPaste, () => void pasteFromSystemClipboard()))
+  }
+  const newChildren: MenuItem[] = [
+    ...(canManage.value ? [menuItem('文件夹', FolderPlus, newFolder)] : []),
+    // 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现
+    ...(!isRemoteSession && canUpload.value
+      ? [
+          menuItem('上传文件', HardDriveUpload, () => void pickAndUploadFiles()),
+          menuItem('上传文件夹', FolderOpen, () => void pickAndUploadFolder()),
+        ]
+      : []),
+  ]
+  if (newChildren.length) {
+    items.push(menuDivider(), menuSubmenu('新建', FolderPlus, newChildren))
+  }
+  if (items.length) items.push(menuDivider())
+  items.push(
     menuSubmenu('排序', ArrowUpDown, [
       menuItem('名称', null, () => tabs.setSort(s.id, 'name'), { checked: s.sortKey === 'name' }),
       menuItem('大小', null, () => tabs.setSort(s.id, 'size'), { checked: s.sortKey === 'size' }),
@@ -704,7 +726,8 @@ function buildBlankMenu(): MenuItem[] {
     menuDivider(),
     menuItem('全部选中', null, selectAll),
     menuItem('刷新', RefreshCw, () => void load()),
-  ]
+  )
+  return items
 }
 
 // ---------- 上传 ----------
@@ -762,12 +785,16 @@ async function startUpload(list: UploadEntry[], force: boolean) {
 
 function onDragOver(e: DragEvent) {
   if (dragPayload()) {
+    // 内部拖拽（移动/复制）是写操作：没有管理权限时不作落点
+    if (!canManage.value) return
     // 内部拖拽：整块内容区可作落点（空白 = 移动/复制到当前目录）
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'
     return
   }
   if (dragHasFiles(e)) {
+    // 外部文件拖放上传需要 web-upload
+    if (!canUpload.value) return
     e.preventDefault()
     dragging.value = true
   }
@@ -781,9 +808,10 @@ function onDrop(e: DragEvent) {
   if (!dt) return
   e.preventDefault()
   if (dragPayload()) {
-    void performDragInto(props.state.path, e)
+    if (canManage.value) void performDragInto(props.state.path, e)
     return
   }
+  if (!canUpload.value) return
   void collectDroppedFiles(dt).then((list) => {
     if (list.length) void startUpload(list, false)
   })
@@ -835,9 +863,11 @@ function onWindowPaste(e: ClipboardEvent) {
   const files = Array.from(dt.files ?? [])
   const text = (dt.getData('text/plain') ?? '').trim()
   // 本机路径上传只在本机会话可用：远程会话里像本机路径的文本不算可上传内容
-  const pathText = !isRemoteSession && !!text && looksLikeLocalPath(text)
+  const pathText = !isRemoteSession && canUpload.value && !!text && looksLikeLocalPath(text)
   // 系统剪贴板没有可上传内容时不拦，留给内部剪贴板兜底（armInternalPaste）
   if (!files.length && !pathText) return
+  // 上传分支需要 web-upload：没有权限时不处理（内部剪贴板兜底自行判断 web-manage）
+  if (!canUpload.value) return
   pastePending = false
   const active = document.activeElement
   if (
@@ -874,6 +904,8 @@ function armInternalPaste() {
   window.setTimeout(() => {
     if (!pastePending) return
     pastePending = false
+    // 内部剪贴板粘贴是写操作
+    if (!canManage.value) return
     void pasteFromClip()
   }, 150)
 }
@@ -904,9 +936,12 @@ function onKeydown(e: KeyboardEvent) {
         selectAll()
         break
       case 'c':
+        // 内部剪贴板复制是写操作的前半段（与剪切 / 粘贴同属 web-manage）
+        if (!canManage.value) break
         copySelection()
         break
       case 'x':
+        if (!canManage.value) break
         cutSelection()
         break
       case 'v':
@@ -932,6 +967,7 @@ function onKeydown(e: KeyboardEvent) {
       props.state.selection = []
       break
     case 'F2':
+      if (!canManage.value) break
       renameSelection()
       break
     case 'F5':
@@ -939,6 +975,7 @@ function onKeydown(e: KeyboardEvent) {
       void load()
       break
     case 'Delete':
+      if (!canManage.value) break
       e.preventDefault()
       deleteSelection()
       break

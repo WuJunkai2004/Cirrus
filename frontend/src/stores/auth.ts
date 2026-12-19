@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { authApi } from '../api/auth'
 import type { AuthStatus } from '../api/types'
+import { useSessionStore } from './session'
 import { useToastStore } from './toast'
 
 type LoadState = 'loading' | 'ready' | 'error'
@@ -38,6 +39,8 @@ export const useAuthStore = defineStore('auth', {
       if (!silent) this.state = 'loading'
       try {
         this.status = await authApi.status()
+        // 会话身份交给 session store：旧后端没有 session 字段时传 null（当作全权限、根为 /）
+        useSessionStore().adopt(this.status.session ?? null)
         if (!silent) this.state = 'ready'
       } catch {
         if (!silent) this.state = 'error'

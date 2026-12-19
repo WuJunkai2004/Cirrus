@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import Dropdown from '../common/Dropdown.vue'
+import { useSessionStore } from '../../stores/session'
 import { isRemoteSession } from '../../utils/remote'
 
 const props = defineProps<{
@@ -36,6 +37,15 @@ const props = defineProps<{
   sortAsc: boolean
   viewMode: 'grid' | 'list'
 }>()
+
+const session = useSessionStore()
+
+/** 写操作（新建文件夹 / 剪切 / 复制 / 粘贴 / 重命名 / 删除）：没有 web-manage 的账号会话整组隐藏 */
+const canManage = computed(() => session.can('web-manage'))
+/** 上传：没有 web-upload 的账号会话隐藏上传入口（内部剪贴板粘贴只跟 web-manage 走） */
+const canUpload = computed(() => session.can('web-upload'))
+/** 「新建」下拉还有没有内容（文件夹 = 管理；上传文件 / 文件夹 = 上传 + 非远程会话） */
+const hasNew = computed(() => canManage.value || (canUpload.value && !isRemoteSession))
 
 // 只上报意图不执行：具体动作都在 FileView 里
 const emit = defineEmits<{
@@ -118,6 +128,8 @@ watch(
   () => props.solo,
   () => void relayout(),
 )
+// 权限就位（状态接口返回 session）改变项列表，容器宽度可能没变，同样要手动重排
+watch([hasNew, canManage], () => void relayout())
 
 /** 菜单面板 Teleport 到 body：点下菜单项时拦住焦点转移，键盘焦点全程留在窗格根 */
 function preventFocus(e: MouseEvent) {
@@ -136,8 +148,8 @@ function preventFocus(e: MouseEvent) {
     @mousedown.capture="preventFocus"
   >
     <div class="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
-      <!-- 新建 -->
-      <Dropdown panel-class="min-w-36" data-cb-item="new" data-cb-keep>
+      <!-- 新建（写操作 + 上传入口，按权限隐藏；下拉空了整组连同分隔线一起不出现） -->
+      <Dropdown v-if="hasNew" panel-class="min-w-36" data-cb-item="new" data-cb-keep>
         <template #trigger>
           <button class="cb-btn" title="新建">
             <FolderPlus :size="15" />
@@ -146,12 +158,12 @@ function preventFocus(e: MouseEvent) {
           </button>
         </template>
         <div class="contents" @mousedown.capture="preventFocus">
-          <button class="menu-item" @click="emit('newFolder')">
+          <button v-if="canManage" class="menu-item" @click="emit('newFolder')">
             <FolderPlus :size="15" class="opacity-70" />
             文件夹
           </button>
           <!-- 上传文件 / 上传文件夹走系统选择器（弹到主机桌面），远程会话里直接不出现 -->
-          <template v-if="!isRemoteSession">
+          <template v-if="canUpload && !isRemoteSession">
             <button class="menu-item" @click="emit('uploadFile')">
               <HardDriveUpload :size="15" class="opacity-70" />
               上传文件
@@ -164,31 +176,33 @@ function preventFocus(e: MouseEvent) {
         </div>
       </Dropdown>
 
-      <div class="cb-sep" data-cb-item="sep" />
+      <div v-if="hasNew" class="cb-sep" data-cb-item="sep" />
 
-      <!-- 剪贴板 / 编辑 -->
-      <button class="cb-btn" data-cb-item="cut" title="剪切" :disabled="selCount === 0" @click="emit('cut')">
-        <Scissors :size="15" />
-        <span class="cb-label">剪切</span>
-      </button>
-      <button class="cb-btn" data-cb-item="copy" title="复制" :disabled="selCount === 0" @click="emit('copy')">
-        <Copy :size="15" />
-        <span class="cb-label">复制</span>
-      </button>
-      <button class="cb-btn" data-cb-item="paste" title="粘贴" :disabled="!canPaste" @click="emit('paste')">
-        <ClipboardPaste :size="15" />
-        <span class="cb-label">粘贴</span>
-      </button>
-      <button class="cb-btn" data-cb-item="rename" title="重命名" :disabled="selCount !== 1" @click="emit('rename')">
-        <Pencil :size="15" />
-        <span class="cb-label">重命名</span>
-      </button>
-      <button class="cb-btn" data-cb-item="delete" title="删除" :disabled="selCount === 0" @click="emit('delete')">
-        <Trash2 :size="15" />
-        <span class="cb-label">删除</span>
-      </button>
+      <!-- 剪贴板 / 编辑（写操作，按权限隐藏） -->
+      <template v-if="canManage">
+        <button class="cb-btn" data-cb-item="cut" title="剪切" :disabled="selCount === 0" @click="emit('cut')">
+          <Scissors :size="15" />
+          <span class="cb-label">剪切</span>
+        </button>
+        <button class="cb-btn" data-cb-item="copy" title="复制" :disabled="selCount === 0" @click="emit('copy')">
+          <Copy :size="15" />
+          <span class="cb-label">复制</span>
+        </button>
+        <button class="cb-btn" data-cb-item="paste" title="粘贴" :disabled="!canPaste" @click="emit('paste')">
+          <ClipboardPaste :size="15" />
+          <span class="cb-label">粘贴</span>
+        </button>
+        <button class="cb-btn" data-cb-item="rename" title="重命名" :disabled="selCount !== 1" @click="emit('rename')">
+          <Pencil :size="15" />
+          <span class="cb-label">重命名</span>
+        </button>
+        <button class="cb-btn" data-cb-item="delete" title="删除" :disabled="selCount === 0" @click="emit('delete')">
+          <Trash2 :size="15" />
+          <span class="cb-label">删除</span>
+        </button>
+      </template>
 
-      <div class="cb-sep" data-cb-item="sep" />
+      <div v-if="canManage" class="cb-sep" data-cb-item="sep" />
 
       <!-- 排序 -->
       <Dropdown align="right" panel-class="min-w-40" data-cb-item="sort" data-cb-keep>

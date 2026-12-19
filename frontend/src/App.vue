@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { Plus } from 'lucide-vue-next'
 import { startAppUpdate } from './composables/useAppUpdate'
 import { startTransferNotify } from './composables/useTransferNotify'
 import { useAuthStore } from './stores/auth'
+import { useSessionStore } from './stores/session'
 import { useSettingsStore } from './stores/settings'
 import { useTabsStore } from './stores/tabs'
 import { useToastStore } from './stores/toast'
@@ -30,6 +31,7 @@ import TransferView from './components/views/TransferView.vue'
 const ui = useUiStore()
 const settings = useSettingsStore()
 const auth = useAuthStore()
+const session = useSessionStore()
 const transfer = useTransferStore()
 const tabs = useTabsStore()
 const toast = useToastStore()
@@ -37,6 +39,13 @@ const toast = useToastStore()
 /** 当前标签页显示的页面（没有标签页时为 null） */
 const kind = computed(() => tabs.activeKind)
 const isFiles = computed(() => kind.value === 'files')
+
+// 账号会话：状态接口回来（session.adopt，发生在 restoreSession 之后）才能知道身份，
+// 这里响应式地把被隐藏的页面与根文件夹之外的路径收敛掉；本机 / 主人会话 converge 内部直接返回
+watch(
+  () => session.info,
+  () => tabs.convergeToRoot(),
+)
 
 onMounted(() => {
   settings.init()

@@ -1,12 +1,18 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Search } from 'lucide-vue-next'
+import { useSessionStore } from '../../stores/session'
 import HeaderRow from '../titlebar/HeaderRow.vue'
 import NavButtons from '../titlebar/NavButtons.vue'
 import { provideCrumbEdit, provideSearchFocus, type PaneChrome } from './paneChrome'
 import Breadcrumb from './Breadcrumb.vue'
 
 defineProps<{ chrome: PaneChrome }>()
+
+const session = useSessionStore()
+
+/** 上级的下限：账号会话限定根文件夹时在根处停住（本机 / 主人为 `/`） */
+const floor = computed(() => (session.scoped ? session.root : '/'))
 
 const breadcrumbRef = ref<InstanceType<typeof Breadcrumb> | null>(null)
 const searchEl = ref<HTMLInputElement | null>(null)
@@ -32,7 +38,7 @@ onBeforeUnmount(() => {
       <NavButtons
         :can-back="chrome.canBack"
         :can-forward="chrome.canForward"
-        :can-up="chrome.state.path !== '/'"
+        :can-up="chrome.state.path !== floor"
         @back="chrome.back()"
         @forward="chrome.forward()"
         @up="chrome.up()"

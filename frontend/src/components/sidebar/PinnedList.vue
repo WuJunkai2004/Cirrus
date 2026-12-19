@@ -4,15 +4,22 @@ import { ArrowDown, ArrowUp, FolderOpen, PinOff } from 'lucide-vue-next'
 import { useContextMenuStore } from '../../stores/context'
 import { useLabelsStore } from '../../stores/labels'
 import { usePinsStore } from '../../stores/pins'
+import { useSessionStore } from '../../stores/session'
 import { useTabsStore } from '../../stores/tabs'
 import { menuDivider, menuItem } from '../../utils/menu'
-import { basename } from '../../utils/path'
+import { basename, isInRoot } from '../../utils/path'
 import KindIcon from '../explorer/KindIcon.vue'
 
 const pins = usePinsStore()
 const labels = useLabelsStore()
+const session = useSessionStore()
 const tabs = useTabsStore()
 const ctx = useContextMenuStore()
+
+/** 只显示根文件夹内的固定项（账号会话限定可见范围；本机 / 主人恒原样） */
+const visible = computed(() =>
+  session.scoped ? pins.list.filter((p) => isInRoot(session.root, p)) : pins.list,
+)
 
 /** 当前标签聚焦窗格的路径（高亮判断用）；当前标签不是文件页时不高亮 */
 const activePath = computed(() => {
@@ -45,7 +52,10 @@ function focusPaneRoot(paneId: string) {
   })
 }
 
-function onItemMenu(e: MouseEvent, index: number, path: string) {
+function onItemMenu(e: MouseEvent, path: string) {
+  // 固定项可能被根文件夹限定过滤（显示下标 ≠ 存储下标），一律按路径反查
+  const index = pins.list.indexOf(path)
+  if (index === -1) return
   ctx.show(e, [
     menuItem('打开', FolderOpen, () => open(path)),
     menuDivider(),
@@ -60,20 +70,20 @@ function onItemMenu(e: MouseEvent, index: number, path: string) {
 </script>
 
 <template>
-  <!-- 无固定项时整块不渲染（含分组线） -->
-  <div v-if="pins.list.length" class="flex min-h-0 flex-1 flex-col">
+  <!-- 无固定项时整块不渲染（含分组线）；账号会话只统计根文件夹内的 -->
+  <div v-if="visible.length" class="flex min-h-0 flex-1 flex-col">
     <!-- 分组线：主导航与固定项之间只画一条细线、不放文字。横贯侧栏全宽：
          侧栏有 p-2 内边距，用负水平外边距把线顶到侧栏左右边缘，上下各留 6px -->
     <div class="-mx-2 my-1.5 h-px shrink-0 bg-base-border" />
     <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
       <button
-        v-for="(path, i) in pins.list"
+        v-for="path in visible"
         :key="path"
         class="nav-item"
         :class="{ active: isActive(path) }"
         :title="path"
         @click="open(path)"
-        @contextmenu="onItemMenu($event, i, path)"
+        @contextmenu="onItemMenu($event, path)"
       >
         <span class="nav-icon">
           <KindIcon

@@ -7,6 +7,7 @@ import { formatBytes, formatShortTime } from '../../utils/format'
 import { joinPath } from '../../utils/path'
 import { useClipStore } from '../../stores/clip'
 import { useLabelsStore } from '../../stores/labels'
+import { useSessionStore } from '../../stores/session'
 import KindIcon from './KindIcon.vue'
 
 const props = defineProps<{
@@ -19,6 +20,7 @@ const props = defineProps<{
 
 const labels = useLabelsStore()
 const clip = useClipStore()
+const session = useSessionStore()
 
 const emit = defineEmits<{
   itemClick: [e: MouseEvent, item: FileItem, index: number]
@@ -42,6 +44,11 @@ function headClass(key: 'name' | 'size' | 'modified'): string {
 const dropTarget = ref<string | null>(null)
 
 function onItemDragStart(e: DragEvent, item: FileItem) {
+  // 内部拖拽（移动/复制）是写操作：没有管理权限的账号会话直接取消拖拽
+  if (!session.can('web-manage')) {
+    e.preventDefault()
+    return
+  }
   const names = props.selection.includes(item.name)
     ? [...props.selection]
     : [item.name]

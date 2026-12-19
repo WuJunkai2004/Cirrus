@@ -2,16 +2,18 @@
 import { computed, ref } from 'vue'
 import { ArrowLeftRight, Cloud, FolderSync, Images, Settings, Trash2, User } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
+import { useSessionStore } from '../../stores/session'
 import { clampSidebarWidth, useSettingsStore } from '../../stores/settings'
 import { useTabsStore, type TabKind } from '../../stores/tabs'
 import PinnedList from './PinnedList.vue'
 
 const auth = useAuthStore()
+const session = useSessionStore()
 const settings = useSettingsStore()
 const tabs = useTabsStore()
 
-/** 导航项 = 页面种类；点一下顶替当前标签页 */
-const items: Array<{ key: TabKind; label: string; icon: unknown }> = [
+/** 导航项 = 页面种类；点一下顶替当前标签页。账号会话按权限隐藏（同步 / 设置 / 无管理权限的回收站） */
+const allItems: Array<{ key: TabKind; label: string; icon: unknown }> = [
   { key: 'files', label: '个人云', icon: Cloud },
   { key: 'gallery', label: '图片', icon: Images },
   { key: 'transfer', label: '传输', icon: ArrowLeftRight },
@@ -19,6 +21,7 @@ const items: Array<{ key: TabKind; label: string; icon: unknown }> = [
   { key: 'recycle', label: '回收站', icon: Trash2 },
   { key: 'settings', label: '设置', icon: Settings },
 ]
+const items = computed(() => allItems.filter((it) => session.kindVisible(it.key)))
 
 /** 当前标签页显示的页面：哪个导航项高亮 */
 const activeKind = computed(() => tabs.activeKind)
@@ -82,8 +85,9 @@ function onResizeEnd() {
     <!-- 固定项列表（无固定项不渲染） -->
     <PinnedList />
 
-    <!-- 底部账号按钮：外框与导航项一致（同行高同内边距），头像圆心对齐图标列 -->
+    <!-- 底部账号按钮：进设置页（139 登录 / 退出）。账号会话没有设置页，整个按钮不出现 -->
     <button
+      v-if="!session.isAccount"
       class="nav-item mt-auto"
       :class="{ active: activeKind === 'settings' }"
       :title="auth.account"

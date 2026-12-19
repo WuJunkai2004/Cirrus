@@ -18,6 +18,18 @@ export function basename(p: string): string {
   return idx === -1 ? trimmed : trimmed.slice(idx + 1)
 }
 
+/**
+ * path 是否落在 root 之内（含 root 本身）。按 `/` 切段比较：`/相册` 不算包含 `/相册2`，
+ * 尾斜杠不影响；root 为 `/`（或空）时恒真。云端路径保持绝对形态，不改写成相对路径。
+ */
+export function isInRoot(root: string, path: string): boolean {
+  const r = (root || '/').split('/').filter(Boolean)
+  if (!r.length) return true
+  const p = (path || '/').split('/').filter(Boolean)
+  if (p.length < r.length) return false
+  return r.every((seg, i) => p[i] === seg)
+}
+
 export function extname(name: string): string {
   const i = name.lastIndexOf('.')
   return i <= 0 ? '' : name.slice(i + 1).toLowerCase()

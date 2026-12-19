@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { galleryApi } from '../api/gallery'
 import type { GalleryItem, GalleryResult } from '../api/types'
+import { useSessionStore } from './session'
 
 /** 单个月份分节（顺序沿用接口的修改时间倒序，新月份在前） */
 export interface GalleryMonth {
@@ -68,7 +69,8 @@ export const useGalleryStore = defineStore('gallery', {
       this.loading = true
       this.error = ''
       try {
-        const r: GalleryResult = await galleryApi.list('/')
+        // 账号会话的可见范围是根文件夹：与后端的强制行为保持一致（本机 / 主人 root 恒为 /）
+        const r: GalleryResult = await galleryApi.list(useSessionStore().root)
         this.items = r.items
         this.truncated = r.truncated
         this.loadedAt = Date.now()
