@@ -1,8 +1,9 @@
 // 一次性诊断：外壳布局（横幅 / 导航窗格 / 内容卡片）/ 窗格 / 侧栏固定 / 颜色标签 / 透明度 / 设置页（需后端 13900 运行）
-// 产出 verify-ui-*.png（未 gitignore，提交时别带上）；控制台输出关键几何与断言。
+// 产出 verify-ui-*.png（gitignore 内，不进仓库），默认落当前目录，可用 CIRRUS_SHOT_DIR 指到别处；控制台输出关键几何与断言。
 // 无头浏览器使用全新临时 profile，不会污染用户本机的 localStorage。
 import puppeteer from 'puppeteer-core'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 
 const CHROME_PATHS = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -12,6 +13,8 @@ const CHROME_PATHS = [
 ]
 const executablePath = process.env.CHROME_PATH ?? CHROME_PATHS.find((p) => existsSync(p))
 const DIR = process.env.CIRRUS_DIR ?? '/手机图片'
+const SHOTS = process.env.CIRRUS_SHOT_DIR ?? '.'
+mkdirSync(SHOTS, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] })
@@ -107,7 +110,7 @@ try {
   )
   check('窗格只剩内容区 + 状态条（地址行与命令栏在横幅上）', geom.paneRows?.length === 2 && geom.paneRows[0].h > 100 && geom.paneRows[1].h < 40, JSON.stringify(geom.paneRows))
   check('目录条目已渲染', geom.items > 0, `${geom.items} 项`)
-  await page.screenshot({ path: 'verify-ui-1-grid.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-1-grid.png') })
 
   // ---------- 2) 文件夹右键菜单 ----------
   const menu = await page.evaluate(() => {
@@ -130,7 +133,7 @@ try {
   check('文件夹右键菜单可打开', menu.opened && menuInfo.visible)
   check('菜单含「固定到侧边栏」', menuInfo.text.includes('侧边栏'))
   check('菜单含颜色行', menuInfo.swatches > 0 || menuInfo.text.includes('颜色'), `swatches=${menuInfo.swatches}`)
-  await page.screenshot({ path: 'verify-ui-2-menu.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-2-menu.png') })
   await page.keyboard.press('Escape')
   await sleep(200)
 
@@ -163,21 +166,21 @@ try {
   const pinned = await page.evaluate(() => document.querySelector('aside')?.innerText ?? '')
   check('文件夹图标按标签着色', tinted >= 1, `${tinted} 个着色图标`)
   check('侧栏出现固定的文件夹', applied.pins ? applied.pins.every((n) => pinned.includes(n)) : false)
-  await page.screenshot({ path: 'verify-ui-3-labels-pins.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-3-labels-pins.png') })
 
   // ---------- 4) 列表视图 ----------
   await inPage((vid) => ctx.tabs.setViewMode(vid, 'list'), viewId)
   await sleep(700)
   const listTinted = await page.evaluate(() => document.querySelectorAll('.file-item svg[style*="color"]').length)
   check('列表视图同样着色', listTinted >= 1, `${listTinted} 个`)
-  await page.screenshot({ path: 'verify-ui-4-list.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-4-list.png') })
 
   // ---------- 5) 分屏（向右）----------
   await inPage((vid) => ctx.tabs.splitPane(ctx.tabs.activeTab.id, vid, 'h'), viewId)
   await sleep(3500)
   const panes = await page.evaluate(() => document.querySelectorAll('[data-file-item]').length)
   check('分屏后两个窗格都有内容', panes > 0, `${panes} 项`)
-  await page.screenshot({ path: 'verify-ui-5-split.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-5-split.png') })
   await inPage(() => {
     const tab = ctx.tabs.activeTab
     const leaves = []
@@ -194,7 +197,7 @@ try {
   await sleep(300)
   const alpha = await page.evaluate(() => document.documentElement.style.getPropertyValue('--app-glass-alpha'))
   check('透明度写入 CSS 变量', alpha.trim() === '45%', `--app-glass-alpha=${alpha}`)
-  await page.screenshot({ path: 'verify-ui-6-transparent.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-6-transparent.png') })
   await inPage(() => ctx.settings.setTransparency(20))
 
   // ---------- 7) 设置页（侧栏点击 = 顶替当前标签页）----------
@@ -210,7 +213,7 @@ try {
   check('设置页：页头在横幅里、七个面板齐全且顺序正确、没有保存按钮', settings.header.includes('设置') && settings.groups.join() === 'general,appearance,account,system,network,webdav,dav-users' && settings.saveButtons === 0, JSON.stringify(settings.groups))
   check('设置页出现透明度滑杆', settings.text.includes('透明度'))
   check('功能页的横幅也是三行（页头 + 命令栏）', settings.bannerRows === 3, `rows=${settings.bannerRows}`)
-  await page.screenshot({ path: 'verify-ui-7-settings.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-7-settings.png') })
 
   // ---------- 8) 深色主题下的文件视图 ----------
   await inPage(() => {
@@ -226,10 +229,10 @@ try {
     return { kind: tab.kind, path: n.view.path, active: tab.id === ctx.tabs.activeTabId, title: ctx.tabs.tabTitle(tab) }
   })
   check('从设置页回到文件页：标签页与目录原样恢复', restored.kind === 'files' && restored.path === DIR && restored.active, JSON.stringify(restored))
-  await page.screenshot({ path: 'verify-ui-8-dark.png' })
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-8-dark.png') })
 } catch (e) {
   console.error('脚本异常:', e)
-  await page.screenshot({ path: 'verify-ui-error.png' }).catch(() => {})
+  await page.screenshot({ path: join(SHOTS, 'verify-ui-error.png') }).catch(() => {})
 }
 
 if (errors.length) console.log('页面错误:\n  ' + errors.slice(0, 15).join('\n  '))
