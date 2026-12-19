@@ -7,7 +7,10 @@ const props = defineProps<{
   ips: string[]
   /** 白名单域名 */
   hosts: string[]
-  /** 保存请求在途：添加栏与行尾删除 × 禁用，防重入 */
+  /**
+   * 保存请求在途：「添加」与行尾删除 × 禁用，防重入。输入框刻意不禁——
+   * 浏览器会夺走被禁用输入框的焦点，加完一条就没法接着打下一条。
+   */
   disabled?: boolean
 }>()
 
@@ -140,7 +143,6 @@ function removeRow(row: { type: 'ip' | 'host'; value: string }) {
       <input
         ref="inputEl"
         :value="draft"
-        :disabled="disabled"
         type="text"
         class="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs outline-none"
         autocomplete="off"
