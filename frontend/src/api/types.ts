@@ -75,38 +75,6 @@ export type OpenResult = { ok: true; mode: 'app' | 'browser' }
 
 export interface WebdavStatus {
   enabled: boolean
-  /** 账号（登录名 + 密码 + 根文件夹 + 只读）；根文件夹为 `/` 的就是全盘账号 */
-  users: WebdavUser[]
-  /** 服务开启时可用的访问地址（恒有回环一项，「允许远程连接」开启时再追加各网卡地址）；关闭时空数组 */
-  urls: string[]
-}
-
-/** 账号的单项形态（不回传密码，只给 password_set） */
-export interface WebdavUser {
-  id: string
-  name: string
-  /** 根目录（云盘路径，`/` = 整个云盘） */
-  root: string
-  read_only: boolean
-  password_set: boolean
-}
-
-export interface WebdavUserCreateRequest {
-  name: string
-  password: string
-  /** 缺省 = `/` */
-  root?: string
-  /** 缺省 = 可写 */
-  read_only?: boolean
-}
-
-export interface WebdavUserUpdateRequest {
-  /** 省略 = 不改 */
-  name?: string
-  /** 省略 / 空串 = 不改密码 */
-  password?: string
-  root?: string
-  read_only?: boolean
 }
 
 export interface WebdavSetRequest {

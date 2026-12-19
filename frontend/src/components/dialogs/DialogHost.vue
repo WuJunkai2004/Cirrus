@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { useDialogsStore } from '../../stores/dialogs'
+import AccountDialog from './AccountDialog.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import PickerDialog from './PickerDialog.vue'
 import PreviewModal from './PreviewModal.vue'
 import PromptDialog from './PromptDialog.vue'
 import PropsDialog from './PropsDialog.vue'
 import UploadLocalDialog from './UploadLocalDialog.vue'
-import WebdavUserDialog from './WebdavUserDialog.vue'
 
 const dialogs = useDialogsStore()
 </script>
@@ -20,6 +20,6 @@ const dialogs = useDialogsStore()
     <PreviewModal v-else-if="entry.req.kind === 'preview'" :req="entry.req" />
     <PropsDialog v-else-if="entry.req.kind === 'props'" :req="entry.req" />
     <UploadLocalDialog v-else-if="entry.req.kind === 'uploadLocal'" :req="entry.req" />
-    <WebdavUserDialog v-else-if="entry.req.kind === 'webdavUser'" :req="entry.req" />
+    <AccountDialog v-else-if="entry.req.kind === 'account'" :req="entry.req" />
   </template>
 </template>

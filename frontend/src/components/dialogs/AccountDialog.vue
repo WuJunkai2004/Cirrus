@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Check, LoaderCircle } from 'lucide-vue-next'
-import { systemApi } from '../../api/system'
-import type { WebdavUserCreateRequest, WebdavUserUpdateRequest } from '../../api/types'
-import { useDialogsStore, type WebdavUserRequest } from '../../stores/dialogs'
+import { accountsApi } from '../../api/accounts'
+import type { AccountCreateRequest, AccountUpdateRequest, Permission } from '../../api/types'
+import { useDialogsStore, type AccountRequest } from '../../stores/dialogs'
 import GlassModal from '../common/GlassModal.vue'
+import PermissionCapsules from '../settings/PermissionCapsules.vue'
 
-const props = defineProps<{ req: WebdavUserRequest }>()
+const props = defineProps<{ req: AccountRequest }>()
 
 const dialogs = useDialogsStore()
 
 const saving = ref(false)
-const name = ref(props.req.user?.name ?? '')
+const name = ref(props.req.account?.name ?? '')
 const password = ref('')
-const root = ref(props.req.user?.root ?? '/')
-const readOnly = ref(props.req.user?.read_only ?? false)
+const root = ref(props.req.account?.root ?? '/')
+/** 本地编辑的权限，随「保存」一起提交；新建默认只给 WebDAV 读 */
+const permissions = ref<Permission[]>(
+  props.req.account ? [...props.req.account.permissions] : ['dav-read'],
+)
 
 /** 打开「选择云端文件夹」，叠在本对话框上面；选定后填回根文件夹 */
 function pickRoot() {
@@ -23,7 +27,7 @@ function pickRoot() {
     title: '选择云端文件夹',
     // 从已保存的根文件夹开始找（新建时是云盘根目录）：输入框里手敲的路径可能还不存在，
     // 选择器打不开一个不存在的目录
-    initial: props.req.user?.root || '/',
+    initial: props.req.account?.root || '/',
     submit: (dir) => {
       root.value = dir
     },
@@ -35,24 +39,23 @@ async function save() {
   if (saving.value) return
   saving.value = true
   try {
-    if (props.req.user) {
-      const body: WebdavUserUpdateRequest = {
+    if (props.req.account) {
+      const body: AccountUpdateRequest = {
         name: name.value.trim(),
         root: root.value.trim(),
-        read_only: readOnly.value,
+        permissions: [...permissions.value],
       }
       if (password.value) body.password = password.value
-      await systemApi.updateWebdavUser(props.req.user.id, body)
+      await accountsApi.update(props.req.account.id, body)
     } else {
-      const body: WebdavUserCreateRequest = {
+      const body: AccountCreateRequest = {
         name: name.value.trim(),
         password: password.value,
         root: root.value.trim(),
-        read_only: readOnly.value,
+        permissions: [...permissions.value],
       }
-      await systemApi.createWebdavUser(body)
+      await accountsApi.create(body)
     }
-    // 增删改会让后端重启监听（运行中时）：重拉设置刷新 running / error / urls 与列表
     await props.req.saved()
     // 收尾只关自己这一层（同 ConfirmDialog）
     dialogs.close(props.req)
@@ -65,7 +68,7 @@ async function save() {
 </script>
 
 <template>
-  <GlassModal :open="true" :title="req.user ? '编辑账号' : '添加账号'" @close="dialogs.close()">
+  <GlassModal :open="true" :title="req.account ? '编辑账号' : '添加账号'" @close="dialogs.close()">
     <div class="flex flex-col gap-3">
       <div>
         <div class="text-xs text-dim">名称</div>
@@ -87,7 +90,7 @@ async function save() {
             :disabled="saving"
           />
           <Check
-            v-if="req.user?.password_set"
+            v-if="req.account?.password_set"
             :size="14"
             class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-success"
           />
@@ -107,15 +110,12 @@ async function save() {
           </button>
         </div>
       </div>
-      <label class="flex items-center gap-2 text-xs">
-        <input
-          v-model="readOnly"
-          type="checkbox"
-          class="checkbox checkbox-sm checkbox-primary"
-          :disabled="saving"
-        />
-        只读
-      </label>
+      <div>
+        <div class="text-xs text-dim">权限</div>
+        <div class="mt-1.5">
+          <PermissionCapsules v-model="permissions" :disabled="saving" />
+        </div>
+      </div>
     </div>
     <template #footer>
       <button class="btn btn-ghost btn-sm rounded-[0.625rem]" :disabled="saving" @click="dialogs.close()">

@@ -18,7 +18,7 @@ import AccountPanel from '../settings/AccountPanel.vue'
 import SystemPanel from '../settings/SystemPanel.vue'
 import NetworkPanel from '../settings/NetworkPanel.vue'
 import WebdavPanel from '../settings/WebdavPanel.vue'
-import DavUsersPanel from '../settings/DavUsersPanel.vue'
+import AccountsPanel from '../settings/AccountsPanel.vue'
 
 /** 命令栏的面板跳转按钮：文字与面板标题一致，图标与对应面板页头一致 */
 interface PanelLink {
@@ -99,7 +99,7 @@ function scrollToGroup(group: string) {
         <div class="flex flex-col gap-2">
           <NetworkPanel />
           <WebdavPanel />
-          <DavUsersPanel />
+          <AccountsPanel />
         </div>
       </div>
     </div>

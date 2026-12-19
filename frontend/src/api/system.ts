@@ -7,9 +7,6 @@ import type {
   SystemInfo,
   WebdavSetRequest,
   WebdavStatus,
-  WebdavUser,
-  WebdavUserCreateRequest,
-  WebdavUserUpdateRequest,
 } from './types'
 
 export const systemApi = {
@@ -24,12 +21,6 @@ export const systemApi = {
   clearCache: () => http.post<{ ok?: boolean }>('/api/system/clear-cache'),
   webdav: () => http.get<WebdavStatus>('/api/system/webdav'),
   setWebdav: (body: WebdavSetRequest) => http.put<WebdavStatus>('/api/system/webdav', body),
-  /** 账号增删改即时生效（不需要重启服务）；成功后要重拉 `webdav()` 刷新列表 */
-  createWebdavUser: (body: WebdavUserCreateRequest) =>
-    http.post<WebdavUser>('/api/system/webdav/users', body),
-  updateWebdavUser: (id: string, body: WebdavUserUpdateRequest) =>
-    http.put<WebdavUser>(`/api/system/webdav/users/${id}`, body),
-  deleteWebdavUser: (id: string) => http.del<{ ok: boolean }>(`/api/system/webdav/users/${id}`),
   /** 远程访问（白名单 + 独立密码）；保存失败的原因在错误 message */
   remote: () => http.get<RemoteStatus>('/api/system/remote'),
   setRemote: (body: RemoteSetRequest) => http.put<RemoteStatus>('/api/system/remote', body),

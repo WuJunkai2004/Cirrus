@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { FileItem, GalleryItem, WebdavUser } from '../api/types'
+import type { AccountView, FileItem, GalleryItem } from '../api/types'
 
 export interface PromptRequest {
   kind: 'prompt'
@@ -57,12 +57,12 @@ export interface UploadLocalRequest {
   remoteDir: string
 }
 
-/** WebDAV 账号添加 / 编辑对话框请求 */
-export interface WebdavUserRequest {
-  kind: 'webdavUser'
+/** 账号添加 / 编辑对话框请求 */
+export interface AccountRequest {
+  kind: 'account'
   /** 提供时为编辑该账号；缺省 = 新建 */
-  user?: WebdavUser
-  /** 保存成功后回调（父级重拉设置，刷新 running / error / urls 与列表） */
+  account?: AccountView
+  /** 保存成功后回调（父级重拉账号列表） */
   saved: () => Promise<void> | void
 }
 
@@ -73,7 +73,7 @@ export type DialogRequest =
   | PreviewRequest
   | UploadLocalRequest
   | PropsRequest
-  | WebdavUserRequest
+  | AccountRequest
 
 /** 栈条目：带自增 id 供叠放渲染时做 key（弹窗栈后开在上，Esc 只关栈顶） */
 interface DialogEntry {
