@@ -1,4 +1,4 @@
-// 无头回归九节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 无头回归九节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
 // 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 账号管理 + 远程访问设置
 // + 远程会话隐藏本机入口（第九节在 verify-regressions-remote.mjs，设了 CIRRUS_VERIFY_REMOTE_BASE 才跑）。
 // 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
@@ -394,7 +394,7 @@ async function pickerSection(browser, check, errors) {
   return { total, failed }
 }
 
-// ---------- 第二节：侧栏「已固定」项高亮（PinnedList） ----------
+// ---------- 第二节：侧栏固定项高亮（PinnedList） ----------
 // 曾经的 bug：固定项「在其子目录下也高亮」。现在的约定：只有窗格路径与固定项完全
 // 相等才高亮。
 async function pinsSection(browser, check, errors) {
@@ -723,10 +723,15 @@ async function transfersSection(browser, check, errors) {
         cancelledRow ? cancelledRow.text : '超时未变化',
       )
 
-      // 清空已完成：终态行全部清掉，进行中的 T-running 保留
+      // 清空已完成：终态行全部清掉，进行中的 T-running 保留。
+      // 按钮在横幅第 3 行的命令栏（[data-view-command-slot]），不在第 2 行页头里
       await page.evaluate(() => {
-        const slot = document.querySelector('[data-view-header-slot]')
-        ;[...slot.querySelectorAll('button')].find((b) => b.textContent.trim() === '清空已完成').click()
+        const slot = document.querySelector('[data-view-command-slot]')
+        const btn = [...(slot?.querySelectorAll('button') ?? [])].find(
+          (b) => b.textContent.trim() === '清空已完成',
+        )
+        if (!btn) throw new Error('找不到命令栏按钮：清空已完成')
+        btn.click()
       })
       await sleep(300)
       const afterClear = await page.evaluate(() => ({
@@ -1560,10 +1565,11 @@ async function viewsSection(browser, check, errors) {
     const gsnap = () =>
       page.evaluate((cardSel) => {
         const card = document.querySelector(cardSel)
-        // 页头经 Teleport 进了横幅第 2 行，不在卡片里
+        // 页头经 Teleport 进了横幅第 2 行，不在卡片里；分段筛选在横幅第 3 行的命令栏
         const slot = document.querySelector('[data-view-header-slot]')
+        const cmd = document.querySelector('[data-view-command-slot]')
         const h2 = slot?.querySelector('h2')
-        const segs = [...(slot?.querySelectorAll('.gallery-seg-item') ?? [])]
+        const segs = [...(cmd?.querySelectorAll('.gallery-seg-item') ?? [])]
         const aside = document.querySelector('aside')
         const bar = slot?.closest('.cirrus-glass')
         let geo = null
@@ -1803,8 +1809,9 @@ async function viewsSection(browser, check, errors) {
     const rsnap = () =>
       page.evaluate((cardSel) => {
         const card = document.querySelector(cardSel)
-        // 页头经 Teleport 进了横幅第 2 行
+        // 页头经 Teleport 进了横幅第 2 行；还原 / 彻底删除在横幅第 3 行的命令栏
         const slot = document.querySelector('[data-view-header-slot]')
+        const cmd = document.querySelector('[data-view-command-slot]')
         const head = card?.querySelector('[data-recycle-head]')
         const cont = card?.querySelector('.overflow-y-auto')
         const rows = [...(card?.querySelectorAll('[data-recycle-row]') ?? [])]
@@ -1824,7 +1831,7 @@ async function viewsSection(browser, check, errors) {
           more: [...(card?.querySelectorAll('button') ?? [])].some(
             (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多',
           ),
-          actions: [...(slot?.querySelectorAll('button') ?? [])]
+          actions: [...(cmd?.querySelectorAll('button') ?? [])]
             .filter((b) => ['还原', '彻底删除'].includes(b.textContent.replace(/\s+/g, ' ').trim()))
             .map((b) => ({ t: b.textContent.replace(/\s+/g, ' ').trim(), disabled: b.disabled })),
           headTop: head?.getBoundingClientRect().top ?? null,
@@ -2331,10 +2338,8 @@ async function webdavUsersSection(browser, check, errors) {
       await waitFor(snap, (x) => x.titles.includes('删除账号'), '删除确认框打开')
       const cs = await confirmSnap()
       hit(
-        'W13 确认框文案：标题、正文、补充说明',
-        cs.title === '删除账号' &&
-          cs.ps[0] === `删除账号「${bob}」？` &&
-          cs.ps[1] === '持有该账号的客户端将无法登录。',
+        'W13 确认框文案：标题、正文（复述标题的补充说明已随文案精简删除，不再渲染）',
+        cs.title === '删除账号' && cs.ps.length === 1 && cs.ps[0] === `删除账号「${bob}」？`,
         JSON.stringify(cs),
       )
       await page.screenshot({ path: tmpShot('webdav-user-confirm.png') })

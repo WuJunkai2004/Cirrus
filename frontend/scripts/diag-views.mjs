@@ -95,7 +95,7 @@ try {
   await page.waitForSelector('.gallery-cell img', { timeout: 60000 })
   await sleep(4000)
   const gcard = await cardRect()
-  check('图片页：横幅 2 行通到窗口两边、导航窗格在其下贴左到底、内容卡片四周各留 8px', await shellOk(gcard, 2), JSON.stringify({ card: gcard }))
+  check('图片页：横幅 3 行通到窗口两边、导航窗格在其下贴左到底、内容卡片四周各留 8px', await shellOk(gcard, 3), JSON.stringify({ card: gcard }))
   const noHScroll = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
   check('页面没有横向滚动', noHScroll)
   const cellGap = await page.evaluate(() => {
@@ -218,6 +218,8 @@ try {
       b.click()
     }, label)
   const HEADER = '[data-view-header-slot]'
+  // 还原 / 彻底删除的动作按钮在横幅第 3 行的命令栏里（页头只有标题与数量 / 已选胶囊）
+  const COMMAND = '[data-view-command-slot]'
   const countText = () => page.evaluate((s) => document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(), HEADER)
   await clickSeg('视频')
   await sleep(400)
@@ -251,7 +253,7 @@ try {
   await page.waitForSelector('[data-recycle-row]', { timeout: 30000 })
   await sleep(1200)
   const rcard = await cardRect()
-  check('回收站页：外壳几何与图片页完全一致', await shellOk(rcard, 2), JSON.stringify(rcard))
+  check('回收站页：外壳几何与图片页完全一致', await shellOk(rcard, 3), JSON.stringify(rcard))
   const cols = await page.evaluate(() => {
     const edgesOf = (el) => [...el.children].map((c) => {
       const b = c.getBoundingClientRect()
@@ -296,8 +298,11 @@ try {
   await page.click('[data-recycle-row]')
   await sleep(200)
   const t1 = await headerText()
-  const enabled = await page.evaluate((s) => [...document.querySelectorAll(`${s} button`)].filter((b) => /还原|彻底删除/.test(b.textContent)).every((b) => !b.disabled), HEADER)
-  check('点选一行：页头出现「已选 1 项」、按钮可用', t1.includes('已选 1 项') && enabled, t1)
+  const enabled = await page.evaluate((s) => {
+    const btns = [...document.querySelectorAll(`${s} button`)].filter((b) => /还原|彻底删除/.test(b.textContent))
+    return btns.length === 2 && btns.every((b) => !b.disabled)
+  }, COMMAND)
+  check('点选一行：页头出现「已选 1 项」、命令栏「还原」「彻底删除」可用', t1.includes('已选 1 项') && enabled, t1)
   await page.screenshot({ path: join(OUT, 'recycle-selected.png'), clip: { x: 0, y: 0, width: vw, height: rcard[1] + 260 } })
   await page.keyboard.down('Control')
   await page.keyboard.press('a')

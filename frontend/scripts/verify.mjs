@@ -56,10 +56,13 @@ results.heroVisible = await page.evaluate(
 )
 await page.screenshot({ path: shot('home') })
 
-// 2. 个人云（文件列表）
-await page.evaluate(() => {
+// 2. 个人云（文件列表）。入口按钮找不到时该项判失败——探针靠界面结构定位，
+// 改版后「不报错」不等于「在断言」，找不到控件就跳过一律记 FAIL
+results.navFiles = await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('个人云'))
-  btn?.click()
+  if (!btn) return false
+  btn.click()
+  return true
 })
 await page.waitForSelector('[data-file-item]', { timeout: 10000 })
 await new Promise((r) => setTimeout(r, 600))
@@ -67,19 +70,23 @@ results.fileItems = await page.evaluate(() => document.querySelectorAll('[data-f
 await page.screenshot({ path: shot('files') })
 
 // 3. 进入子目录（双击「文档」，非空目录）
-await page.evaluate(() => {
+results.openDocs = await page.evaluate(() => {
   const el = document.querySelector('[data-file-item="文档"]')
-  el?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  if (!el) return false
+  el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  return true
 })
 await new Promise((r) => setTimeout(r, 800))
 results.subdirItems = await page.evaluate(() => document.querySelectorAll('[data-file-item]').length)
 
 // 4. 右键菜单
-await page.evaluate(() => {
+results.ctxOpened = await page.evaluate(() => {
   const el = document.querySelector('[data-file-item]')
-  el?.dispatchEvent(
+  if (!el) return false
+  el.dispatchEvent(
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }),
   )
+  return true
 })
 await new Promise((r) => setTimeout(r, 400))
 results.contextMenuItems = await page.evaluate(() =>
@@ -89,9 +96,11 @@ await page.screenshot({ path: shot('context-menu') })
 await page.keyboard.press('Escape')
 
 // 5. 分屏（命令栏「向右拆分」，聚焦切到新窗格）
-await page.evaluate(() => {
+results.splitClicked = await page.evaluate(() => {
   const btn = document.querySelector('button[title="向右拆分"]')
-  btn?.click()
+  if (!btn) return false
+  btn.click()
+  return true
 })
 await new Promise((r) => setTimeout(r, 900))
 results.paneRoots = await page.evaluate(() => document.querySelectorAll('[data-pane-root]').length)
@@ -112,10 +121,13 @@ const crumbsOf = () =>
           .join('>')
       : ''
   })
-await page.evaluate(() => {
+results.navReport = await page.evaluate(() => {
   // 双击右（第二个）窗格里的「项目报告」：聚焦不换、只导航
   const rows = document.querySelectorAll('[data-file-item="项目报告"]')
-  rows[rows.length - 1]?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  const el = rows[rows.length - 1]
+  if (!el) return false
+  el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  return true
 })
 await new Promise((r) => setTimeout(r, 900))
 results.crumbFollowsFocused = (await crumbsOf()) === '根目录>文档>项目报告'
@@ -127,9 +139,12 @@ results.focusMarkRight = await page.evaluate(() => {
     roots[1].classList.contains('pane-focused')
   )
 })
-await page.evaluate(() => {
+results.leftPaneDown = await page.evaluate(() => {
   // 点左窗格（mousedown 即聚焦）：标记与横幅地址栏都切回左窗格
-  document.querySelector('[data-pane-root]')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  const el = document.querySelector('[data-pane-root]')
+  if (!el) return false
+  el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  return true
 })
 await new Promise((r) => setTimeout(r, 300))
 results.focusMarkLeft = await page.evaluate(() => {
@@ -143,9 +158,11 @@ results.focusMarkLeft = await page.evaluate(() => {
 results.crumbBackLeft = (await crumbsOf()) === '根目录>文档'
 
 // 5.5 文本预览模态（双击左窗格的 .txt；两窗格同在 /文档，querySelector 先命中左窗格）
-await page.evaluate(() => {
+results.openPreview = await page.evaluate(() => {
   const el = document.querySelector('[data-file-item="工作计划.txt"]')
-  el?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  if (!el) return false
+  el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  return true
 })
 await new Promise((r) => setTimeout(r, 900))
 results.previewText = await page.evaluate(() =>
@@ -156,9 +173,11 @@ await page.keyboard.press('Escape')
 await new Promise((r) => setTimeout(r, 500))
 
 // 6. 新建标签页
-await page.evaluate(() => {
+results.newTabClicked = await page.evaluate(() => {
   const btn = document.querySelector('button[title="新建标签页"]')
-  btn?.click()
+  if (!btn) return false
+  btn.click()
+  return true
 })
 await new Promise((r) => setTimeout(r, 400))
 results.tabCount = await page.evaluate(() => document.querySelectorAll('.tab-pill').length)
@@ -181,38 +200,130 @@ await page.keyboard.up('Control')
 await new Promise((r) => setTimeout(r, 400))
 
 // 7. 传输页 + dock 展开（SSE 驱动的任务列表）
-await page.evaluate(() => {
+results.navTransfer = await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button.nav-item')].find((b) =>
     b.textContent?.includes('传输'),
   )
-  btn?.click()
+  if (!btn) return false
+  btn.click()
+  return true
 })
 await new Promise((r) => setTimeout(r, 500))
-await page.evaluate(() => {
-  const btn = document.querySelector('button.rounded-full')
-  btn?.click()
+// 右下角胶囊条（button.rounded-full）展开传输坞。「传输任务」四个字在传输页页头也有，
+// 不能只靠正文判断坞展开——这里直接断言胶囊上方真的出现了面板
+results.dockOpened = await page.evaluate(() => {
+  const pill = document.querySelector('button.rounded-full')
+  if (!pill) return false
+  pill.click()
+  return true
 })
 await new Promise((r) => setTimeout(r, 500))
-results.dockVisible = await page.evaluate(() => document.body.innerText.includes('传输任务'))
+results.dockVisible = await page.evaluate(() => {
+  const pill = document.querySelector('button.rounded-full')
+  const panel = pill?.parentElement?.firstElementChild
+  return (
+    !!panel &&
+    panel !== pill &&
+    panel.classList.contains('cirrus-glass-strong') &&
+    panel.textContent.includes('传输任务')
+  )
+})
 await page.screenshot({ path: shot('dock') })
 
 // 8. 同步页 / 设置页渲染
-await page.evaluate(() => {
+results.navSync = await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('同步'))
-  btn?.click()
+  if (!btn) return false
+  btn.click()
+  return true
 })
 await new Promise((r) => setTimeout(r, 400))
 // 同步页的标题现在是「同步任务」（旧探针文本「同步配置」已随 UI 改版失效）
 results.syncVisible = await page.evaluate(() => document.body.innerText.includes('同步任务'))
-await page.evaluate(() => {
+results.navSettings = await page.evaluate(() => {
   const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('设置'))
-  btn?.click()
+  if (!btn) return false
+  btn.click()
+  return true
 })
 await new Promise((r) => setTimeout(r, 400))
-results.settingsVisible = await page.evaluate(() => document.body.innerText.includes('玻璃模糊强度'))
+// 稳的判据：外观面板锚点在 + 正文有「透明度」（旧文案「玻璃模糊强度」已改成「模糊」，
+// 「模糊」两个字太泛、不能当判据）
+results.settingsVisible = await page.evaluate(
+  () =>
+    !!document.querySelector('[data-settings-group="appearance"]') &&
+    document.body.innerText.includes('透明度'),
+)
 await page.screenshot({ path: shot('settings') })
 
-// 9–17. 回归九节：「选择云端文件夹」对话框 + 侧栏「已固定」项高亮 + 传输进度显示 +
+// 8.1 护栏：功能页横幅恒三行、内容卡片上缘与文件页一致（切页面不跳）。
+// 侧栏入口是「顶替当前标签页」：先顶替回文件页取基线，再逐个顶替到功能页量一遍，
+// 做完顶替回文件页（不把功能页状态留给后面的节）
+const cardTopOf = () =>
+  page.evaluate(() => document.querySelector('main > div.cirrus-glass')?.getBoundingClientRect().top ?? null)
+results.navFilesBack = await page.evaluate(() => {
+  const btn = document.querySelector('aside nav button[title="个人云"]')
+  if (!btn) return false
+  btn.click()
+  return true
+})
+await new Promise((r) => setTimeout(r, 600))
+const filesCardTop = await cardTopOf()
+results.featureBanner = {}
+for (const [key, title] of [
+  ['transfer', '传输'],
+  ['sync', '同步'],
+  ['gallery', '图片'],
+  ['settings', '设置'],
+]) {
+  const navOk = await page.evaluate((t) => {
+    const btn = document.querySelector(`aside nav button[title="${t}"]`)
+    if (!btn) return false
+    btn.click()
+    return true
+  }, title)
+  await new Promise((r) => setTimeout(r, 600))
+  const rows = await bannerRowsOf()
+  const top = await cardTopOf()
+  results.featureBanner[key] = navOk && rows === 3 && top != null && Math.abs(top - filesCardTop) <= 1
+}
+await page.evaluate(() => {
+  document.querySelector('aside nav button[title="个人云"]')?.click()
+})
+await new Promise((r) => setTimeout(r, 600))
+results.featureBannerRestored = (await bannerRowsOf()) === 3 && (await crumbsOf()) === '根目录'
+
+// 8.2 护栏：侧栏右缘拖拽调宽（把手贴右缘 6px；松手落盘 cirrus.sidebarWidth），拖完拖回默认宽
+const asideBox = () =>
+  page.$eval('aside', (el) => {
+    const b = el.getBoundingClientRect()
+    return { y: b.y, h: b.height, right: b.right, w: b.width }
+  })
+results.sidebarInitial = await page.evaluate(() => {
+  const aside = document.querySelector('aside')
+  const ls = localStorage.getItem('cirrus.sidebarWidth')
+  return !!aside && Math.abs(aside.getBoundingClientRect().width - 220) <= 0.5 && (ls === null || ls === '220')
+})
+const dragEdge = async (dx) => {
+  const a = await asideBox()
+  const y = a.y + a.h / 2
+  await page.mouse.move(a.right - 3, y)
+  await page.mouse.down()
+  await page.mouse.move(a.right - 3 + dx, y, { steps: 8 })
+  await page.mouse.up()
+  await new Promise((r) => setTimeout(r, 250))
+}
+await dragEdge(80) // 220 + 80 → 300
+const a1 = await asideBox()
+results.sidebarDragWidth = Math.abs(a1.w - 300) <= 0.5
+results.sidebarDragPersist = (await page.evaluate(() => localStorage.getItem('cirrus.sidebarWidth'))) === '300'
+await dragEdge(-80) // 拖回 220，不把加宽状态留给后面
+const a2 = await asideBox()
+results.sidebarDragRestored = Math.abs(a2.w - 220) <= 0.5
+results.sidebarDragPersistBack =
+  (await page.evaluate(() => localStorage.getItem('cirrus.sidebarWidth'))) === '220'
+
+// 9–17. 回归九节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
 // 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 账号管理 + 远程访问设置 +
 // 远程会话隐藏本机入口（未设 CIRRUS_VERIFY_REMOTE_BASE 时该节跳过、零计数）
 // （实现在 verify-regressions.mjs / verify-regressions-remote.mjs）。各节跑在独立的隐身上下文里：
@@ -236,22 +347,45 @@ console.log(JSON.stringify(results, null, 2))
 const failed =
   errors.length > 0 ||
   !results.heroVisible ||
+  !results.navFiles ||
   !results.fileItems ||
+  !results.openDocs ||
   !results.subdirItems ||
+  !results.ctxOpened ||
   !results.contextMenuItems?.length ||
+  !results.splitClicked ||
   results.paneRoots !== 2 ||
   !results.panes ||
+  !results.navReport ||
   !results.previewText ||
+  !results.openPreview ||
   !results.crumbFollowsFocused ||
   !results.focusMarkRight ||
+  !results.leftPaneDown ||
   !results.focusMarkLeft ||
   !results.crumbBackLeft ||
+  !results.newTabClicked ||
   results.tabCount !== 2 ||
   !results.bannerRowsNewTab ||
   !results.bannerRowsBackTab ||
+  !results.navTransfer ||
+  !results.dockOpened ||
   !results.dockVisible ||
+  !results.navSync ||
   !results.syncVisible ||
+  !results.navSettings ||
   !results.settingsVisible ||
+  !results.navFilesBack ||
+  !results.featureBanner?.transfer ||
+  !results.featureBanner?.sync ||
+  !results.featureBanner?.gallery ||
+  !results.featureBanner?.settings ||
+  !results.featureBannerRestored ||
+  !results.sidebarInitial ||
+  !results.sidebarDragWidth ||
+  !results.sidebarDragPersist ||
+  !results.sidebarDragRestored ||
+  !results.sidebarDragPersistBack ||
   results.pickerChecks.failed > 0 ||
   results.pinsChecks.failed > 0 ||
   results.transferChecks.failed > 0 ||
