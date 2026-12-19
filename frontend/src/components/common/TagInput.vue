@@ -117,6 +117,8 @@ function commitDraft() {
     <!--
       .input 自带 padding-inline .75rem：左内缩由它出，wrapper 不再补；右端靠按钮的负外边距
       顶掉 padding，让「添加」段贴住右边缘（连成一体，分隔线与右圆角都在同一外轮廓里）。
+      注意添加框必须有 h-auto：.input 的后代规则给内部 input 设了 height:100%，多行时与
+      外框的 auto 高度互相依赖，浏览器收敛出的框高小于真实内容，第二行胶囊会被裁掉。
     -->
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1 py-0.5 pr-2">
       <span
@@ -140,7 +142,7 @@ function commitDraft() {
         ref="inputEl"
         :value="draft"
         type="text"
-        class="tag-add min-w-32 flex-1 border-0 bg-transparent p-0 font-mono text-xs leading-5 outline-none"
+        class="tag-add h-auto min-w-32 flex-1 border-0 bg-transparent p-0 font-mono text-xs leading-5 outline-none"
         autocomplete="off"
         spellcheck="false"
         data-tag-add
