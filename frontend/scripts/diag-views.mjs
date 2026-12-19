@@ -305,7 +305,11 @@ try {
       const card = document.querySelector('main > div.cirrus-glass')
       const cont = card?.querySelector('.overflow-y-auto')
       const ticks = [...(rail?.querySelectorAll('[data-gallery-rail-tick]') ?? [])]
-      const r = (el) => (el ? el.getBoundingClientRect() : null)
+      const r = (el) => {
+        if (!el) return null
+        const b = el.getBoundingClientRect()
+        return { left: b.left, top: b.top, right: b.right, bottom: b.bottom }
+      }
       return {
         state: rail?.getAttribute('data-state') ?? null,
         canClick: rail?.classList.contains('can-click') ?? false,
@@ -355,7 +359,7 @@ try {
           align: sec.getBoundingClientRect().top - cont.getBoundingClientRect().top,
           label: slot?.textContent.replace(/\s+/g, ' ').trim() ?? null,
           opacity: line ? Number(getComputedStyle(line).opacity) : null,
-          secondCurrent: cont.querySelectorAll('[data-gallery-rail-tick]')[1]?.getAttribute('data-current') === '1',
+          secondCurrent: document.querySelectorAll('[data-gallery-rail-tick]')[1]?.getAttribute('data-current') === '1',
         }
       }, SCROLLER)
       check(
