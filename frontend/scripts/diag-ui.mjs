@@ -1,4 +1,4 @@
-// 一次性诊断：外壳布局 / 三行头部 / 侧栏固定 / 颜色标签 / 透明度（需后端 13900 运行）
+// 一次性诊断：外壳布局（横幅 / 导航窗格 / 内容卡片）/ 窗格 / 侧栏固定 / 颜色标签 / 透明度 / 设置页（需后端 13900 运行）
 // 产出 verify-ui-*.png（未 gitignore，提交时别带上）；控制台输出关键几何与断言。
 // 无头浏览器使用全新临时 profile，不会污染用户本机的 localStorage。
 import puppeteer from 'puppeteer-core'
@@ -24,10 +24,10 @@ page.on('console', (m) => {
   if (m.type() === 'error' && !m.text().includes('ERR_CONNECTION_CLOSED')) errors.push(m.text())
 })
 
-/** 在页面上下文执行：注入 pinia / ui / tabs / settings，arg 为 JSON 参数 */
+/** 在页面上下文执行：注入 pinia / tabs / settings，arg 为 JSON 参数 */
 function inPage(fn, arg) {
   const src = `const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia;
-const ctx = { pinia, ui: pinia._s.get('ui'), tabs: pinia._s.get('tabs'), settings: pinia._s.get('settings') };
+const ctx = { pinia, tabs: pinia._s.get('tabs'), settings: pinia._s.get('settings') };
 return (${fn.toString()})(arg, ctx);`
   return page.evaluate(new Function('arg', src), arg)
 }
@@ -62,8 +62,8 @@ try {
 
   await inPage(
     (dir) => {
-      ctx.ui.go('files')
-      const tab = ctx.tabs.addTab(dir)
+      // 新建标签页进首页，再导航到目标目录（当前标签页是什么页面都无所谓）
+      const tab = ctx.tabs.addTab('files', dir)
       ctx.tabs.activateTab(tab.id)
     },
     DIR,
@@ -71,13 +71,18 @@ try {
   await sleep(4500)
   const { viewId } = await leaf0()
 
-  // ---------- 1) 外壳几何 ----------
+  // ---------- 1) 外壳几何（Explorer 式：横幅横贯全宽贴顶，导航窗格在其下贴左，内容卡片四周 8px）----------
   const geom = await page.evaluate(() => {
     const pane = document.querySelector('[data-file-item]')?.closest('.outline-none')
+    const banner = document.querySelector('.tab-pill')?.closest('header')?.parentElement
     return {
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      banner: rect(banner),
+      bannerRows: banner ? [...banner.children].map(rect) : null,
       aside: rect(document.querySelector('aside')),
-      strip: rect(document.querySelector('.tab-pill')?.closest('header')),
-      paneRows: pane ? [rect(pane.children[0]), rect(pane.children[1])] : null,
+      card: rect(document.querySelector('main > div.cirrus-glass')),
+      paneRows: pane ? [...pane.children].map(rect) : null,
       items: document.querySelectorAll('[data-file-item]').length,
       thumbs: [...document.querySelectorAll('.file-item img')].filter((i) => i.naturalWidth > 0).length,
     }
@@ -88,9 +93,19 @@ try {
     }
   })
   console.log('几何:', JSON.stringify(geom))
-  check('侧栏贴到窗口顶部', geom.aside?.y === 0, `aside.y=${geom.aside?.y}`)
-  check('标签条在侧栏右侧、不与侧栏重叠', geom.strip && geom.aside && geom.strip.x >= geom.aside.x + geom.aside.w)
-  check('窗格头部为两行（地址行 + 命令栏）', !!geom.paneRows?.[0] && !!geom.paneRows?.[1])
+  const { banner, bannerRows, aside, card } = geom
+  check(
+    '横幅贴窗口顶、横贯全宽，三行各 44px（标签条 + 地址行 + 命令栏）',
+    banner?.x === 0 && banner?.y === 0 && banner?.w === geom.vw && banner?.h === 132 && bannerRows?.length === 3 && bannerRows.every((r, i) => r.y === i * 44 && r.h === 44 && r.w === geom.vw),
+    JSON.stringify({ banner, rows: bannerRows }),
+  )
+  check('导航窗格在横幅下面、贴窗口左缘通到底', aside?.x === 0 && aside?.y === banner?.h && aside?.y + aside?.h === geom.vh, JSON.stringify(aside))
+  check(
+    '内容卡片四周各 8px（与导航窗格、横幅、窗口右缘 / 下缘之间）',
+    card?.x === aside.x + aside.w + 8 && card?.y === banner.h + 8 && card?.x + card?.w === geom.vw - 8 && card?.y + card?.h === geom.vh - 8,
+    JSON.stringify(card),
+  )
+  check('窗格只剩内容区 + 状态条（地址行与命令栏在横幅上）', geom.paneRows?.length === 2 && geom.paneRows[0].h > 100 && geom.paneRows[1].h < 40, JSON.stringify(geom.paneRows))
   check('目录条目已渲染', geom.items > 0, `${geom.items} 项`)
   await page.screenshot({ path: 'verify-ui-1-grid.png' })
 
@@ -191,19 +206,35 @@ try {
   await page.screenshot({ path: 'verify-ui-7-transparent.png' })
   await inPage(() => ctx.settings.setTransparency(20))
 
-  // ---------- 8) 设置页 ----------
-  await inPage(() => ctx.ui.go('settings'))
-  await sleep(800)
-  const settingsText = await page.evaluate(() => document.body.innerText)
-  check('设置页出现透明度滑杆', settingsText.includes('透明度'))
+  // ---------- 8) 设置页（侧栏点击 = 顶替当前标签页）----------
+  await inPage(() => ctx.tabs.navigateActive('settings'))
+  await sleep(1200)
+  const settings = await page.evaluate(() => ({
+    text: document.body.innerText,
+    groups: [...document.querySelectorAll('[data-settings-group]')].map((g) => g.dataset.settingsGroup),
+    saveButtons: [...document.querySelectorAll('main button')].filter((b) => b.textContent.trim() === '保存').length,
+    header: document.querySelector('[data-view-header-slot]')?.textContent.trim() ?? '',
+    bannerRows: document.querySelector('.tab-pill')?.closest('header')?.parentElement?.children.length,
+  }))
+  check('设置页：页头在横幅里、七个面板齐全且顺序正确、没有保存按钮', settings.header.includes('设置') && settings.groups.join() === 'general,appearance,account,system,network,webdav,dav-users' && settings.saveButtons === 0, JSON.stringify(settings.groups))
+  check('设置页出现透明度滑杆', settings.text.includes('透明度'))
+  check('功能页的横幅只有两行（没有命令栏）', settings.bannerRows === 2, `rows=${settings.bannerRows}`)
   await page.screenshot({ path: 'verify-ui-8-settings.png' })
 
   // ---------- 9) 深色主题下的文件视图 ----------
   await inPage(() => {
     ctx.settings.setMode('dark')
-    ctx.ui.go('files')
+    // 顶替回文件页：之前的文件浏览状态（目录、视图模式）原样恢复
+    ctx.tabs.navigateActive('files')
   })
   await sleep(2500)
+  const restored = await inPage(() => {
+    const tab = ctx.tabs.activeTab
+    let n = tab.pane
+    while (n.type === 'split') n = n.children[0]
+    return { kind: tab.kind, path: n.view.path, active: tab.id === ctx.tabs.activeTabId, title: ctx.tabs.tabTitle(tab) }
+  })
+  check('从设置页回到文件页：标签页与目录原样恢复', restored.kind === 'files' && restored.path === DIR && restored.active, JSON.stringify(restored))
   await page.screenshot({ path: 'verify-ui-9-dark.png' })
 } catch (e) {
   console.error('脚本异常:', e)

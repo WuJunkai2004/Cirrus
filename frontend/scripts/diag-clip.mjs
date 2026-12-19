@@ -1,5 +1,6 @@
 // 一次性端到端：Explorer 式内部剪贴板（Ctrl+C 复制 → 跨目录 Ctrl+V 粘贴；Ctrl+X 回源目录应被拒绝）
-// 会对真实云端产生副作用：新建临时目录、复制 1 个最小文件，结束时删除临时目录（移入云盘回收站）。
+// 会对真实云端产生副作用：在来源目录下新建临时目录、复制 1 个最小文件，结束时删除临时目录并把自己的
+// 回收站条目彻底删掉。来源目录（CIRRUS_DIR，默认 /手机图片）下没有直属文件时自动改用第一个有直属文件的子目录。
 import puppeteer from 'puppeteer-core'
 import { existsSync } from 'node:fs'
 
@@ -10,8 +11,26 @@ const CHROME_PATHS = [
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
 ]
 const executablePath = process.env.CHROME_PATH ?? CHROME_PATHS.find((p) => existsSync(p))
-const SRC = '/手机图片'
+const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
+const ROOT = process.env.CIRRUS_DIR ?? '/手机图片'
+/** 来源目录：ROOT 下有直属文件就用它，否则找第一个有直属文件的子目录（账号内容会变，别写死） */
+async function pickSource() {
+  const list = async (dir) => {
+    const r = await fetch(`${API}/api/files/list?path=${encodeURIComponent(dir)}&page_size=200`)
+    return (await r.json()).items ?? []
+  }
+  const hasFiles = (items) => items.some((i) => i.kind === 'file')
+  const top = await list(ROOT)
+  if (hasFiles(top)) return ROOT
+  for (const d of top.filter((i) => i.kind === 'dir')) {
+    const dir = `${ROOT.replace(/\/+$/, '')}/${d.name}`
+    if (hasFiles(await list(dir))) return dir
+  }
+  return ROOT
+}
+const SRC = await pickSource()
 const TMP = `${SRC}/cirrus-剪贴板测试-${Date.now().toString(36)}`
+const TMP_NAME = TMP.slice(TMP.lastIndexOf('/') + 1)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] })
@@ -57,9 +76,8 @@ try {
   })
   await page.evaluate((dir) => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
-    pinia._s.get('ui').go('files')
     const tabs = pinia._s.get('tabs')
-    tabs.activateTab(tabs.addTab(dir).id)
+    tabs.activateTab(tabs.addTab('files', dir).id)
   }, SRC)
   await sleep(4000)
 
@@ -119,14 +137,30 @@ try {
 } catch (e) {
   console.error('脚本异常:', e)
 } finally {
-  // 清理：删除临时目录（移入云盘回收站）
+  // 清理：删除临时目录（移入云盘回收站），再把自己的回收站条目按「id + 完整名字 + 是目录」彻底删掉
   const r = await page.evaluate((p) => fetch('/api/files/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p, recursive: true }) }).then((x) => x.status), TMP)
   await sleep(2500)
+  const purged = await page.evaluate(async (name) => {
+    // 云端的回收站列表可能滞后，最多等 60 秒；只认「名字精确等于 + 是目录」的条目
+    for (let i = 0; i < 12; i++) {
+      let cursor = null
+      for (let page = 0; page < 20; page++) {
+        const q = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+        const r = await fetch(`/api/recycle?limit=100${q}`).then((x) => x.json())
+        const hit = (r.items ?? []).find((x) => x.name === name && x.is_dir === true)
+        if (hit) return (await fetch('/api/recycle/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [hit.id] }) })).status
+        cursor = r.next_cursor
+        if (!cursor) break
+      }
+      await new Promise((res) => setTimeout(res, 5000))
+    }
+    return null
+  }, TMP_NAME)
   const after = await page.evaluate(async (src) => {
     const root = await (await fetch('/api/files/list?path=' + encodeURIComponent(src) + '&page_size=500')).json()
     return { files: root.items.filter((i) => i.kind === 'file').length, tmpLeft: root.items.some((i) => i.name.startsWith('cirrus-剪贴板测试')) }
   }, SRC)
-  console.log(`清理：删除临时目录 ${r}；来源目录文件数 ${after.files}，临时目录残留：${after.tmpLeft}`)
+  console.log(`清理：删除临时目录 ${r}；回收站条目彻底删除 ${purged ?? '未找到'}；来源目录文件数 ${after.files}，临时目录残留：${after.tmpLeft}`)
   check('测试数据已清理', r === 200 && !after.tmpLeft && after.files === files.length)
   await browser.close()
 }

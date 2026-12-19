@@ -19,10 +19,9 @@ await new Promise((r) => setTimeout(r, 1000))
 // 进入 /手机图片
 await page.evaluate(async () => {
   const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
-  pinia._s.get('ui').go('files')
   await new Promise((r) => setTimeout(r, 300))
   const tabs = pinia._s.get('tabs')
-  const tab = tabs.addTab('/手机图片')
+  const tab = tabs.addTab('files', '/手机图片')
   tabs.activateTab(tab.id)
 })
 await new Promise((r) => setTimeout(r, 3500))

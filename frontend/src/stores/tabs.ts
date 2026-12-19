@@ -142,6 +142,13 @@ export const useTabsStore = defineStore('tabs', {
     // ---------- 标签 ----------
     /** 新建标签页并激活；默认进首页（个人云根目录） */
     addTab(kind: TabKind = 'files', path = '/'): Tab {
+      // 运行时兜底（诊断脚本经 pinia 直接调，没有类型检查）：第一个参数是以 / 开头的路径
+      // ——旧写法 addTab('/路径')——或不是合法的页面种类时，按文件页处理，别渲染出一张空卡片
+      const raw = kind as unknown
+      if (!isTabKind(raw)) {
+        if (typeof raw === 'string' && raw.startsWith('/')) path = raw
+        kind = 'files'
+      }
       const tab: Tab = { id: uid(), kind, pane: makeLeaf(path) }
       this.tabs.push(tab)
       this.activeTabId = tab.id
@@ -154,6 +161,12 @@ export const useTabsStore = defineStore('tabs', {
      * 顺便把聚焦窗格导航过去）。没有标签页就新建一个。返回之后聚焦窗格的 id，调用方把焦点还给它。
      */
     navigateActive(kind: TabKind, path?: string): string {
+      // 运行时兜底，同 addTab
+      const raw = kind as unknown
+      if (!isTabKind(raw)) {
+        if (typeof raw === 'string' && raw.startsWith('/')) path = raw
+        kind = 'files'
+      }
       const tab = this.activeTab ?? this.addTab(kind)
       tab.kind = kind
       if (kind === 'files' && path) {
