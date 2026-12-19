@@ -95,21 +95,22 @@ cargo clippy --all-targets           # 当前零警告，保持
   | `diag-ui` | 外壳、右键菜单、标签与固定、分屏、设置页；出截图 | 只读 | 当前目录写 `verify-ui-*.png` | `/手机图片`（`CIRRUS_DIR`） |
   | `diag-views` | 图片页 / 回收站页 18 项只读断言（改 `GalleryView` / `RecycleView` 后跑） | 只读 | 截图落临时目录 | 有媒体、回收站非空 |
   | `diag-blur` / `diag-thumbs` | 模糊旋钮 / 缩略图稳定 URL，只观察不断言 | 只读 | 当前目录写一张截图 | `/手机图片` 有图片 |
-  | `diag-clip` | 内部剪贴板 | `/手机图片/` 下建临时目录、复制 1 个最小文件；**回收站留 1 条** | 无 | `/手机图片` 有直属文件 |
+  | `diag-clip` | 内部剪贴板 | 只在 `/cirrus-test/` 里操作：样本文件是自己造的，临时目录与回收站条目清干净 | 无 | — |
   | `diag-dnd` | 框选 + 内部拖拽 | **动用户真实文件**（拖进第一个子目录再移回），开头还有硬编码的「归还」 | 写 `verify-marquee.png` | **别跑**，先改成只用自建临时目录 |
   | `diag-local` | 下载落盘 + 系统选择器 | 只读 | 选择器段弹系统对话框，默认跳过（`CIRRUS_DIALOG_TEST=1`） | `/手机图片` 有直属文件 |
-  | `diag-recycle` | 回收站全链路 | 只在自建的 `/cirrus-recycle-<随机>/` 里操作，清干净 | 无 | — |
-  | `diag-upload-refresh` | 上传后自动刷新的时机（改 `stores/transfer.ts` 上传收尾后跑） | 自建 `/cirrus-refresh-<随机>/`，清干净 | 无 | 已登录 |
+  | `diag-recycle` | 回收站全链路 | 只在自建的 `/cirrus-test/cirrus-recycle-<随机>/` 里操作，清干净 | 无 | — |
+  | `diag-upload-refresh` | 上传后自动刷新的时机（改 `stores/transfer.ts` 上传收尾后跑） | 自建 `/cirrus-test/cirrus-refresh-<随机>/`，清干净 | 无 | 已登录 |
   | `diag-sync-tasks` | 同步任务全链路 | 自建 3 个临时目录；**回收站留 ≥5 条** | 在真实的 `sync-tasks.toml` 建删 5 个任务 | — |
   | `diag-update` | 自更新重载时机（改 `useAppUpdate.ts` 后跑） | 无 | **原地改写 `dist/sw.js`**（结束恢复）；期间其它窗口会重载；只对 debug 有效 | `dist` 已构建 |
   | `diag-webdav` | WebDAV 全链路（挂 `/dav` 之后：设置接口、认证、读写、只读、爬出前缀、Destination 前缀、远程白名单闸门的只读检查、限速、开关），74 项 | 自建临时账号（根 = 自建临时目录），清干净 | 反复开关**用户实例**的 WebDAV 服务、改写 `config.toml` 的 `[webdav]`（结束恢复）；限速段把 `127.0.0.1` 对 WebDAV 认证封 10 分钟，靠关 / 开服务重建认证快照解封（所以排最后）；白名单闸门段只 `GET /api/system/remote` | 用户没在用 WebDAV 时 |
   | `diag-desktop` | 系统信息 / 自启 / 打开窗口 / 单实例 / `--quit` | 无 | 改写 `config.toml`（结束恢复）、建删 `Cirrus.lnk`、**会开窗口**、**最后停掉服务** | 有托盘且装了 PWA；放在所有验收之后 |
   | `diag-remote` | 「允许远程连接」+ `/dav` 闸门 79 项（改 `guard.rs` / `remote.rs` / `api/remote.rs` / `webdav/` 后跑） | 无 | **自包含**：临时配置 + `CIRRUS_NO_PUBLIC_LISTEN` 起回环实例（13921，另占 +4 / +5 做两个代理），只杀自己起的进程；有 netstat 断言盯着实例没绑 `0.0.0.0` | 不需要服务在跑；测的是 `target/debug/cirrus.exe`，构建前先停用户实例 |
 
-  - **红线**：对接真实账号的脚本不发「一旦没被拒就真删」的请求（如 `DELETE /`），这类断言只写成脱网单测；写操作只落在自建临时目录，「预期 4xx」的请求只带无害载荷。
-  - diag 删临时目录会进用户回收站：在 `finally` 里用 `/api/recycle` 按「id + 名字前缀」把自己的条目彻底删掉（范例：`diag-webdav` / `diag-recycle` / `diag-upload-refresh`），或至少在汇报里说明留了多少条。**绝不清空回收站或模糊批删**。
-  - **会弹系统对话框 / 原生窗口的段落默认跳过**，开关变量开了且有人在电脑前才跑。`diag-webdav` / `diag-desktop` 在 `finally` 里恢复设置，被中途杀掉才要手工检查：`diag-webdav` 可能留下 WebDAV `enabled = false`、一个 `diag-<时间戳>` 账号和云盘根下的 `/cirrus-webdav-test-<时间戳>/`。
-  - `diag-local` / `diag-clip` / `diag-dnd` / `diag-thumbs` 写死 `/手机图片`（`diag-ui` 默认它），目录下要有可当样本的直属文件 / 图片，否则在挑样本处崩——是脚本的账号内容假设，不是后端回归。
+  - **红线**：对接真实账号的脚本不发「一旦没被拒就真删」的请求（如 `DELETE /`），这类断言只写成脱网单测；「预期 4xx」的请求只带无害载荷。
+  - **真实账号上的写操作只落在专用测试目录 `/cirrus-test/` 里**（没有就由脚本建一个；用户明确要求，2026-12-19）：所有会新建 / 复制 / 移动 / 删除云端条目的 diag 脚本，自建的临时目录一律挂在它下面，样本文件也是自己造的（不从用户的真实目录里挑文件来复制）。**绝不在用户的真实目录（如 `/手机图片` 及其子目录）里建、改、删任何东西，也不在云盘根下留临时目录**。只读的脚本（截图、几何、悬停）可以看真实目录。清理时把自己的条目按「id + 完整名字」从回收站彻底删掉，不留在用户的回收站里。对接真实账号跑会写云盘的脚本之前先告诉用户。
+  - diag 删临时目录会进用户回收站：在 `finally` 里用 `/api/recycle` 按「id + 名字前缀」把自己的条目彻底删掉（范例：`diag-webdav` / `diag-recycle` / `diag-upload-refresh`）。**绝不清空回收站或模糊批删**。
+  - **会弹系统对话框 / 原生窗口的段落默认跳过**，开关变量开了且有人在电脑前才跑。`diag-webdav` / `diag-desktop` 在 `finally` 里恢复设置，被中途杀掉才要手工检查：`diag-webdav` 可能留下 WebDAV `enabled = false`、一个 `diag-<时间戳>` 账号和 `/cirrus-test/` 下的 `/cirrus-webdav-test-<时间戳>/`。
+  - `diag-local` / `diag-dnd` 写死 `/手机图片` 当只读的样本来源（`diag-ui` 默认它；`diag-thumbs` 在它下面没有直属图片时自动改用第一个有直属图片的子目录），目录下要有可当样本的直属文件，否则在挑样本处崩——是脚本的账号内容假设，不是后端回归。
   - **浏览器实测先怀疑脚本**：无头 Chrome 没有认证处理器时把带认证的导航报成 `ERR_INVALID_AUTH_CREDENTIALS`；「没登录 139」的 401 与「访问密码的 401」靠 `WWW-Authenticate` 区分；经代理的连接重置表现为 `ERR_EMPTY_RESPONSE`；Windows 控制台里 curl 的中文参数会坏编码；临时目录里的 ESM 脚本要用 `createRequire` 指向仓库的 `package.json` 才找得到 `puppeteer-core`。
 - 真实后端要已登录的 139 账号：凭据 `%APPDATA%\cirrus\credentials.toml`（首次在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。`config.toml` 默认 `auto_open = true`，后台运行要改掉或带 `--hidden`。日志 `<缓存目录>/logs/cirrus.log`（每次启动截断），级别 `RUST_LOG`。
 - **脱网测试测不出云端行为问题**（目标目录不存在、删除后父目录列表间歇性滞后这两个 bug 都是单测全绿、真机才抓到）：同步 / 删除类改动只过单测不算数。

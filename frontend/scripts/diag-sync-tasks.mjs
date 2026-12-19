@@ -1,6 +1,7 @@
 // 一次性端到端：同步任务（任务与校验 / 手动上传 / 预览 / 来源为空护栏 / 自动执行不删除 / 文件夹监控 / 下载方向 / 定时 / 清理）
 // 会对真实云端产生副作用：新建三个临时目录并上传几个小文件，结束时删除临时目录（移入云盘回收站）。
-// 所有写操作只落在脚本自建的云端临时目录（TMP*）和本机临时目录里。
+// 所有写操作只落在专用测试目录 /cirrus-test/ 下脚本自建的云端临时目录（TMP*）和本机临时目录里。
+// 用户的真实目录一律不碰。
 // 「预期被拒绝」的危险配置（镜像删除 + 云盘根目录）只发「保存任务」这种无害请求来验证校验，绝不会真的执行。
 // 唯一会真删东西的一步（手动镜像删除）删的是自建临时目录里的自建文件。
 // 前置：调试服务运行在 13900 且已登录。
@@ -10,7 +11,7 @@ import { join } from 'node:path'
 
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
 const TS = Date.now().toString(36)
-const TMP = `/cirrus-sync-test-${TS}`
+const TMP = `/cirrus-test/cirrus-sync-test-${TS}`
 const TMP2 = `${TMP}-guard`
 const TMP3 = `${TMP}-mirror`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -132,6 +133,8 @@ try {
   write('src/a.txt', 'alpha\n')
   write('src/c.bin', Buffer.alloc(2048, 1))
   write('src/sub/b.txt', 'bravo\n')
+  // 专用测试目录没有就建（已存在时后端回 409、忽略）：同步任务只在它下面建目录
+  await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
   const up = await createTask('diag-upload', { direction: 'upload', local_dir: src, cloud_dir: TMP })
   let v = await taskView(up.id)
   check(
@@ -309,7 +312,7 @@ try {
     await api('POST', '/api/files/delete', { path: d, recursive: true })
   }
   // 后端列表缓存对本程序自己的删除会立刻失效
-  const root = ((await api('GET', '/api/files/list?path=%2F&page=1&page_size=500')).json?.items ?? []).map((i) => i.name)
+  const root = ((await api('GET', '/api/files/list?path=%2Fcirrus-test&page=1&page_size=500')).json?.items ?? []).map((i) => i.name)
   check('云端临时目录已删除', !root.some((n) => n.startsWith('cirrus-sync-test-')), root.filter((n) => n.startsWith('cirrus-')).join(', ') || '(无残留)')
   rmSync(localRoot, { recursive: true, force: true })
   check('本机临时目录已删除', !existsSync(localRoot))

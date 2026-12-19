@@ -23,8 +23,10 @@ const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
 const BASE = `${API}/dav`
 const mainPort = Number(new URL(API).port)
 const TS = Date.now().toString(36)
-// 云端临时目录：临时账号的根目录（云盘路径）
-const TMP = `/cirrus-webdav-test-${TS}`
+// 云端临时目录：专用测试目录 /cirrus-test/ 下的一个目录，当临时账号的根目录（云盘路径）
+const TMP = `/cirrus-test/cirrus-webdav-test-${TS}`
+const TMP_PARENT = '/cirrus-test'
+const TMP_NAME = TMP.slice(TMP.lastIndexOf('/') + 1)
 const USER = `diag-${TS}`
 const PASS = `diag-${TS}-${Math.random().toString(36).slice(2, 10)}`
 // 临时目录里的条目统一带本次运行唯一的前缀：清理回收站时按前缀匹配，绝不碰别的条目
@@ -163,6 +165,8 @@ try {
   cfg = { enabled: !!init.enabled }
   check('记录初始设置与账号列表', true, `enabled=${cfg.enabled}，已有账号 ${init.users.length} 个`)
 
+  // 专用测试目录没有就建（已存在时后端回 409、忽略）
+  await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
   const mk = await api('POST', '/api/files/mkdir', { path: TMP })
   check('云端临时目录已创建（账号根目录）', mk.status === 200, `${mk.status} ${mk.json?.message ?? mk.json?.raw ?? ''}`)
   if (mk.status !== 200) throw new Error('云端临时目录创建失败，无法继续')
@@ -516,7 +520,7 @@ try {
   // 3. 云端临时目录移入回收站，再把本脚本的残留条目按名字前缀彻底删除
   //    （目录名与条目前缀都带本次运行的时间戳，不会匹配到任何别的条目）
   try {
-    if ((await listCloud('/')).some((i) => i.name === TMP.slice(1))) {
+    if ((await listCloud(TMP_PARENT)).some((i) => i.name === TMP_NAME)) {
       await api('POST', '/api/files/delete', { path: TMP, recursive: true })
       await sleep(2000)
     }
@@ -531,12 +535,12 @@ try {
         const r = await api('GET', `/api/recycle?limit=100${q}`)
         if (r.status !== 200) break
         for (const x of r.json?.items ?? []) {
-          if (x.name === TMP.slice(1) || x.name.startsWith(IN)) leftover.push(x)
+          if (x.name === TMP_NAME || x.name.startsWith(IN)) leftover.push(x)
         }
         cursor = r.json?.next_cursor
         if (!cursor) break
       }
-      if (leftover.some((x) => x.name === TMP.slice(1)) || Date.now() - t0 > 25_000) break
+      if (leftover.some((x) => x.name === TMP_NAME) || Date.now() - t0 > 25_000) break
       await sleep(2000)
     }
     if (leftover.length) {
@@ -547,10 +551,10 @@ try {
       await sleep(2000)
     }
     const clean = await until(async () =>
-      (await listCloud('/')).some((i) => i.name === TMP.slice(1)) ? null : true,
+      (await listCloud(TMP_PARENT)).some((i) => i.name === TMP_NAME) ? null : true,
     )
     check('云端临时目录已清除', !!clean)
-    console.log(`回收站清理：彻底删除本脚本条目 ${leftover.length} 个（前缀 ${IN}* 与 ${TMP.slice(1)}）`)
+    console.log(`回收站清理：彻底删除本脚本条目 ${leftover.length} 个（前缀 ${IN}* 与 ${TMP_NAME}）`)
   } catch (e) {
     console.log(`清理云端临时目录 / 回收站失败（需要人工检查 ${TMP} 与 ${IN}*）：${e.message ?? e}`)
   }

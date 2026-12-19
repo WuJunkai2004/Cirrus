@@ -1,6 +1,7 @@
 // 一次性端到端：Explorer 式内部剪贴板（Ctrl+C 复制 → 跨目录 Ctrl+V 粘贴；Ctrl+X 回源目录应被拒绝）
-// 会对真实云端产生副作用：在来源目录下新建临时目录、复制 1 个最小文件，结束时删除临时目录并把自己的
-// 回收站条目彻底删掉。来源目录（CIRRUS_DIR，默认 /手机图片）下没有直属文件时自动改用第一个有直属文件的子目录。
+// 会对真实云端产生副作用，但**全部落在专用测试目录 /cirrus-test/ 里**（没有就建一个）：样本文件是自己造的
+// 小文件（第一次运行时传进去，之后复用），绝不从用户的真实目录里挑文件来复制；临时目录结束时删除，
+// 并把自己的回收站条目彻底删掉。
 import puppeteer from 'puppeteer-core'
 import { existsSync } from 'node:fs'
 
@@ -12,25 +13,12 @@ const CHROME_PATHS = [
 ]
 const executablePath = process.env.CHROME_PATH ?? CHROME_PATHS.find((p) => existsSync(p))
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
-const ROOT = process.env.CIRRUS_DIR ?? '/手机图片'
-/** 来源目录：ROOT 下有直属文件就用它，否则找第一个有直属文件的子目录（账号内容会变，别写死） */
-async function pickSource() {
-  const list = async (dir) => {
-    const r = await fetch(`${API}/api/files/list?path=${encodeURIComponent(dir)}&page_size=200`)
-    return (await r.json()).items ?? []
-  }
-  const hasFiles = (items) => items.some((i) => i.kind === 'file')
-  const top = await list(ROOT)
-  if (hasFiles(top)) return ROOT
-  for (const d of top.filter((i) => i.kind === 'dir')) {
-    const dir = `${ROOT.replace(/\/+$/, '')}/${d.name}`
-    if (hasFiles(await list(dir))) return dir
-  }
-  return ROOT
-}
-const SRC = await pickSource()
+/** 专用测试目录：所有写操作只落在这里，用户的真实目录一律不碰 */
+const SRC = '/cirrus-test'
 const TMP = `${SRC}/cirrus-剪贴板测试-${Date.now().toString(36)}`
 const TMP_NAME = TMP.slice(TMP.lastIndexOf('/') + 1)
+/** 样本文件：自己造的小文件，传进测试目录后留在那里复用 */
+const SAMPLE = 'cirrus-clip-sample.bin'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] })
@@ -74,6 +62,8 @@ try {
     const orig = toast.push.bind(toast)
     toast.push = (kind, message, timeout) => (window.__toast(message), orig(kind, message, timeout))
   })
+  // 测试目录没有就建（已存在时后端回 409，忽略）
+  await page.evaluate((p) => fetch('/api/files/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) }).then((x) => x.status), SRC)
   await page.evaluate((dir) => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
     const tabs = pinia._s.get('tabs')
@@ -81,10 +71,27 @@ try {
   }, SRC)
   await sleep(4000)
 
-  const listing = await page.evaluate((p) => fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500').then((r) => r.json()), SRC)
-  files = listing.items.filter((i) => i.kind === 'file').sort((a, b) => a.size - b.size)
-  const smallest = files[0]
-  console.log('用于测试的最小文件:', smallest.name, smallest.size, 'bytes | 来源目录文件数', files.length)
+  // 样本文件不在就自己传一个（走粘贴上传路径，不碰用户的真实文件），等它出现在测试目录里
+  let smallest = null
+  for (let i = 0; i < 40 && !smallest; i++) {
+    const listing = await page.evaluate((p) => fetch('/api/files/list?path=' + encodeURIComponent(p) + '&page_size=500').then((r) => r.json()), SRC)
+    files = listing.items.filter((it) => it.kind === 'file')
+    smallest = files.find((it) => it.name === SAMPLE) ?? null
+    if (!smallest && i === 0) {
+      await page.evaluate((name) => {
+        const root = document.querySelector('[data-pane-root]')
+        root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        root.focus()
+        const dt = new DataTransfer()
+        dt.items.add(new File([new Uint8Array(64 * 1024)], name, { type: 'application/octet-stream' }))
+        root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      }, SAMPLE)
+    }
+    if (!smallest) await sleep(2000)
+  }
+  if (!smallest) throw new Error(`样本文件没能传进 ${SRC}：${SAMPLE}`)
+  console.log('样本文件:', smallest.name, smallest.size, 'bytes | 测试目录文件数', files.length)
+  await sleep(1500) // 上传收尾后的目录刷新让条目上屏
 
   // 1) 选中并 Ctrl+C
   await clickItem(smallest.name)

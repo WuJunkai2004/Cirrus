@@ -1,5 +1,6 @@
 // 一次性端到端：上传完成后文件视图自动刷新（真服务 13900 + 无头 Chrome）。
-// 写操作只落在自建的云端临时目录 /cirrus-refresh-<随机>/（两个小文件）；结束后删除该目录，
+// 写操作只落在专用测试目录里的自建临时目录 /cirrus-test/cirrus-refresh-<随机>/（两个小文件；专用测试目录
+// 没有就建一个）；结束后删除该临时目录，
 // 并在回收站里按「id + 完整名字」双重匹配把自己的条目彻底删除。绝不清空回收站、不做模糊批删。
 // 覆盖两个入口：合成粘贴（multipart）与本机路径上传（直接打开确认弹窗，不碰系统选择器）。
 // 断言的是时机：云端上传完成之前没有提示也没有刷新；完成之后自动重新请求目录、文件出现在
@@ -12,8 +13,8 @@ import puppeteer from 'puppeteer-core'
 
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
 const TS = Date.now().toString(36)
-const TMP = `/cirrus-refresh-${TS}`
-const TMP_BASE = TMP.slice(1)
+const TMP = `/cirrus-test/cirrus-refresh-${TS}`
+const TMP_BASE = TMP.slice(TMP.lastIndexOf('/') + 1)
 const PASTE_NAME = `cirrus-paste-${TS}.bin`
 const LOCAL_NAME = `cirrus-local-${TS}.bin`
 const LOCAL_FILE = join(tmpdir(), LOCAL_NAME)
@@ -85,7 +86,8 @@ try {
   }
   writeFileSync(LOCAL_FILE, Buffer.alloc(1024 * 1024, 7))
 
-  // ---------- 准备：自建云端临时目录 ----------
+  // ---------- 准备：专用测试目录（没有就建，已存在时后端回 409、忽略）+ 自建的临时目录 ----------
+  await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
   const mk = await api('POST', '/api/files/mkdir', { path: TMP })
   check('创建云端临时目录', mk.status === 200, `${mk.status} ${mk.json?.message ?? ''}`)
   created = mk.status === 200

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
 const TS = Date.now().toString(36)
-const TMP = `/cirrus-recycle-${TS}`
+const TMP = `/cirrus-test/cirrus-recycle-${TS}`
 const PROBE = 'probe.txt'
 const PREFIX = 'cirrus-recycle-'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -46,7 +46,7 @@ const findInRecycle = async (name) => {
     const r = await api('GET', `/api/recycle?limit=100${q}`)
     if (r.status !== 200) throw new Error(`GET /api/recycle 失败：${r.status} ${JSON.stringify(r.json)}`)
     // 回收站里的条目名不带路径（也没有开头的斜杠），按 basename 精确匹配
-    const hit = (r.json?.items ?? []).find((x) => x.name === name.replace(/^\/+/, ''))
+    const hit = (r.json?.items ?? []).find((x) => x.name === name.split('/').filter(Boolean).pop())
     if (hit) return hit
     cursor = r.json?.next_cursor
     if (!cursor) return null
@@ -122,6 +122,8 @@ try {
 
   // ---------- [C] 还原 ----------
   console.log('\n[C 还原]')
+  // 专用测试目录没有就建（已存在时后端回 409、忽略）
+  await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
   const mk = await api('POST', '/api/files/mkdir', { path: TMP })
   check('创建云端临时目录', mk.status === 200, `${mk.status} ${mk.json?.message ?? ''}`)
   const form = new FormData()
