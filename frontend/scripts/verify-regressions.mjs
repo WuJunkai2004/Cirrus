@@ -2625,10 +2625,10 @@ function installFakeRemote(page) {
     }
     const hasPassword = state.password_set || (typeof body.password === 'string' && body.password !== '')
     if (body.enabled && !hasPassword) {
-      return reply(400, { code: 400, message: '开启远程访问需要先设置密码' })
+      return reply(400, { code: 400, message: '允许远程连接需要先设置密码' })
     }
     if (body.enabled && !ips.length && !hosts.length) {
-      return reply(400, { code: 400, message: '开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置' })
+      return reply(400, { code: 400, message: '允许远程连接需要至少一项 IP 或域名白名单，否则所有连接都会被重置' })
     }
     state.enabled = Boolean(body.enabled)
     state.allowed_ips = ips
@@ -2804,13 +2804,13 @@ async function remoteSection(browser, check, errors) {
 
       // 勾「允许远程连接」即存：没有密码（契约先查密码），被拒 → 面板内错误框 + 开关回弹
       await toggleEnabled()
-      await waitPanelText('开启远程访问需要先设置密码')
+      await waitPanelText('允许远程连接需要先设置密码')
       const b2 = await waitFor(panelOf, (c) => c.enabled === false, '开关回弹')
       const st2 = await backendState()
       hit(
         'R2 无密码启用被拒（即存）：错误显示在面板里、开关回弹、后端 enabled 仍为 false、请求体 enabled=true 且不带 listen',
         b2.enabled === false &&
-          b2.errorText.includes('开启远程访问需要先设置密码') &&
+          b2.errorText.includes('允许远程连接需要先设置密码') &&
           st2.enabled === false &&
           fake.puts.length === 1 &&
           fake.puts[0].enabled === true &&
@@ -2875,7 +2875,7 @@ async function remoteSection(browser, check, errors) {
 
       // 清空白名单（保持启用）：域名清空被拒（需要至少一项），错误显示在面板里
       await fillCard({ ips: '', hosts: '' })
-      await waitPanelText('开启远程访问需要至少一项 IP 或域名白名单')
+      await waitPanelText('允许远程连接需要至少一项 IP 或域名白名单')
       const st7 = await backendState()
       hit(
         'R7 空白名单启用被拒：错误显示在面板里、后端 enabled 与域名白名单不变',

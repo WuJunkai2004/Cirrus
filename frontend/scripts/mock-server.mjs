@@ -868,9 +868,9 @@ const server = createServer(async (req, res) => {
       const enabled = Boolean(body.enabled)
       const hasPassword =
         remote.password_set || (typeof body.password === 'string' && body.password !== '')
-      if (enabled && !hasPassword) return bad(res, 400, '开启远程访问需要先设置密码')
+      if (enabled && !hasPassword) return bad(res, 400, '允许远程连接需要先设置密码')
       if (enabled && !ips.length && !hosts.length) {
-        return bad(res, 400, '开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置')
+        return bad(res, 400, '允许远程连接需要至少一项 IP 或域名白名单，否则所有连接都会被重置')
       }
       remote.enabled = enabled
       remote.allowed_ips = ips

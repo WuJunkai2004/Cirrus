@@ -137,11 +137,11 @@ fn build_settings(
         password_hash,
     };
     if next.enabled && !next.has_password() {
-        return Err(ApiError::bad_request("开启远程访问需要先设置密码"));
+        return Err(ApiError::bad_request("允许远程连接需要先设置密码"));
     }
     if next.enabled && next.allowed_ips.is_empty() && next.allowed_hosts.is_empty() {
         return Err(ApiError::bad_request(
-            "开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置",
+            "允许远程连接需要至少一项 IP 或域名白名单，否则所有连接都会被重置",
         ));
     }
     Ok(next)

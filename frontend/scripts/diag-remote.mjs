@@ -247,8 +247,8 @@ async function apiChecks() {
   // 开启时的校验先密码后白名单：第一个用例白名单非空、没带密码，报密码那条；
   // 第二个带密码、白名单全空，报白名单那条。
   const cases = [
-    ['开启但没带密码（之前也没设过）→ 400 提示先设密码', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] }, 400, '开启远程访问需要先设置密码'],
-    ['开启但两个白名单都空 → 400 提示要有白名单', { enabled: true, allowed_ips: [], allowed_hosts: [], password: PASSWORD }, 400, '开启远程访问需要至少一项 IP 或域名白名单'],
+    ['开启但没带密码（之前也没设过）→ 400 提示先设密码', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] }, 400, '允许远程连接需要先设置密码'],
+    ['开启但两个白名单都空 → 400 提示要有白名单', { enabled: true, allowed_ips: [], allowed_hosts: [], password: PASSWORD }, 400, '允许远程连接需要至少一项 IP 或域名白名单'],
     ['非法 IP', { enabled: true, allowed_ips: ['999.1.1.1'], allowed_hosts: [], password: PASSWORD }, 400, 'IP'],
     ['带端口的域名', { enabled: true, allowed_ips: [], allowed_hosts: [`${HOST}:13900`], password: PASSWORD }, 400, '主机名'],
     ['带 scheme 的域名', { enabled: true, allowed_ips: [], allowed_hosts: [`https://${HOST}`], password: PASSWORD }, 400, '主机名'],
