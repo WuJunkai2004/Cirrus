@@ -9,6 +9,19 @@
 
 ## 快速开始
 
+### 下载
+
+[Releases](https://github.com/WuJunkai2004/Cirrus/releases) 里每个版本都有预编译包，前端已嵌入、解压即用：
+
+| 平台 | 包 |
+|---|---|
+| Windows x64 | `cirrus-<版本>-win-x64.zip` |
+| Linux x64（glibc ≥ 2.39，Ubuntu 24.04 / Debian 13 起） | `cirrus-<版本>-linux-gnu-x64.tar.gz` |
+| Linux x64（musl，静态链接，不挑发行版） | `cirrus-<版本>-linux-musl-x64.tar.gz` |
+| macOS Apple Silicon（11 起） | `cirrus-<版本>-macos-arm64.tar.gz` |
+
+系统托盘、开机自启、「已安装为应用」只在 Windows 上有，Linux / macOS 上是普通后台进程。macOS 包没有签名与公证，浏览器下载解压后要先 `xattr -d com.apple.quarantine cirrus`。
+
 ### 获取 Token
 
 1. 浏览器登录 [yun.139.com](https://yun.139.com)
@@ -35,6 +48,10 @@ cargo run -p cirrus                 # 后端（debug 构建运行时读磁盘上
 npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 # 无后端联调：npm --prefix frontend run mock && CIRRUS_API_TARGET=http://127.0.0.1:13901 npm --prefix frontend run dev
 ```
+
+### 发布新版本
+
+版本号只在 `crates/cirrus/Cargo.toml` 的 `version` 里。改成新版本 → commit → push 到 `main`，GitHub Actions 会编译上面四个平台的包并发布到 Releases；版本号没变的 push 不会发布。有平台编译失败时什么都不发，下次 push 自动重来；包没挂齐就中断的，下次 push 会补齐。
 
 ## 功能
 

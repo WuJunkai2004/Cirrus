@@ -14,6 +14,7 @@
 - `vendor/cloud139/` — 139 客户端库的 vendored 补丁版（上游 5.0，源提交 `554f4a8`），path 依赖、`exclude` 出 workspace：根目录 `cargo test` 不跑它的测试，`cargo fmt --all` 却会格式化它。补丁三处：回收站接口 `recycle_*`（上游没有，未提 PR）、`parse_personal_time` 无时区时间按东八区解析（139 返回北京墙钟，上游按 UTC 会偏 8 小时）、`FileItem::for_test`（non_exhaustive 的构造入口）。清单在其 `README.md`，改补丁时同步。
 - `frontend/` — Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa；`dist/` 由 rust-embed 嵌入。`scripts/`：`mock-server.mjs`、`verify*.mjs`（冒烟）、`diag-*.mjs`（真机诊断）、`render-icons.mjs`（图标）。
   - 图标（`public/favicon.svg`、`pwa-*.png`、`maskable-512x512.png` 与后端的托盘 PNG、ICO）全部由 `render-icons.mjs` 渲染，**改 logo 只改脚本再重跑**（`npm run icons`），不手改位图。摆位经光学校正（外框居中为底、重心向画布中心校正 50%，`CENTER_K`；小尺寸版只校正横向，maskable 只做外框居中）；写盘前两道程序化断言（16px@1x 五条硬指标、maskable 外框中心偏离画布 ≤1%），不过就不写盘、非零退出。`--check=1` 打印摆位表并把对照图写进 `logo/`（不是只读，会重渲产物）；`--compare` 的对照图只写系统临时目录。`logo/` 整个目录已 gitignore。改完图标任务栏不会自己换（资源管理器按路径缓存，要重启它；PWA 要重装或等 Chrome 更新检查）。
+- `.github/workflows/release.yml` — 发布工作流，唯一的触发是 push 到 `main`。「判定版本」作业读 `crates/cirrus/Cargo.toml` 的 `version`：`v<版本>` 的 Release 已存在且四个包挂齐 → 跳过；存在但没挂齐（发布中途失败）→ 重新编译补齐；不存在 → 与基线比（基线 = 最近一次发布的 tag，一次都没发过 = 接入本工作流之前的那个提交），不同才发布——所以只改代码、不改版本号的 push 什么都不发。读 GitHub 接口失败（重试三次后）是作业失败，不能把「读不到」当成「没发过」。四个平台并行编译（`win-x64` / `linux-gnu-x64` / `linux-musl-x64` / `macos-arm64`：各自先构建前端，再 `cargo build --release --locked`，然后启动冒烟——起服务、比对 `/api/system/info` 的版本号、取首页）→ `release` 作业建 tag `v<版本>`（指向触发的那次提交）与 Release（自动生成说明）。gnu 包的 glibc 门槛 = runner 的版本（`ubuntu-24.04` → 2.39，日志里打印），macOS 的最低系统版本 = 矩阵里的 `deploy`（11.0，不设就是 runner 的版本）。action 版本固定为各自的最新 release，升级前用 `gh api repos/<owner>/<repo>/releases/latest --jq .tag_name` 查。
 
 ## 命令
 
@@ -61,6 +62,7 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
 ### 用户偏好
 
 - **只构建 debug**，除非用户明确要出包。
+- **版本号只能用户自己改**：唯一来源是 `crates/cirrus/Cargo.toml` 的 `version`，智能体永远不改它。发新版 = 用户改它 → commit → push，发布工作流全自动出四个平台的包，不需要在 GitHub 上手动点任何东西。
 - **每轮做完直接提交，不用问**（全中文提交信息；纯格式化之类的改动单独成一个提交）。
 - **布局 / 设计类需求先对齐再动手**；开放式需求只就**返工代价最大的那一个取舍**用选择题问一次，其余按现有设计语言直接做。
 - 用户会**连续、快速地**报问题并自行补充：每条都要明确回应（做完了 / 没做完、原因、谁在做）；长任务中途给阶段性汇报。
@@ -84,9 +86,10 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
 
 ## 验证与测试
 
-- 无 CI、无 git hook。Rust 单测都是模块内 `#[cfg(test)]` 的脱网测试，锁定了这些模块的规则：`guard.rs`（来源分类与路由 → 访问级别映射）、`remote.rs`、`webdav/`、`config.rs`（旧配置迁移）、`api/accounts.rs`（账号校验）、`api/webdav.rs` 与 `api/remote.rs`（设置校验）、`api/sync_tasks/`（任务校验与护栏）、`api/downloads.rs`（覆盖回滚）、`list_cache.rs`（墓碑）、`api/gallery.rs`、`desktop/`、`main.rs`（监听在线换绑）。
+- 没有测试 CI、没有 git hook（只有发布工作流，见「布局」）。Rust 单测都是模块内 `#[cfg(test)]` 的脱网测试，锁定了这些模块的规则：`guard.rs`（来源分类与路由 → 访问级别映射）、`remote.rs`、`webdav/`、`config.rs`（旧配置迁移）、`api/accounts.rs`（账号校验）、`api/webdav.rs` 与 `api/remote.rs`（设置校验）、`api/sync_tasks/`（任务校验与护栏）、`api/downloads.rs`（覆盖回滚）、`list_cache.rs`（墓碑）、`api/gallery.rs`、`desktop/`、`main.rs`（监听在线换绑）。
 - **门槛**：Rust 改动要 `cargo fmt --all -- --check` 干净、`cargo clippy --all-targets` 零警告（保持）；前端 `vue-tsc` 零报错（开了 `noUnusedLocals` / `noUnusedParameters`）。
 - **rustfmt**：没有 `rustfmt.toml`，全部源码（含 `vendor/cloud139` 的补丁代码）都按默认配置格式化过；改完 Rust 跑 `cargo fmt --all`，不手写相左的排版。只查不改必须用 `--check`——`--files-with-diff`（`-l`）会写盘。
+- **非 Windows 平台本机检查不了**（`cargo check --target …` 会卡在 `aws-lc-sys` 的构建脚本上，它要目标平台的 C 编译器），只有发布工作流编译 Linux / macOS。动到平台门控、依赖或工作流后，在临时分支上跑「试运行版」：触发分支改成它、`release` 作业加 `draft: true`，判定原样——先验「版本号没变 → 跳过」这条首次运行必经的路；要验完整的编译 / 发布链路，再把判定里的 `if [ "$now" = "$before" ]` 改成 `if false`。跑完删分支与草稿（草稿不产生 tag）。CI 的构建带 `--locked`：改了 `Cargo.toml` 的依赖，`Cargo.lock` 要一起提交。
 - **前端冒烟**：起 mock（13901）和指向它的 dev（`CIRRUS_API_TARGET=http://127.0.0.1:13901`，5173），跑 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，约 2 分钟，任一项失败退出码非 0）。除基本界面外有十节回归，各在独立的隐身上下文里跑，多数把接口拦截成假数据 / 可控延迟：`verify-regressions.mjs`（选择云端文件夹、侧栏固定项高亮、传输进度、叠放弹窗的 Esc 与底层快捷键、上传后自动刷新、图片页与回收站页、账号管理、远程访问设置）、`verify-regressions-remote.mjs`（远程会话隐藏本机入口、账号会话受限形态）。**UI 改版后要把探针对一遍**——探针靠界面文案定位控件，改版后不报错、只是空转。
   - 前端地址用 `CIRRUS_VERIFY_BASE` 覆盖。「远程会话」一节另需一个非回环主机名：再起一个 dev（`CIRRUS_API_TARGET=http://127.0.0.1:13901 CIRRUS_VITE_HOST=127.0.0.2 npx vite --port 5174 --strictPort`）并设 `CIRRUS_VERIFY_REMOTE_BASE=http://127.0.0.2:5174`。「账号会话」一节要单独一套 mock + dev（起法以 `verify-regressions-remote.mjs` 文件头为准）：mock `CIRRUS_MOCK_PORT=13912 CIRRUS_MOCK_SESSION=account node scripts/mock-server.mjs`，dev `CIRRUS_API_TARGET=http://127.0.0.1:13912 CIRRUS_VITE_HOST=127.0.0.3 npx vite --port 5175 --strictPort`，设 `CIRRUS_VERIFY_ACCOUNT_BASE=http://127.0.0.3:5175`；不设则该节跳过、零计数。第二个 dev **必须用 `CIRRUS_VITE_HOST` 而不是 `--host`**：共用 `node_modules/.vite` 的两个 dev 依赖预优化互相覆盖（`EPERM: rename deps_temp_…`），页面加载到两份 pinia、首屏起不来（`no active Pinia`），所以三套 dev 的 `CIRRUS_VITE_HOST` 必须互不相同、依赖缓存才分得开。整套冒烟换到别的端口隔离跑时（如并行的子智能体）也一样：`CIRRUS_VITE_HOST=localhost npx vite --port 5183 --strictPort`，地址用 `http://localhost:5183`。**别把 `CIRRUS_VERIFY_BASE` 指向别的回环 IP**（如 `127.0.0.3`）：前端只把 `localhost` / `127.0.0.1` / `::1` / `*.localhost` 当本机会话，其余会被当成远程会话、本机入口隐藏，上传节必挂。
   - 写用例的坑：真实双击是两次按下 / 松开（第二次 `clickCount: 2`；puppeteer 的 `click({ clickCount: 2 })` 不产生 `dblclick`）；断言「不出现 0%」要匹配独立的 0%；负向用例的 400 会被浏览器记成资源加载失败，接控制台报错要过滤（`wireErrors` 的 `ignore4xx`）。
@@ -153,6 +156,7 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
 - 回收站（`api/recycle.rs`）：`GET /api/recycle?cursor=&limit=`（默认 100、**上限 100**，云端硬限制）、`POST /api/recycle/restore {ids}`（还原到原位置）、`POST /api/recycle/delete {ids}`（彻底删除）；`ids` 非空且 ≤ 100。条目只有名字、不带路径，一律按 `id` 操作。没有「清空回收站」接口（刻意不做）。
 - **同步任务护栏**（`api/sync_tasks/`，脱网单测锁定）：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或无法确认来源非空时不出手（来源为空 → skipped，来源目录不存在 → failed）；保存时拒绝「镜像删除 + 云端根目录 / 盘符根」；文件夹监控只支持上传方向；上传方向生成计划前先确保云端目标目录存在（`ensure_cloud_target`）；每次运行结束整体 `list_cache.clear()`。
 - 桌面集成（`desktop.rs`）：单实例——首选端口被占时探测 `/api/system/info`，是 Cirrus 就通知它开窗口、自己退出；release 无控制台；日志 `<cache_dir>/logs/cirrus.log`（每次启动截断）；CLI `--open` / `--hidden` / `--quit`；`POST /api/system/open` 优先启动 PWA 快捷方式，找不到才开浏览器；Windows 能力失败只降级。退出时 `/api/events` 的 SSE 流主动结束（否则优雅关闭一直等它、进程退不出去），`shutdown_watcher` 有 5 秒看门狗兜底强退。debug 构建的 stdout 日志写入器必须吞掉写错误（`SafeStdout`），否则控制台 / 管道断开时会 panic 并杀死处理请求的任务。
+- **平台门控**：托盘（`desktop/tray.rs`）、快捷方式（`desktop/shortcut.rs`）、对话框挂主窗口只在 Windows 编译，`tray-icon` / `windows` / `raw-window-handle` 是 `[target.'cfg(windows)'.dependencies]`——新增 Windows 专属的 crate 或模块照此处理，否则 Linux / macOS 的发布构建直接挂。`rfd` 不带默认的 `wayland` 特性：它会动态链接系统 `libwayland-client`，musl 包就不是纯静态的了（Linux 的系统选择器走 XDG portal，不依赖 GTK）。
 - **托盘左键一次手势（单击 / 双击 / 连点）只打开一次**（`desktop/tray.rs::ClickGesture`）：tray-icon 0.24 的窗口类没注册 `CS_DBLCLKS`，双击就是两组按下 / 松开，只能按系统双击时长（`GetDoubleClickTime`）做时间窗口。打开窗口 / URL 拉起的 `cmd` 必须带 `CREATE_NO_WINDOW`，否则每次单击托盘闪一个黑框。
 - **PWA 检测只认真正的 PWA 启动快捷方式**（`desktop/shortcut.rs`）：路径上排除任何 `Startup` 目录（「开机自启」的快捷方式也叫 `Cirrus.lnk`，当成 PWA 会让托盘双击拉起又一个 cirrus.exe、循环拉起）；再用 COM（`IShellLinkW`）读目标，必须是浏览器应用模式启动器（`chrome_proxy.exe` / `msedge_proxy.exe` / 带 `--app-id=`、`--app=` / `explorer.exe shell:AppsFolder\…`）且不是本程序。拿不准一律当「没装」（`open_window` 回退到浏览器）。新增会拉起本程序的快捷方式时别放进搜索根，或同步更新判定。
 
