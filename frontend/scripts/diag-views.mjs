@@ -1,6 +1,7 @@
 // 一次性诊断：真实服务（默认 13900，可用 CIRRUS_API 换）上对「图片」「回收站」两页做**只读**验收。
-// 图片页：外壳几何（横幅 / 导航窗格 / 内容卡片）、悬停、月份槽位（固定行、无底色、滚动切月）、分段筛选、
-// 预览能打开；回收站页：外壳几何、固定列头（不随滚动动、与行逐列对齐）、点选 / Ctrl+A 的「已选」胶囊。
+// 图片页：外壳几何（横幅 / 导航窗格 / 内容卡片）、悬停、月份槽位（固定行、无底色、滚动切月、
+// 标签随自带标题滚出顶缘淡入）、每月自带标题（静态行、无底色）、分段筛选、预览能打开；
+// 回收站页：外壳几何、固定列头（不随滚动动、与行逐列对齐）、点选 / Ctrl+A 的「已选」胶囊。
 // 回收站页只做点选与 Ctrl+A——绝不按 Delete、不点「还原」「彻底删除」。不弹任何系统窗口。
 // 截图落 <系统临时目录>/cirrus-views-accept（可用 CIRRUS_SHOT_DIR 换），不进仓库。改 GalleryView / RecycleView 后跑一遍。
 // 前置：调试服务在 13900 且已登录（debug 构建直接读磁盘上的 dist）。
@@ -142,6 +143,52 @@ try {
     }, SCROLLER)
   const slot0 = await slotOf()
   check('月份槽位在滚动区外、紧贴其上，且没有自己的底色', slot0.aboveScroller && slot0.bg === 'rgba(0, 0, 0, 0)', JSON.stringify(slot0))
+
+  // 槽位文字在 40px 行内垂直居中：外层行居中、内层行负责片段间基线对齐
+  const slotCenter = await page.evaluate(() => {
+    const slot = document.querySelector('.gallery-month-slot')
+    const line = slot?.querySelector('.gallery-month-line')
+    if (!slot || !line) return null
+    const s = slot.getBoundingClientRect()
+    const l = line.getBoundingClientRect()
+    const spans = [...line.querySelectorAll('span')].map((x) => x.getBoundingClientRect())
+    const u = spans.length ? { top: Math.min(...spans.map((r) => r.top)), bottom: Math.max(...spans.map((r) => r.bottom)) } : null
+    return { lineGap: [l.top - s.top, s.bottom - l.bottom], spanGap: u ? [u.top - s.top, s.bottom - u.bottom] : null }
+  })
+  check(
+    '槽位文字在 40px 行内垂直居中（内层行与文字 span 的上下留白差都 ≤ 2px）',
+    slotCenter != null && Math.abs(slotCenter.lineGap[0] - slotCenter.lineGap[1]) <= 2 && slotCenter.spanGap != null && Math.abs(slotCenter.spanGap[0] - slotCenter.spanGap[1]) <= 2,
+    JSON.stringify(slotCenter),
+  )
+
+  // 每月自带标题（滚动区里、随内容滚走）：第一个月没有，后续月份节开头有；静态行、无底色
+  const heads = await page.evaluate(() => {
+    const secs = [...document.querySelectorAll('.gallery-month')]
+    return {
+      firstHasHead: secs[0]?.querySelector('[data-gallery-month-head]') != null,
+      rest: secs.slice(1).map((s) => {
+        const h = s.querySelector('[data-gallery-month-head]')
+        return h && s.firstElementChild === h
+          ? {
+              key: h.getAttribute('data-gallery-month-head'),
+              pos: getComputedStyle(h).position,
+              bg: getComputedStyle(h).backgroundColor,
+              text: h.textContent.replace(/\s+/g, ' ').trim(),
+              // 标题文字相对本节网格左缘的偏移：应为 0（同一列）
+              dx: h.querySelector('span').getBoundingClientRect().left - s.querySelector('.gallery-grid').getBoundingClientRect().left,
+            }
+          : null
+      }),
+    }
+  })
+  check('第一个月份节没有自带标题（顶部槽位就是它的标题）', !heads.firstHasHead, JSON.stringify(heads.firstHasHead))
+  if (heads.rest.length > 0)
+    check(
+      '后续月份节开头都有自带标题：静态行、无底色、与网格左对齐',
+      heads.rest.every((h) => h && h.pos === 'static' && h.bg === 'rgba(0, 0, 0, 0)' && Math.abs(h.dx) <= 1),
+      JSON.stringify(heads.rest),
+    )
+  else console.log('SKIP  每月自带标题（只有一个月份节）')
   if (stats.months.length >= 2) {
     // 把窗口压矮，让后面的月份有可能滚到视口顶端（最后一个月往往不满一屏，900px 高时滚到底
     // 视口顶端仍可能停在倒数第二个月里——那时槽位不换是正确的）。循环逼近：月份节带
@@ -207,6 +254,47 @@ try {
     await sleep(600)
     const slotTop = await slotOf()
     check('滚回顶部：槽位回到第一个月', slotTop.scrollTop === 0 && slotTop.text.includes(`${Number(stats.months[0].slice(5, 7))} 月`), JSON.stringify(slotTop))
+
+    // 标签淡入：槽位标签透明度 = 当前月自带标题滚出滚动区顶缘的比例（精确 scrollTo）。
+    // 第二个月份节顶缘在滚动内容里的坐标每次现场量（content-visibility 只在远离视口时才
+    // 改布局，这里只往深处走一点点，几何稳定）
+    const fadeProbe = (dy) =>
+      page.evaluate(
+        ({ sel, dy }) => {
+          const cont = document.querySelector(sel)
+          const sec = cont.querySelectorAll('.gallery-month')[1]
+          const at = sec.getBoundingClientRect().top - cont.getBoundingClientRect().top + cont.scrollTop
+          cont.scrollTo(0, at + dy)
+        },
+        { sel: SCROLLER, dy },
+      )
+    const fadeState = () =>
+      page.evaluate((sel) => {
+        const slot = document.querySelector('.gallery-month-slot')
+        const line = slot?.querySelector('.gallery-month-line')
+        return {
+          label: slot ? slot.textContent.replace(/\s+/g, ' ').trim() : null,
+          opacity: line ? Number(getComputedStyle(line).opacity) : null,
+          scrollTop: document.querySelector(sel).scrollTop,
+        }
+      }, SCROLLER)
+    const m1 = `${Number(stats.months[1].slice(5, 7))} 月`
+    const m0 = `${Number(stats.months[0].slice(5, 7))} 月`
+    await sleep(300)
+    await fadeProbe(42)
+    await sleep(500)
+    const f1 = await fadeState()
+    check('第二个月标题完全滚出顶缘：槽位显示它、标签透明度 1', f1.label.includes(m1) && f1.opacity === 1, JSON.stringify(f1))
+    await fadeProbe(20)
+    await sleep(500)
+    const f2 = await fadeState()
+    check('标题滚出一半：槽位标签透明度 ≈ 0.5', f2.opacity != null && Math.abs(f2.opacity - 0.5) <= 0.15, JSON.stringify(f2))
+    await fadeProbe(-80)
+    await sleep(500)
+    const f3 = await fadeState()
+    check('自带标题还在视口里时槽位仍显示上一个月', f3.label.includes(m0) && !f3.label.includes(m1), JSON.stringify(f3))
+    await page.evaluate((sel) => document.querySelector(sel).scrollTo(0, 0), SCROLLER)
+    await sleep(300)
   } else {
     console.log('SKIP  滚动切月（相册只有一个月，滚不出第二个月）')
   }

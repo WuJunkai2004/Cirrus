@@ -1510,9 +1510,11 @@ async function uploadSection(browser, check, errors) {
 // - 图片页基本形态：横幅页头与格子数（mock 的 /api/gallery 曾因遍历 Map 的写法一直返回
 //   空，「5 个格子」这条把它锁住）、卡片几何（四周各 8px）、分段筛选、筛选跨视图保留、
 //   点格子开预览；
-// - 月份槽位：基础数据只有一个月份、滚不动，用请求拦截把 /api/gallery 换成两个月份的假
-//   数据。槽位是卡片顶部的固定行（滚动区外、无底色），滚动时切换成「当前滚到最上面的
-//   那个月」，滚回顶部回到第一个月；
+// - 月份槽位与每月自带标题：基础数据只有一个月份、滚不动，用请求拦截把 /api/gallery 换成
+//   两个月份的假数据。槽位是卡片顶部的固定行（滚动区外、无底色），滚动时切换成「当前滚到
+//   最上面的那个月」，标签透明度 = 该月自带标题滚出顶缘的比例（第一个月没有标题，恒 1）；
+//   滚动区里除第一个月外每月节开头自带一行静态标题（随内容滚走，绝不吸顶）；滚回顶部回
+//   到第一个月；
 // - 回收站：列头是滚动区外的固定行（无底色、滚动不动、右端补齐滚动条宽度后与行逐列对
 //   齐）、选择 / Ctrl+A / 空白清除、游标翻页、剩余天数胶囊分档；Delete 只验证「会弹确认
 //   框」（Esc 关掉，绝不点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）。
@@ -1672,7 +1674,7 @@ async function viewsSection(browser, check, errors) {
     }
   })
 
-  // —— 场景二：月份槽位（拦截 /api/gallery 造两个月份的数据） ——
+  // —— 场景二：月份槽位与每月自带标题（拦截 /api/gallery 造两个月份的数据） ——
   await withFreshContext(browser, async (ctx) => {
     const page = await ctx.newPage()
     await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
@@ -1693,28 +1695,75 @@ async function viewsSection(browser, check, errors) {
       return req.continue()
     })
 
-    // 槽位状态：显示的月份、几何与底色；滚动区里不应再有任何月份标题
+    // 槽位状态：显示的月份、几何与底色；每月节的自带标题；标签透明度与行内垂直居中
     const ssnap = () =>
       page.evaluate((cardSel) => {
         const card = document.querySelector(cardSel)
         const cont = card?.querySelector('.overflow-y-auto')
         const slot = card?.querySelector('.gallery-month-slot')
         const secs = [...(card?.querySelectorAll('.gallery-month') ?? [])]
+        const line = slot?.querySelector('.gallery-month-line')
+        const lineRect = line?.getBoundingClientRect()
+        const slotRect = slot?.getBoundingClientRect()
+        const spans = [...(line?.querySelectorAll('span') ?? [])].map((x) => x.getBoundingClientRect())
+        const spanUnion = spans.length
+          ? { top: Math.min(...spans.map((r) => r.top)), bottom: Math.max(...spans.map((r) => r.bottom)) }
+          : null
+        const head = secs[1]?.querySelector('[data-gallery-month-head]')
+        // 左对齐：自带标题文字、槽位文字、网格三者同一列（滚动区的 px-5 负责缩进，标题自己不再加内边距）
+        const headSpan = head?.querySelector('span')?.getBoundingClientRect() ?? null
+        const gridRect = secs[1]?.querySelector('.gallery-grid')?.getBoundingClientRect() ?? null
         return {
-          months: secs.length,
+          alignX:
+            headSpan && gridRect && spans.length
+              ? { head: headSpan.left, slot: spans[0].left, grid: gridRect.left }
+              : null,
+          months: secs.map((s) => ({
+            key: s.getAttribute('data-gallery-month'),
+            headKey: s.querySelector('[data-gallery-month-head]')?.getAttribute('data-gallery-month-head') ?? null,
+            headIsFirst: s.firstElementChild?.hasAttribute('data-gallery-month-head') ?? false,
+          })),
+          headText: head?.textContent.replace(/\s+/g, ' ').trim() ?? null,
+          headPos: head ? getComputedStyle(head).position : null,
+          headBg: head ? getComputedStyle(head).backgroundColor : null,
           cells: card?.querySelectorAll('.gallery-month .gallery-cell').length ?? 0,
-          stickyTitles: card?.querySelectorAll('.gallery-month .gallery-month-title').length ?? 0,
           label:
             slot && !slot.classList.contains('is-skeleton')
               ? slot.textContent.replace(/\s+/g, ' ').trim()
               : null,
-          top: slot?.getBoundingClientRect().top ?? null,
-          height: slot?.getBoundingClientRect().height ?? null,
+          opacity: line ? Number(getComputedStyle(line).opacity) : null,
+          gap:
+            slotRect && lineRect
+              ? {
+                  lineTop: lineRect.top - slotRect.top,
+                  lineBottom: slotRect.bottom - lineRect.bottom,
+                  spanTop: spanUnion ? spanUnion.top - slotRect.top : null,
+                  spanBottom: spanUnion ? slotRect.bottom - spanUnion.bottom : null,
+                }
+              : null,
+          top: slotRect?.top ?? null,
+          height: slotRect?.height ?? null,
           bg: slot ? getComputedStyle(slot).backgroundColor : null,
           inScroller: slot ? !!slot.closest('.overflow-y-auto') : null,
           scrollTop: cont?.scrollTop ?? 0,
         }
       }, CARD)
+
+    // 第二个月份节顶缘在滚动内容里的坐标（精确 scrollTo 用）：此刻上方月份节仍在渲染、
+    // content-visibility 不会动布局，几何可用
+    const secTopAt = () =>
+      page.evaluate((cardSel) => {
+        const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
+        const sec = document.querySelectorAll(`${cardSel} .gallery-month`)[1]
+        if (!cont || !sec) return null
+        return { at: sec.getBoundingClientRect().top - cont.getBoundingClientRect().top + cont.scrollTop }
+      }, CARD)
+
+    const scrollTo = (y) =>
+      page.evaluate(
+        ({ cardSel, y }) => document.querySelector(`${cardSel} .overflow-y-auto`)?.scrollTo(0, y),
+        { cardSel: CARD, y },
+      )
 
     try {
       await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
@@ -1726,16 +1775,76 @@ async function viewsSection(browser, check, errors) {
       )
       await sleep(200)
       let s = await ssnap()
-      hit('V8 两个月份数据生效：2 个分节、60 个格子', s.months === 2 && s.cells === 60, `${s.months} 节 ${s.cells} 格`)
-      hit('V8 滚动区里没有月份标题（改成了固定槽位）', s.stickyTitles === 0, `残留 ${s.stickyTitles} 个`)
+      hit('V8 两个月份数据生效：2 个分节、60 个格子', s.months.length === 2 && s.cells === 60, `${s.months.length} 节 ${s.cells} 格`)
+      hit(
+        'V8 第一个月节没有自带标题、第二个月节开头有（key=2026-11）',
+        s.months[0]?.headKey === null && s.months[1]?.headKey === '2026-11' && s.months[1]?.headIsFirst === true,
+        JSON.stringify(s.months),
+      )
+      hit('V8 自带标题文案含月份与项数（11 月 / 30 项）', s.headText != null && s.headText.includes('11 月') && s.headText.includes('30 项'), s.headText)
+      hit(
+        'V8 自带标题文字与网格左缘、槽位文字左对齐（差 ≤ 1px）',
+        s.alignX != null && Math.abs(s.alignX.head - s.alignX.grid) <= 1 && Math.abs(s.alignX.head - s.alignX.slot) <= 1,
+        JSON.stringify(s.alignX),
+      )
+      hit(
+        'V8 自带标题是随内容滚走的静态行：position=static、无底色',
+        s.headPos === 'static' && s.headBg === 'rgba(0, 0, 0, 0)',
+        `position=${s.headPos} bg=${s.headBg}`,
+      )
       hit('V8 初始槽位显示第一个月（2026 12 月 30 项）', s.label != null && s.label.includes('12 月') && s.label.includes('30 项'), s.label)
       hit(
         'V8 槽位是滚动区外的固定行：高 40、无底色',
         s.inScroller === false && s.height != null && Math.abs(s.height - 40) <= 1 && s.bg === 'rgba(0, 0, 0, 0)',
         JSON.stringify({ inScroller: s.inScroller, height: s.height, bg: s.bg }),
       )
+      hit(
+        'V8 槽位文字在 40px 行内垂直居中（内层行与文字 span 的上下留白差都 ≤ 2px）',
+        s.gap != null && s.gap.spanTop != null && Math.abs(s.gap.lineTop - s.gap.lineBottom) <= 2 && Math.abs(s.gap.spanTop - s.gap.spanBottom) <= 2,
+        JSON.stringify(s.gap),
+      )
       const topBefore = s.top
       await page.screenshot({ path: tmpShot('views-gallery-months.png') })
+
+      // 精确滚动：第二个月的标题完全滚出顶缘（节顶缘 + 标题行高）→ 槽位切到 11 月、标签全显
+      let g = await secTopAt()
+      await scrollTo(g.at + 42)
+      await sleep(200)
+      s = await ssnap()
+      hit(
+        'V9 标题完全滚出顶缘：槽位显示 11 月且标签透明度 1',
+        s.scrollTop > 0 && s.label != null && s.label.includes('11 月') && s.opacity === 1,
+        `scrollTop=${s.scrollTop} label=${s.label} opacity=${s.opacity}`,
+      )
+      hit(
+        'V9 滚动时槽位纹丝不动（固定行不随内容滚）',
+        s.top != null && topBefore != null && Math.abs(s.top - topBefore) <= 1,
+        `before=${topBefore} after=${s.top}`,
+      )
+      await page.screenshot({ path: tmpShot('views-gallery-fade-in.png') })
+
+      // 标题滚出一半：标签透明度约 0.5（槽位与自带标题此消彼长，同一个月不会同屏都清楚）
+      g = await secTopAt()
+      await scrollTo(g.at + 20)
+      await sleep(200)
+      s = await ssnap()
+      hit(
+        'V9 标题滚出一半：槽位标签透明度 ≈ 0.5（±0.15）',
+        s.label != null && s.label.includes('11 月') && s.opacity != null && Math.abs(s.opacity - 0.5) <= 0.15,
+        `label=${s.label} opacity=${s.opacity} scrollTop=${s.scrollTop}`,
+      )
+
+      // 标题还完整在视口里（节顶缘没过滚动区顶缘）：槽位仍显示上一个月
+      g = await secTopAt()
+      await scrollTo(g.at - 80)
+      await sleep(200)
+      s = await ssnap()
+      hit(
+        'V9 自带标题还在视口里时槽位仍显示上一个月（12 月）',
+        s.label != null && s.label.includes('12 月') && !s.label.includes('11 月'),
+        `label=${s.label} scrollTop=${s.scrollTop}`,
+      )
+      await page.screenshot({ path: tmpShot('views-gallery-head-visible.png') })
 
       // 滚到最后：content-visibility 的估算高度会让一次滚动不准，循环逼近到底
       for (let i = 0; i < 40; i++) {
@@ -1754,11 +1863,6 @@ async function viewsSection(browser, check, errors) {
         'V9 滚到底后槽位切到最后一个月（2026 11 月 30 项）',
         s.scrollTop > 0 && s.label != null && s.label.includes('11 月') && s.label.includes('30 项'),
         `scrollTop=${s.scrollTop} label=${s.label}`,
-      )
-      hit(
-        'V9 滚动时槽位纹丝不动（固定行不随内容滚）',
-        s.top != null && topBefore != null && Math.abs(s.top - topBefore) <= 1,
-        `before=${topBefore} after=${s.top}`,
       )
       await page.screenshot({ path: tmpShot('views-gallery-sticky.png') })
 

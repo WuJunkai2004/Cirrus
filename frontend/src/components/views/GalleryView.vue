@@ -49,6 +49,10 @@ watch(
 const scroller = ref<HTMLElement | null>(null)
 /** 当前显示的月份下标：滚动区顶缘落在哪个月份节内 */
 const monthIdx = ref(0)
+/** 槽位标签的透明度 = 当前月自带标题滚出滚动区顶缘的比例（第一个月没有标题，恒 1） */
+const slotOpacity = ref(1)
+/** 月份自带标题的固定行高（.gallery-month-head 的 height，改 CSS 要同步） */
+const MONTH_HEAD_H = 40
 let rafId = 0
 let resizeOb: ResizeObserver | null = null
 
@@ -71,12 +75,27 @@ function computeMonthIndex(): number {
   return idx
 }
 
+/** 标签淡入比例：自带标题占节的开头 MONTH_HEAD_H px（第一个月除外），节顶缘滚过滚动区
+    顶缘多少、淡入多少——标题从内容里「挪」进顶部槽位，同一个月不会同屏都清楚 */
+function computeSlotOpacity(idx: number): number {
+  const cont = scroller.value
+  const months = gallery.months
+  if (!cont || idx <= 0 || months.length < 2) return 1
+  const sec = cont.querySelectorAll<HTMLElement>('.gallery-month')[idx]
+  if (!sec) return 1
+  // 标题顶缘就是节顶缘（节没有顶部内边距），用节的盒子量——content-visibility 跳过渲染时
+  // 子元素量不到，节的盒子恒可量
+  const passed = cont.getBoundingClientRect().top - sec.getBoundingClientRect().top
+  return Math.min(1, Math.max(0, passed / MONTH_HEAD_H))
+}
+
 /** rAF 节流：一帧至多按当前滚动位置重算一次 */
 function scheduleRecompute() {
   if (rafId) return
   rafId = requestAnimationFrame(() => {
     rafId = 0
     monthIdx.value = computeMonthIndex()
+    slotOpacity.value = computeSlotOpacity(monthIdx.value)
   })
 }
 
@@ -213,13 +232,14 @@ function focusPaneRoot(paneId: string) {
       </div>
     </Teleport>
 
-    <!-- 月份槽位：卡片顶部固定行，显示当前滚到最上面的那个月（替代旧的吸顶标题，没有自己的底色） -->
+    <!-- 月份槽位：卡片顶部固定行，显示当前滚到最上面的那个月（替代旧的吸顶标题，没有自己的底色）；
+         标签透明度跟随该月自带标题滚出顶缘的比例，第一个月 / 骨架期恒 1 -->
     <div v-if="showSlot" class="gallery-month-slot" :class="{ 'is-skeleton': !currentMonth }">
-      <template v-if="currentMonth">
+      <div v-if="currentMonth" class="gallery-month-line" :style="{ opacity: slotOpacity }">
         <span class="text-xs font-medium text-faint">{{ yearOf(currentMonth.key) }}</span>
         <span class="text-[15px] font-semibold">{{ monthOf(currentMonth.key) }}</span>
         <span class="text-xs text-dim tabular-nums">{{ currentMonth.items.length }} 项</span>
-      </template>
+      </div>
       <template v-else>
         <span class="gallery-sk-bar h-3 w-16" />
         <span class="gallery-sk-bar h-2.5 w-10" />
@@ -227,7 +247,7 @@ function focusPaneRoot(paneId: string) {
     </div>
 
     <!-- 滚动内容：不给上下 padding（留白在月份节上），月份节之间 20px 间距；
-         月份标题不再进滚动区，由上面的槽位显示 -->
+         除第一个月外每月节开头自带一行标题（随内容滚走，第一个月的标题就是上面的槽位） -->
     <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto px-5" @scroll.passive="scheduleRecompute">
       <!-- 首次加载：骨架屏（与正式版面同列数，加载完不跳） -->
       <div v-if="gallery.loading && !gallery.items.length" class="gallery-skeleton" aria-hidden="true">
@@ -253,9 +273,21 @@ function focusPaneRoot(paneId: string) {
         <p class="text-sm font-medium">没有图片或视频</p>
       </div>
 
-      <!-- 按月份分节（节内不再放标题） -->
+      <!-- 按月份分节：除第一个月外，节开头自带一行月份标题（静态、随内容滚走、绝不吸顶） -->
       <template v-else>
-        <section v-for="m in gallery.months" :key="m.key" class="gallery-month">
+        <section
+          v-for="(m, mi) in gallery.months"
+          :key="m.key"
+          class="gallery-month"
+          :data-gallery-month="m.key"
+        >
+          <div v-if="mi > 0" class="gallery-month-head" :data-gallery-month-head="m.key">
+            <div class="gallery-month-line">
+              <span class="text-xs font-medium text-faint">{{ yearOf(m.key) }}</span>
+              <span class="text-[15px] font-semibold">{{ monthOf(m.key) }}</span>
+              <span class="text-xs text-dim tabular-nums">{{ m.items.length }} 项</span>
+            </div>
+          </div>
           <div class="gallery-grid">
             <figure
               v-for="it in m.items"
@@ -308,19 +340,23 @@ function focusPaneRoot(paneId: string) {
 }
 
 /* 当前月份槽位：卡片顶部的固定行（在滚动区外面），没有自己的底色，
-   底边线把槽位和滚动区分开；padding 与滚动区的 px-5 对齐 */
+   底边线把槽位和滚动区分开；padding 与滚动区的 px-5 对齐。
+   外层行只负责 40px 高与垂直居中；三个文字片段的基线对齐在内层 .gallery-month-line
+   （is-skeleton 现在只是探针标记：骨架期没有内层行，占位条由外层行直接居中） */
 .gallery-month-slot {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   flex-shrink: 0;
   height: 40px;
   padding: 0 20px;
   border-bottom: 1px solid var(--color-base-border);
 }
-/* 骨架期的占位条竖直居中 */
-.gallery-month-slot.is-skeleton {
-  align-items: center;
+/* 槽位文字与月份自带标题共用的内层行：年 / 月 / 项数之间基线对齐 */
+.gallery-month-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 /* ---------- 月份节 ---------- */
@@ -335,6 +371,17 @@ function focusPaneRoot(paneId: string) {
 }
 .gallery-month:last-child {
   padding-bottom: 24px;
+}
+
+/* 滚动区里每个月自带标题（第一个月不放——顶部槽位就是它的标题）：
+   静态行、随内容滚走、无底色无边框，绝不吸顶（吸顶条需要底色，玻璃卡盖不住下面滚过的
+   内容）；高 40 与槽位一致，底下留 12px 再接网格。左右内边距为 0：滚动区的 px-5 已经
+   把它和网格、槽位文字对齐在同一列（槽位在滚动区外面，所以槽位自己才有 20px） */
+.gallery-month-head {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  margin-bottom: 12px;
 }
 
 /* ---------- 网格与格子 ---------- */
