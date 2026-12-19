@@ -89,13 +89,14 @@ function computeSlotOpacity(idx: number): number {
   return Math.min(1, Math.max(0, passed / MONTH_HEAD_H))
 }
 
-/** rAF 节流：一帧至多按当前滚动位置重算一次 */
+/** rAF 节流：一帧至多按当前滚动位置重算一次（顺带刷新刻度条的几何） */
 function scheduleRecompute() {
   if (rafId) return
   rafId = requestAnimationFrame(() => {
     rafId = 0
     monthIdx.value = computeMonthIndex()
     slotOpacity.value = computeSlotOpacity(monthIdx.value)
+    refreshRailGeo()
   })
 }
 
@@ -103,6 +104,7 @@ function scheduleRecompute() {
 watch(
   () => gallery.months,
   () => {
+    hoverIdx.value = -1
     void nextTick().then(scheduleRecompute)
   },
 )
@@ -110,12 +112,140 @@ watch(
 onMounted(() => {
   resizeOb = new ResizeObserver(scheduleRecompute)
   if (scroller.value) resizeOb.observe(scroller.value)
+  refreshRailGeo()
 })
 
 onBeforeUnmount(() => {
   if (rafId) cancelAnimationFrame(rafId)
   resizeOb?.disconnect()
+  if (nearTimer) window.clearTimeout(nearTimer)
+  if (scrollTimer) window.clearTimeout(scrollTimer)
 })
+
+// ---------- 月份刻度条（滚动区右缘的覆盖层：指针靠到右缘 / 正在滚动时淡入，其余时间完全不可见） ----------
+/** 等距间距（相邻两条中心距，默认 16、放不下缩到最小 4）、第一条中心的 y（相对根）
+    与两种刻度的长度（实测格子右缘放不下时按比例缩短；右端锚在滚动条左侧 2px） */
+const railGap = ref(16)
+const railTop = ref(16)
+const tickLong = ref(10)
+const tickShort = ref(6)
+const sbWidth = ref(0)
+/** 指针在右缘区（距滚动区右缘 ≤ 24px、落在滚动区上下范围内）；离开后留 160ms 缓冲防边界抖动 */
+const pointerNearRight = ref(false)
+/** 因滚动而显示：最后一次滚动事件 800ms 后淡出（指针在右缘区时 railShown 不受它影响） */
+const scrollGlow = ref(false)
+/** 悬停的刻度下标（-1 = 无） */
+const hoverIdx = ref(-1)
+/** 逻辑状态：决定显示才写 shown；开始淡出立刻写 hidden（淡入 150ms / 淡出 200ms 交给 CSS） */
+const railShown = computed(() => dialogs.stack.length === 0 && (pointerNearRight.value || scrollGlow.value))
+/** 右缘判定用的滚动区矩形缓存：rAF 重算时刷新，pointermove 只读缓存、不强制布局 */
+let edgeRect: { right: number; top: number; bottom: number } | null = null
+let nearTimer = 0
+let scrollTimer = 0
+
+/** 刻度几何全在这里实测：滚动条宽度（offsetWidth − clientWidth）、可用高度里的等距间距、
+    长刻度可用宽度（格子右缘到刻度右端）。滚动 / 尺寸变化都经 scheduleRecompute 走 rAF */
+function refreshRailGeo() {
+  const cont = scroller.value
+  if (!cont) return
+  const r = cont.getBoundingClientRect()
+  edgeRect = { right: r.right, top: r.top, bottom: r.bottom }
+  const sb = cont.offsetWidth - cont.clientWidth
+  sbWidth.value = sb
+  const months = gallery.months
+  if (months.length < 2) return
+  // 等距：默认中心距 16px，整组超出「上 16 / 下 48」的可用高度时缩小间距（最小 4px）；整组垂直居中
+  const avail = Math.max(0, cont.clientHeight - 16 - 48)
+  const gap = Math.min(16, Math.max(4, Math.floor(avail / (months.length - 1))))
+  railGap.value = gap
+  railTop.value = 16 + (avail - (months.length - 1) * gap) / 2
+  // 长刻度的左端不许进入格子区域：可用宽度 = 刻度右端（滚动条左侧 2px）到格子右缘（实测网格矩形）的距离
+  const grid = cont.querySelector<HTMLElement>('.gallery-grid')
+  const room = grid ? r.right - sb - 2 - grid.getBoundingClientRect().right : 16
+  const long = Math.max(2, Math.min(10, (room * 10) / 16))
+  tickLong.value = long
+  tickShort.value = long * 0.6
+}
+
+/** 第 i 条刻度的 top（相对根）：中心对齐在等距网格上，可点击区恒 16px 高 */
+function tickTop(i: number): number {
+  return railTop.value + i * railGap.value - 8
+}
+
+function onPointerMove(e: PointerEvent) {
+  const rt = edgeRect
+  if (!rt) return
+  const near = e.clientX >= rt.right - 24 && e.clientY >= rt.top && e.clientY <= rt.bottom
+  if (near) {
+    if (nearTimer) {
+      window.clearTimeout(nearTimer)
+      nearTimer = 0
+    }
+    pointerNearRight.value = true
+  } else if (pointerNearRight.value && !nearTimer) {
+    nearTimer = window.setTimeout(() => {
+      nearTimer = 0
+      pointerNearRight.value = false
+    }, 160)
+  }
+}
+
+function onPointerLeave() {
+  if (nearTimer) {
+    window.clearTimeout(nearTimer)
+    nearTimer = 0
+  }
+  pointerNearRight.value = false
+  hoverIdx.value = -1
+}
+
+function onTickLeave(i: number) {
+  if (hoverIdx.value === i) hoverIdx.value = -1
+}
+
+/** 滚动区自己的 scroll 处理：既重算槽位，也让刻度条显示 800ms */
+function onRailScroll() {
+  scheduleRecompute()
+  scrollGlow.value = true
+  if (scrollTimer) window.clearTimeout(scrollTimer)
+  scrollTimer = window.setTimeout(() => {
+    scrollTimer = 0
+    scrollGlow.value = false
+  }, 800)
+}
+
+/** 刻度条在滚动区外面：把 wheel 转给滚动区，落在刻度上时列表照常滚 */
+function onRailWheel(e: WheelEvent) {
+  const cont = scroller.value
+  if (!cont) return
+  e.preventDefault()
+  cont.scrollTop += e.deltaY
+}
+
+/** 点刻度立即跳月（不平滑滚动）：第二个月起让该月节顶缘对齐滚动区顶缘，第一个月回顶。
+    月份节带 content-visibility，远处节的估算高度在落地后才修正——后续几帧里复测，偏差
+    > 1px 就再校正（连续 6 帧） */
+function jumpToMonth(i: number) {
+  const cont = scroller.value
+  if (!cont) return
+  if (i <= 0) {
+    cont.scrollTo(0, 0)
+    return
+  }
+  const sec = cont.querySelectorAll<HTMLElement>('.gallery-month')[i]
+  if (!sec) return
+  const off = () => sec.getBoundingClientRect().top - cont.getBoundingClientRect().top
+  cont.scrollTop += off()
+  // 之后连续几帧都复测：远处节的估算高度可能在下一帧才被真实高度顶掉，偏了就再校正
+  let frames = 0
+  const settle = () => {
+    const d = off()
+    if (Math.abs(d) > 1) cont.scrollTop += d
+    frames += 1
+    if (frames < 6) requestAnimationFrame(settle)
+  }
+  requestAnimationFrame(settle)
+}
 
 /** `YYYY-MM` → 「2026」 */
 function yearOf(key: string): string {
@@ -200,7 +330,7 @@ function focusPaneRoot(paneId: string) {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col" @pointermove="onPointerMove" @pointerleave="onPointerLeave">
     <!-- 页头（横幅第 2 行）：图标 + 标题 + 数量胶囊 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
@@ -246,9 +376,10 @@ function focusPaneRoot(paneId: string) {
       </template>
     </div>
 
-    <!-- 滚动内容：不给上下 padding（留白在月份节上），月份节之间 20px 间距；
-         除第一个月外每月节开头自带一行标题（随内容滚走，第一个月的标题就是上面的槽位） -->
-    <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto px-5" @scroll.passive="scheduleRecompute">
+    <!-- 滚动区 + 月份刻度条：刻度是滚动区右缘的覆盖层（不随内容滚动、不占布局，显隐只改透明度），
+         指针靠到卡片右缘 / 正在滚动时淡入，移开 / 停下后淡出；右端锚在滚动条左侧 2px（实测） -->
+    <div class="relative min-h-0 flex-1">
+      <div ref="scroller" class="h-full overflow-y-auto px-5" @scroll.passive="onRailScroll">
       <!-- 首次加载：骨架屏（与正式版面同列数，加载完不跳） -->
       <div v-if="gallery.loading && !gallery.items.length" class="gallery-skeleton" aria-hidden="true">
         <div class="gallery-grid">
@@ -305,6 +436,40 @@ function focusPaneRoot(paneId: string) {
           </div>
         </section>
       </template>
+      </div>
+
+      <!-- 月份刻度：一个月一条、上 = 第一个月、等距不按内容高度；根不接收指针事件，
+           只有指针在右缘区时各条放行（只因滚动而显示时不抢格子 / 滚动条的指针事件） -->
+      <div
+        v-if="gallery.months.length >= 2"
+        class="gallery-rail"
+        :class="{ 'can-click': pointerNearRight }"
+        data-gallery-rail
+        :data-state="railShown ? 'shown' : 'hidden'"
+        :style="{ right: `calc(${sbWidth}px + 2px)`, '--tick-long': `${tickLong}px`, '--tick-short': `${tickShort}px` }"
+      >
+        <button
+          v-for="(m, i) in gallery.months"
+          :key="m.key"
+          type="button"
+          class="gallery-rail-tick"
+          :class="{ current: i === monthIdx, hovered: hoverIdx === i }"
+          :data-gallery-rail-tick="m.key"
+          :data-current="i === monthIdx ? '1' : undefined"
+          :style="{ top: `${tickTop(i)}px` }"
+          :tabindex="pointerNearRight && railShown ? 0 : -1"
+          :aria-label="`跳到 ${yearOf(m.key)} ${monthOf(m.key)}`"
+          @click="jumpToMonth(i)"
+          @pointerenter="hoverIdx = i"
+          @pointerleave="onTickLeave(i)"
+          @wheel="onRailWheel"
+        >
+          <span class="gallery-rail-line" aria-hidden="true" />
+          <span v-if="hoverIdx === i" class="gallery-rail-label" data-gallery-rail-label>
+            {{ yearOf(m.key) }} {{ monthOf(m.key) }}
+          </span>
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -357,6 +522,77 @@ function focusPaneRoot(paneId: string) {
   display: flex;
   align-items: baseline;
   gap: 8px;
+}
+
+/* ---------- 月份刻度条（滚动区右缘的覆盖层） ---------- */
+/* 根不接收指针事件；显隐只改透明度（淡入 150ms / 淡出 200ms），绝不引起布局变化。
+   right 由模板按实测滚动条宽度写（右端 = 滚动条左侧 2px，可交互区域不压住滚动条）；
+   刻度线向左延伸，长度走 --tick-long / --tick-short（实测格子右缘放不下时按比例缩短） */
+.gallery-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s var(--cirrus-ease);
+}
+.gallery-rail[data-state='shown'] {
+  opacity: 1;
+  transition-duration: 0.15s;
+}
+/* 一条刻度：整条是 16×16 的可点击区（只向左延展），线画在右端 */
+.gallery-rail-tick {
+  position: absolute;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  pointer-events: none;
+}
+/* 只有指针在右缘区时各条才接收事件：只因滚动而显示时不抢格子 / 滚动条的指针 */
+.gallery-rail.can-click .gallery-rail-tick {
+  pointer-events: auto;
+}
+.gallery-rail-line {
+  position: absolute;
+  right: 0;
+  top: 7px;
+  height: 2px;
+  width: var(--tick-short, 6px);
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--color-base-content) 25%, transparent);
+  transition:
+    width 0.15s var(--cirrus-ease),
+    background-color 0.15s var(--cirrus-ease);
+}
+.gallery-rail-tick.current .gallery-rail-line {
+  width: var(--tick-long, 10px);
+  background: var(--color-primary);
+}
+.gallery-rail-tick.hovered .gallery-rail-line,
+.gallery-rail-tick:focus-visible .gallery-rail-line {
+  width: var(--tick-long, 10px);
+  background: color-mix(in srgb, var(--color-base-content) 70%, transparent);
+}
+/* 悬停月份胶囊：右缘离长刻度的左端 6px（刻度向左延伸，离「右端」留 6px 会盖住长刻度的左半截）、
+   垂直居中于该条；底色近卡片底色 + 轻投影，盖在图片上读得清 */
+.gallery-rail-label {
+  position: absolute;
+  right: calc(var(--tick-long, 10px) + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--color-base-content);
+  background: color-mix(in srgb, var(--color-base-100) 90%, transparent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
 }
 
 /* ---------- 月份节 ---------- */

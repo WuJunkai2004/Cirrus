@@ -295,8 +295,81 @@ try {
     check('自带标题还在视口里时槽位仍显示上一个月', f3.label.includes(m0) && !f3.label.includes(m1), JSON.stringify(f3))
     await page.evaluate((sel) => document.querySelector(sel).scrollTo(0, 0), SCROLLER)
     await sleep(300)
+
+    // ---------- 月份刻度条（右缘覆盖层，只读）----------
+    // 静止 hidden → 指针到右缘 shown → 条数 = 月份数 → 悬停第二条出胶囊 → 点击对齐。
+    // 全程只滚动 / 悬停 / 点击刻度，不动任何真实条目。
+    await sleep(600) // 等滚动的 800ms 显示窗走完，回到静止态
+    const rail0 = await page.evaluate(() => {
+      const rail = document.querySelector('[data-gallery-rail]')
+      const card = document.querySelector('main > div.cirrus-glass')
+      const cont = card?.querySelector('.overflow-y-auto')
+      const ticks = [...(rail?.querySelectorAll('[data-gallery-rail-tick]') ?? [])]
+      const r = (el) => (el ? el.getBoundingClientRect() : null)
+      return {
+        state: rail?.getAttribute('data-state') ?? null,
+        canClick: rail?.classList.contains('can-click') ?? false,
+        count: ticks.length,
+        firstCurrent: ticks[0]?.getAttribute('data-current') === '1',
+        sb: cont ? cont.offsetWidth - cont.clientWidth : null,
+        cont: r(cont),
+        rail: r(rail),
+        tick2: r(ticks[1]),
+        gridRight: card?.querySelector('.gallery-month .gallery-grid')?.getBoundingClientRect().right ?? null,
+        currentLine: r(document.querySelector('[data-gallery-rail-tick][data-current="1"] .gallery-rail-line')),
+      }
+    })
+    check('刻度条：静止时逻辑态 hidden、不可交互', rail0.state === 'hidden' && !rail0.canClick, JSON.stringify({ state: rail0.state, canClick: rail0.canClick }))
+    check(
+      '刻度条：右缘在滚动条左缘左侧、长刻度不进格子区域',
+      rail0.cont != null && rail0.rail != null && rail0.currentLine != null &&
+        rail0.rail.right <= rail0.cont.right - rail0.sb - 0.5 &&
+        rail0.currentLine.left >= rail0.gridRight - 0.5,
+      JSON.stringify({ railRight: rail0.rail?.right, sbLeft: rail0.cont ? rail0.cont.right - rail0.sb : null, lineLeft: rail0.currentLine?.left, gridRight: rail0.gridRight }),
+    )
+    await page.mouse.move(rail0.cont.right - 12, rail0.cont.bottom - 60, { steps: 3 })
+    await sleep(400)
+    const rail1 = await page.evaluate(() => ({
+      state: document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') ?? null,
+      count: document.querySelectorAll('[data-gallery-rail-tick]').length,
+      firstCurrent: document.querySelector('[data-gallery-rail-tick]')?.getAttribute('data-current') === '1',
+    }))
+    check(
+      `刻度条：指针到右缘显示、条数 = 月份数（${stats.months.length}）、当前月 = 第一个月`,
+      rail1.state === 'shown' && rail1.count === stats.months.length && rail1.firstCurrent,
+      JSON.stringify(rail1),
+    )
+    if (rail0.tick2) {
+      await page.mouse.move((rail0.tick2.left + rail0.tick2.right) / 2, (rail0.tick2.top + rail0.tick2.bottom) / 2, { steps: 2 })
+      await sleep(200)
+      const label = await page.evaluate(() => document.querySelector('[data-gallery-rail-label]')?.textContent.replace(/\s+/g, ' ').trim() ?? null)
+      check('刻度条：悬停第二条出现月份胶囊', label != null && label.includes('月'), label)
+      await page.mouse.click((rail0.tick2.left + rail0.tick2.right) / 2, (rail0.tick2.top + rail0.tick2.bottom) / 2)
+      await sleep(800)
+      const jumped = await page.evaluate((sel) => {
+        const cont = document.querySelector(sel)
+        const sec = cont.querySelectorAll('.gallery-month')[1]
+        const slot = document.querySelector('.gallery-month-slot')
+        const line = slot?.querySelector('.gallery-month-line')
+        return {
+          align: sec.getBoundingClientRect().top - cont.getBoundingClientRect().top,
+          label: slot?.textContent.replace(/\s+/g, ' ').trim() ?? null,
+          opacity: line ? Number(getComputedStyle(line).opacity) : null,
+          secondCurrent: cont.querySelectorAll('[data-gallery-rail-tick]')[1]?.getAttribute('data-current') === '1',
+        }
+      }, SCROLLER)
+      check(
+        '刻度条：点击第二条后该月节顶缘对齐滚动区顶缘（±1px）、槽位透明度 0、高亮切过去',
+        Math.abs(jumped.align) <= 1 && jumped.label.includes('月') && Math.abs(jumped.opacity) <= 0.05 && jumped.secondCurrent,
+        JSON.stringify(jumped),
+      )
+      // 收尾：回顶，把指针移开（后面的筛选 / 预览用例在顶部开始）
+      await page.evaluate((sel) => document.querySelector(sel).scrollTo(0, 0), SCROLLER)
+      await page.mouse.move(10, 500)
+      await sleep(300)
+    }
   } else {
-    console.log('SKIP  滚动切月（相册只有一个月，滚不出第二个月）')
+    console.log('SKIP  滚动切月与月份刻度条（相册只有一个月，滚不出第二个月）')
   }
 
   // 分段筛选

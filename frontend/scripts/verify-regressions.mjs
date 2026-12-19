@@ -1515,6 +1515,9 @@ async function uploadSection(browser, check, errors) {
 //   最上面的那个月」，标签透明度 = 该月自带标题滚出顶缘的比例（第一个月没有标题，恒 1）；
 //   滚动区里除第一个月外每月节开头自带一行静态标题（随内容滚走，绝不吸顶）；滚回顶部回
 //   到第一个月；
+// - 月份刻度条：同一份假数据的独立上下文。静止完全不可见，指针靠到卡片右缘 / 滚动时显示、
+//   移开 / 停下后淡出；条数 = 月份数、当前月高亮；悬停出月份胶囊；点击立即跳月（该月节
+//   顶缘对齐滚动区顶缘，±1px）；不遮滚动条、长刻度不进格子区域；
 // - 回收站：列头是滚动区外的固定行（无底色、滚动不动、右端补齐滚动条宽度后与行逐列对
 //   齐）、选择 / Ctrl+A / 空白清除、游标翻页、剩余天数胶囊分档；Delete 只验证「会弹确认
 //   框」（Esc 关掉，绝不点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）。
@@ -1668,6 +1671,11 @@ async function viewsSection(browser, check, errors) {
           () => false,
         )
       hit('V7 Esc 关闭预览', previewClosed)
+      // 基础数据只有一个月份：月份刻度条不渲染
+      hit(
+        'V7 只有一个月份时没有月份刻度条（[data-gallery-rail] 不存在）',
+        await page.evaluate(() => document.querySelector('[data-gallery-rail]') === null),
+      )
     } catch (e) {
       hit('图片页：脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('views-gallery-error.png') }).catch(() => {})
@@ -1895,6 +1903,203 @@ async function viewsSection(browser, check, errors) {
     } catch (e) {
       hit('图片页槽位：脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('views-sticky-error.png') }).catch(() => {})
+    }
+  })
+
+  // —— 场景二B：月份刻度条（同一份假 /api/gallery：两个月份） ——
+  // 刻度条是滚动区右缘的覆盖层：静止完全不可见（hidden、不可交互），指针靠到卡片右缘
+  // （≤ 24px、滚动区上下范围内）或正在滚动时淡入，移开 / 停下后淡出；显隐只改透明度，
+  // 绝不引起布局变化。一个月一条、等距（不按内容高度）、当前月主题色长刻度；悬停出月份
+  // 胶囊；点击立即跳月（该月节顶缘对齐滚动区顶缘）。右端锚在滚动条左侧 2px（实测宽度），
+  // 不遮滚动条、长刻度不进格子区域。
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '图片页刻度', hit, errors)
+    page.setRequestInterception(true)
+    page.on('request', (req) => {
+      const url = new URL(req.url())
+      try {
+        if (url.pathname === '/api/gallery')
+          return req.respond({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ items: FAKE_GALLERY, dirs: 8, truncated: false }),
+          })
+      } catch {
+        /* 页面已离开，响应无人接 */
+      }
+      return req.continue()
+    })
+
+    // 刻度条状态：逻辑态、滚动条宽度、根与各条的右缘、当前月长刻度、悬停胶囊
+    const rsnap = () =>
+      page.evaluate((cardSel) => {
+        const card = document.querySelector(cardSel)
+        const cont = card?.querySelector('.overflow-y-auto')
+        const rail = document.querySelector('[data-gallery-rail]')
+        const ticks = [...(rail?.querySelectorAll('[data-gallery-rail-tick]') ?? [])]
+        const r = (el) => {
+          if (!el) return null
+          const b = el.getBoundingClientRect()
+          return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }
+        }
+        const grid = card?.querySelector('.gallery-month .gallery-grid')
+        return {
+          state: rail?.getAttribute('data-state') ?? null,
+          canClick: rail?.classList.contains('can-click') ?? false,
+          sb: cont ? cont.offsetWidth - cont.clientWidth : null,
+          scroller: r(cont),
+          railRect: r(rail),
+          gridRight: grid?.getBoundingClientRect().right ?? null,
+          currentLine: r(document.querySelector('[data-gallery-rail-tick][data-current="1"] .gallery-rail-line')),
+          ticks: ticks.map((t) => {
+            const b = t.getBoundingClientRect()
+            return { key: t.getAttribute('data-gallery-rail-tick'), current: t.getAttribute('data-current') === '1', right: b.right }
+          }),
+          label: document.querySelector('[data-gallery-rail-label]')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
+          scrollTop: cont?.scrollTop ?? 0,
+        }
+      }, CARD)
+
+    // 槽位文字与标签透明度（跳转后自带标题在顶、槽位标签应为 0）
+    const slotSnap = () =>
+      page.evaluate((cardSel) => {
+        const slot = document.querySelector(`${cardSel} .gallery-month-slot`)
+        const line = slot?.querySelector('.gallery-month-line')
+        return {
+          label: slot ? slot.textContent.replace(/\s+/g, ' ').trim() : null,
+          opacity: line ? Number(getComputedStyle(line).opacity) : null,
+        }
+      }, CARD)
+
+    // 第 i 个月份节顶缘相对滚动区顶缘的偏移（对齐 = 0）
+    const secAlign = (i) =>
+      page.evaluate(
+        ({ cardSel, i }) => {
+          const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
+          const sec = document.querySelectorAll(`${cardSel} .gallery-month`)[i]
+          return sec && cont ? sec.getBoundingClientRect().top - cont.getBoundingClientRect().top : null
+        },
+        { cardSel: CARD, i },
+      )
+
+    // 网格与滚动区的 rect 基线（显示前后必须一模一样）
+    const rects = () =>
+      page.evaluate((cardSel) => {
+        const card = document.querySelector(cardSel)
+        const cont = card?.querySelector('.overflow-y-auto')
+        const grid = card?.querySelector('.gallery-month .gallery-grid')
+        const rb = (el) => {
+          const b = el.getBoundingClientRect()
+          return [b.left, b.top, b.right, b.bottom]
+        }
+        return { cont: rb(cont), grid: rb(grid) }
+      }, CARD)
+    const sameRects = (a, b) =>
+      a != null && b != null && ['cont', 'grid'].every((k) => a[k].every((v, i) => Math.abs(v - b[k][i]) <= 0.5))
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await goView(page, '图片')
+      await page.waitForFunction(
+        (cardSel) => document.querySelectorAll(`${cardSel} .gallery-month .gallery-cell`).length > 0,
+        { timeout: 20000 },
+        CARD,
+      )
+      await sleep(300)
+
+      // 静止：hidden + 布局基线
+      let s = await rsnap()
+      const before = await rects()
+      hit('V9R 静止时刻度条逻辑态 hidden（右缘什么都不显示）', s.state === 'hidden' && !s.canClick, `state=${s.state} canClick=${s.canClick}`)
+
+      // 指针进右缘区（距右缘 ≤ 24px、滚动区上下范围内；放在刻度带下方避免悬停任何一条）
+      const mx = s.scroller.right - 12
+      const my = s.scroller.bottom - 60
+      await page.mouse.move(mx, my, { steps: 3 })
+      await page
+        .waitForFunction(() => document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') === 'shown', { timeout: 3000 })
+        .catch(() => {})
+      s = await rsnap()
+      hit('V9R 指针进右缘区：刻度条 shown、可交互', s.state === 'shown' && s.canClick, `state=${s.state} canClick=${s.canClick}`)
+      const after = await rects()
+      hit('V9R 显示前后网格与滚动区 rect 一模一样（纯透明度、无布局变化）', sameRects(before, after), JSON.stringify({ before, after }))
+      hit(
+        'V9R 条数 = 月份数（2），当前月 = 第一个月',
+        s.ticks.length === 2 && s.ticks[0]?.current === true && s.ticks[1]?.current === false,
+        JSON.stringify(s.ticks),
+      )
+
+      // 几何：刻度条与各条可交互区的右缘都在滚动条左缘左侧；长刻度左端不进格子区域
+      const sbLeft = s.scroller.right - s.sb
+      hit(
+        'V9R 刻度条与可交互区右缘都在滚动条左缘左侧（不遮滚动条）',
+        s.railRect != null && s.railRect.right <= sbLeft - 0.5 && s.ticks.every((t) => t.right <= sbLeft - 0.5),
+        `rail.right=${s.railRect?.right} ticks=[${s.ticks.map((t) => t.right).join(', ')}] sbLeft=${sbLeft}`,
+      )
+      hit(
+        'V9R 当前月长刻度左端不进格子区域（≥ 网格右缘）',
+        s.currentLine != null && s.currentLine.left >= s.gridRight - 0.5,
+        `line.left=${s.currentLine?.left} grid.right=${s.gridRight}`,
+      )
+
+      // 悬停第二条：月份胶囊（文字含年份与「11 月」，没有别的文字）
+      const t2 = await page.evaluate(() => {
+        const t = document.querySelectorAll('[data-gallery-rail-tick]')[1]
+        const b = t.getBoundingClientRect()
+        return { x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 }
+      })
+      await page.mouse.move(t2.x, t2.y, { steps: 2 })
+      await sleep(150)
+      s = await rsnap()
+      hit('V9R 悬停第二条：胶囊出现且只含年份与「11 月」', s.label != null && s.label.includes('2026') && s.label.includes('11 月'), s.label)
+
+      // 点击第二条：立即跳月，第二个月份节顶缘对齐滚动区顶缘
+      await page.mouse.click(t2.x, t2.y)
+      await sleep(600)
+      const align = await secAlign(1)
+      const slot = await slotSnap()
+      s = await rsnap()
+      hit('V9R 点击第二条：第二个月份节顶缘与滚动区顶缘对齐（±1px）', align != null && Math.abs(align) <= 1, `align=${align}`)
+      hit(
+        'V9R 跳转后槽位显示 11 月且标签透明度 0（自带标题正好在顶部）',
+        slot.label != null && slot.label.includes('11 月') && slot.opacity != null && Math.abs(slot.opacity) <= 0.05,
+        `label=${slot.label} opacity=${slot.opacity}`,
+      )
+      hit('V9R 跳转后当前月高亮切到第二条', s.ticks[1]?.current === true && s.ticks[0]?.current === false, JSON.stringify(s.ticks.map((t) => t.current)))
+
+      // 点第一条：回顶
+      const t1 = await page.evaluate(() => {
+        const t = document.querySelectorAll('[data-gallery-rail-tick]')[0]
+        const b = t.getBoundingClientRect()
+        return { x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 }
+      })
+      await page.mouse.click(t1.x, t1.y)
+      await sleep(400)
+      s = await rsnap()
+      hit('V9R 点第一条：回到顶部（scrollTop = 0、当前月 = 第一个月）', s.scrollTop === 0 && s.ticks[0]?.current === true, `scrollTop=${s.scrollTop}`)
+
+      // 指针移回卡片中间：约 300ms 后 hidden（160ms 缓冲 + 淡出）
+      await page.mouse.move(600, (s.scroller.top + s.scroller.bottom) / 2, { steps: 3 })
+      await sleep(400)
+      s = await rsnap()
+      hit('V9R 指针移回卡片中间：约 300ms 后 hidden', s.state === 'hidden' && !s.canClick, `state=${s.state} canClick=${s.canClick}`)
+
+      // 卡片中间 wheel 滚动：滚动触发显示；停约 1.2s 后 hidden
+      await page.mouse.wheel({ deltaY: 200 })
+      await page
+        .waitForFunction(() => document.querySelector('[data-gallery-rail]')?.getAttribute('data-state') === 'shown', { timeout: 3000 })
+        .catch(() => {})
+      s = await rsnap()
+      hit('V9R 指针在卡片中间滚动：刻度条 shown（滚动触发、指针不在右缘也不可交互）', s.state === 'shown' && !s.canClick && s.scrollTop > 0, `state=${s.state} canClick=${s.canClick} scrollTop=${s.scrollTop}`)
+      await sleep(1200)
+      s = await rsnap()
+      hit('V9R 滚动停止约 1.2s 后 hidden（800ms 显示窗 + 淡出）', s.state === 'hidden', `state=${s.state}`)
+      await page.screenshot({ path: tmpShot('views-rail.png') })
+    } catch (e) {
+      hit('图片页刻度：脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('views-rail-error.png') }).catch(() => {})
     }
   })
 
