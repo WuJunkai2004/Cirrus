@@ -22,6 +22,32 @@ export interface AuthStatus {
   token_expire_time: number | null
   /** 是否已到自动续期窗口（剩余 ≤ 7 天） */
   refresh_due: boolean
+  /** 这次请求是以谁的身份进来的（旧后端 / 旧 mock 没有：当作全权限） */
+  session?: SessionInfo
+}
+
+/** 账号权限（配置与接口里的写法） */
+export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-manage'
+
+/** 全部权限，按展示顺序：WebDAV 两项在前，网页三项在后 */
+export const PERMISSIONS: readonly Permission[] = [
+  'dav-read',
+  'dav-write',
+  'web',
+  'web-upload',
+  'web-manage',
+]
+
+/** `/api/auth/status` 里的会话信息 */
+export interface SessionInfo {
+  /** local = 本机直连；owner = 远程 + 访问密码（主人凭据，全权限）；account = 远程 + 账号 */
+  kind: 'local' | 'owner' | 'account'
+  /** 账号名（只有 account 有） */
+  name: string | null
+  /** 可见范围的顶（云盘路径）；本机 / 主人恒为 `/` */
+  root: string
+  /** 生效的权限（已含隐含项）；本机 / 主人 = 全部 */
+  permissions: Permission[]
 }
 
 export interface SystemInfo {
@@ -85,6 +111,40 @@ export interface WebdavUserUpdateRequest {
 
 export interface WebdavSetRequest {
   enabled: boolean
+}
+
+/** 账号的单项形态（不回传密码，只给 password_set） */
+export interface AccountView {
+  id: string
+  name: string
+  /** 根文件夹（云盘路径，`/` = 整个云盘）：WebDAV 与网页都以它为可见范围的顶 */
+  root: string
+  /** 生效的权限（后端已补齐隐含项：写含读、上传 / 管理含访问网页） */
+  permissions: Permission[]
+  password_set: boolean
+}
+
+export interface AccountList {
+  accounts: AccountView[]
+}
+
+export interface AccountCreateRequest {
+  name: string
+  password: string
+  /** 缺省 = `/` */
+  root?: string
+  /** 缺省 = `['dav-read']`；空数组 400 */
+  permissions?: Permission[]
+}
+
+export interface AccountUpdateRequest {
+  /** 省略 = 不改 */
+  name?: string
+  /** 省略 / 空串 = 不改密码 */
+  password?: string
+  root?: string
+  /** 省略 = 不改；空数组 400 */
+  permissions?: Permission[]
 }
 
 /** `GET /api/system/remote`：远程访问的设置与状态（默认全部关闭） */
