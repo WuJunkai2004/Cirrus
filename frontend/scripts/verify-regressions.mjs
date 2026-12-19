@@ -1402,17 +1402,20 @@ async function uploadSection(browser, check, errors) {
 }
 
 // ---------- 第六节：图片页与回收站页（GalleryView / RecycleView） ----------
-// 两页刚按「工作区类」形态改版（悬浮玻璃卡 + 固定页头 + 滚动区）。对着 mock 的基础
-// 形态（不设 CIRRUS_MOCK_RICH）锁定改版后的形态与行为：图片页 5 项（4 图 + 1 视频
-// /视频/演示.mp4），回收站 115 条、默认一页 100。三个场景各开独立的隐身上下文：
-// - 图片页基本形态：页头与格子数（mock 的 /api/gallery 曾因遍历 Map 的写法一直返回
+// 两页按「外壳契约」改版：页头 Teleport 进横幅第 2 行（[data-view-header-slot]），内容卡片
+// 由外壳提供（main > div.cirrus-glass），页内只剩固定的月份槽位 / 列头 + 滚动区——没有
+// 自己的玻璃卡、没有吸顶条。对着 mock 的基础形态（不设 CIRRUS_MOCK_RICH）锁定改版后的
+// 形态与行为：图片页 5 项（4 图 + 1 视频 /视频/演示.mp4），回收站 115 条、默认一页 100。
+// 三个场景各开独立的隐身上下文：
+// - 图片页基本形态：横幅页头与格子数（mock 的 /api/gallery 曾因遍历 Map 的写法一直返回
 //   空，「5 个格子」这条把它锁住）、卡片几何（四周各 8px）、分段筛选、筛选跨视图保留、
 //   点格子开预览；
-// - 月份标题吸顶：基础数据只有一个月份、滚不动，用请求拦截把 /api/gallery 换成两个
-//   月份的假数据，滚动后第二个月份标题要吸在滚动区顶缘；
-// - 回收站：吸顶列头与行共用同一套列模板（四列左缘逐列对齐）、选择 / Ctrl+A / 空白
-//   清除、游标翻页、剩余天数胶囊分档；Delete 只验证「会弹确认框」（Esc 关掉，绝不
-//   点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）。
+// - 月份槽位：基础数据只有一个月份、滚不动，用请求拦截把 /api/gallery 换成两个月份的假
+//   数据。槽位是卡片顶部的固定行（滚动区外、无底色），滚动时切换成「当前滚到最上面的
+//   那个月」，滚回顶部回到第一个月；
+// - 回收站：列头是滚动区外的固定行（无底色、滚动不动、右端补齐滚动条宽度后与行逐列对
+//   齐）、选择 / Ctrl+A / 空白清除、游标翻页、剩余天数胶囊分档；Delete 只验证「会弹确认
+//   框」（Esc 关掉，绝不点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）。
 async function viewsSection(browser, check, errors) {
   console.log('—— 回归：图片页与回收站页 ——')
   let total = 0
@@ -1431,27 +1434,26 @@ async function viewsSection(browser, check, errors) {
       btn.click()
     }, label)
 
-  // 工作区卡（两页同一形态）：main > 视图根 div > section.cirrus-glass；
-  // 标题条是 main 的前一个兄弟元素（其他视图的标题条不属于 main）
-  const CARD = 'main > div > section.cirrus-glass'
+  // 外壳内容卡：main 的元素孩子（App.vue 提供，页内不再自画玻璃卡）
+  const CARD = 'main > div.cirrus-glass'
 
   // 吸顶验证用的假 /api/gallery：两个月份各 30 张（2026-12 在前，接口按修改时间倒序）。
   // modified 直接给「YYYY-MM-DD HH:MM:SS」，store 按 modified.slice(0, 7) 分组，与真实
-  // 后端的格式一致
+  // 后端的格式一致。12 月的最后一张是视频：给「筛选后槽位」用例留一个非空结果
   const FAKE_GALLERY = (() => {
     const out = []
-    const push = (month, i) => {
-      const name = `${month}-${String(i + 1).padStart(2, '0')}.jpg`
+    const push = (month, i, media = 'image') => {
+      const name = `${month}-${String(i + 1).padStart(2, '0')}${media === 'video' ? '.mp4' : '.jpg'}`
       out.push({
         path: `/相册/${name}`,
         parent: '/相册',
         name,
         size: 1024 * 1024,
         modified: `${month}-${String((i % 28) + 1).padStart(2, '0')} 10:00:00`,
-        media: 'image',
+        media,
       })
     }
-    for (let i = 0; i < 30; i++) push('2026-12', i)
+    for (let i = 0; i < 30; i++) push('2026-12', i, i === 29 ? 'video' : 'image')
     for (let i = 0; i < 30; i++) push('2026-11', i)
     return out
   })()
@@ -1465,10 +1467,12 @@ async function viewsSection(browser, check, errors) {
     const gsnap = () =>
       page.evaluate((cardSel) => {
         const card = document.querySelector(cardSel)
-        const header = card?.querySelector('.gallery-header')
-        const segs = [...(header?.querySelectorAll('.gallery-seg-item') ?? [])]
+        // 页头经 Teleport 进了横幅第 2 行，不在卡片里
+        const slot = document.querySelector('[data-view-header-slot]')
+        const h2 = slot?.querySelector('h2')
+        const segs = [...(slot?.querySelectorAll('.gallery-seg-item') ?? [])]
         const aside = document.querySelector('aside')
-        const bar = document.querySelector('main')?.previousElementSibling
+        const bar = slot?.closest('.cirrus-glass')
         let geo = null
         if (card && aside && bar) {
           const c = card.getBoundingClientRect()
@@ -1480,8 +1484,10 @@ async function viewsSection(browser, check, errors) {
           }
         }
         return {
-          title: header?.querySelector('h2')?.textContent.trim() ?? null,
-          pills: [...(header?.querySelectorAll('span') ?? [])]
+          headerTop: h2?.getBoundingClientRect().top ?? null,
+          cardTop: card?.getBoundingClientRect().top ?? null,
+          title: h2?.textContent.trim() ?? null,
+          pills: [...(slot?.querySelectorAll('span') ?? [])]
             .map((s) => s.textContent.replace(/\s+/g, ' ').trim())
             .filter(Boolean),
           activeSeg: segs.find((s) => s.classList.contains('active'))?.textContent.trim() ?? null,
@@ -1502,6 +1508,7 @@ async function viewsSection(browser, check, errors) {
       )
       let s = await gsnap()
       hit('V1 页头标题「图片」', s.title === '图片', s.title)
+      hit('V1 页头在横幅里（位于内容卡片上方）', s.headerTop != null && s.cardTop != null && s.headerTop < s.cardTop, `${s.headerTop} vs ${s.cardTop}`)
       hit('V1 数量胶囊「5 项」（mock /api/gallery 不再返回空）', s.pills.includes('5 项'), JSON.stringify(s.pills))
       hit('V2 格子数 = 5（4 图 + 1 视频）', s.cells === 5, `实际 ${s.cells}`)
       await page.screenshot({ path: tmpShot('views-gallery.png') })
@@ -1564,11 +1571,11 @@ async function viewsSection(browser, check, errors) {
     }
   })
 
-  // —— 场景二：月份标题吸顶（拦截 /api/gallery 造两个月份的数据） ——
+  // —— 场景二：月份槽位（拦截 /api/gallery 造两个月份的数据） ——
   await withFreshContext(browser, async (ctx) => {
     const page = await ctx.newPage()
     await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
-    wireErrors(page, '图片页吸顶', hit, errors)
+    wireErrors(page, '图片页槽位', hit, errors)
     page.setRequestInterception(true)
     page.on('request', (req) => {
       const url = new URL(req.url())
@@ -1585,23 +1592,26 @@ async function viewsSection(browser, check, errors) {
       return req.continue()
     })
 
-    // 吸顶状态：第二个月份标题相对滚动区顶缘的偏差 + computed sticky
+    // 槽位状态：显示的月份、几何与底色；滚动区里不应再有任何月份标题
     const ssnap = () =>
       page.evaluate((cardSel) => {
         const card = document.querySelector(cardSel)
         const cont = card?.querySelector('.overflow-y-auto')
+        const slot = card?.querySelector('.gallery-month-slot')
         const secs = [...(card?.querySelectorAll('.gallery-month') ?? [])]
-        const t2 = secs[1]?.querySelector('.gallery-month-title')
-        if (!cont || !t2) return null
-        const cs = getComputedStyle(t2)
         return {
           months: secs.length,
-          cells: card.querySelectorAll('.gallery-month .gallery-cell').length,
-          t2Label: t2.textContent.replace(/\s+/g, ' ').trim(),
-          scrollTop: cont.scrollTop,
-          diff: t2.getBoundingClientRect().top - cont.getBoundingClientRect().top,
-          position: cs.position,
-          top: cs.top,
+          cells: card?.querySelectorAll('.gallery-month .gallery-cell').length ?? 0,
+          stickyTitles: card?.querySelectorAll('.gallery-month .gallery-month-title').length ?? 0,
+          label:
+            slot && !slot.classList.contains('is-skeleton')
+              ? slot.textContent.replace(/\s+/g, ' ').trim()
+              : null,
+          top: slot?.getBoundingClientRect().top ?? null,
+          height: slot?.getBoundingClientRect().height ?? null,
+          bg: slot ? getComputedStyle(slot).backgroundColor : null,
+          inScroller: slot ? !!slot.closest('.overflow-y-auto') : null,
+          scrollTop: cont?.scrollTop ?? 0,
         }
       }, CARD)
 
@@ -1613,34 +1623,72 @@ async function viewsSection(browser, check, errors) {
         { timeout: 20000 },
         CARD,
       )
+      await sleep(200)
       let s = await ssnap()
       hit('V8 两个月份数据生效：2 个分节、60 个格子', s.months === 2 && s.cells === 60, `${s.months} 节 ${s.cells} 格`)
-      hit('V8 第二个分节是 11 月', s.t2Label.includes('11 月'), s.t2Label)
-      hit('V9 月份标题 position: sticky 且 top: 0px', s.position === 'sticky' && s.top === '0px', `${s.position} | ${s.top}`)
+      hit('V8 滚动区里没有月份标题（改成了固定槽位）', s.stickyTitles === 0, `残留 ${s.stickyTitles} 个`)
+      hit('V8 初始槽位显示第一个月（2026 12 月 30 项）', s.label != null && s.label.includes('12 月') && s.label.includes('30 项'), s.label)
+      hit(
+        'V8 槽位是滚动区外的固定行：高 40、无底色',
+        s.inScroller === false && s.height != null && Math.abs(s.height - 40) <= 1 && s.bg === 'rgba(0, 0, 0, 0)',
+        JSON.stringify({ inScroller: s.inScroller, height: s.height, bg: s.bg }),
+      )
+      const topBefore = s.top
       await page.screenshot({ path: tmpShot('views-gallery-months.png') })
 
-      // 滚动到第二个月份标题吸住为止：content-visibility 的估算高度会让一次滚动不准，
-      // 按实测偏差逐步逼近（每次把 scrollTop 加上「标题顶 - 容器顶」），偏差 ≤ 2px 视为吸住
-      for (let i = 0; i < 40 && s && Math.abs(s.diff) > 2; i++) {
-        await page.evaluate(
-          (args) => {
-            const cont = document.querySelector(`${args.cardSel} .overflow-y-auto`)
-            if (cont) cont.scrollTop += args.diff
-          },
-          { cardSel: CARD, diff: s.diff },
-        )
+      // 滚到最后：content-visibility 的估算高度会让一次滚动不准，循环逼近到底
+      for (let i = 0; i < 40; i++) {
+        const atBottom = await page.evaluate((cardSel) => {
+          const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
+          if (!cont) return true
+          cont.scrollTop = cont.scrollHeight
+          return cont.scrollTop + cont.clientHeight >= cont.scrollHeight - 2
+        }, CARD)
+        if (atBottom) break
         await sleep(60)
-        s = await ssnap()
       }
+      await sleep(200)
       s = await ssnap()
       hit(
-        'V9 滚动后第二个月份标题吸顶在滚动区顶缘',
-        s != null && Math.abs(s.diff) <= 2 && s.scrollTop > 0,
-        JSON.stringify(s),
+        'V9 滚到底后槽位切到最后一个月（2026 11 月 30 项）',
+        s.scrollTop > 0 && s.label != null && s.label.includes('11 月') && s.label.includes('30 项'),
+        `scrollTop=${s.scrollTop} label=${s.label}`,
+      )
+      hit(
+        'V9 滚动时槽位纹丝不动（固定行不随内容滚）',
+        s.top != null && topBefore != null && Math.abs(s.top - topBefore) <= 1,
+        `before=${topBefore} after=${s.top}`,
       )
       await page.screenshot({ path: tmpShot('views-gallery-sticky.png') })
+
+      // 滚回顶部：槽位回到第一个月
+      await page.evaluate((cardSel) => {
+        const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
+        if (cont) cont.scrollTop = 0
+      }, CARD)
+      await sleep(200)
+      s = await ssnap()
+      hit(
+        'V9 滚回顶部槽位回到第一个月（12 月）',
+        s.scrollTop === 0 && s.label != null && s.label.includes('12 月'),
+        `scrollTop=${s.scrollTop} label=${s.label}`,
+      )
+
+      // 筛选后槽位跟着当前列表走（筛选结果只剩 12 月的一部分时，槽位仍是所在月份）
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.gallery-seg-item')].find((b) => b.textContent.trim() === '视频')
+        if (!btn) throw new Error('找不到分段筛选：视频')
+        btn.click()
+      })
+      await sleep(200)
+      s = await ssnap()
+      hit(
+        'V9 筛选后槽位仍是所在月份（不显示错误月份）',
+        s.label != null && s.label.includes('12 月') && s.cells === 1,
+        `label=${s.label} cells=${s.cells}`,
+      )
     } catch (e) {
-      hit('图片页吸顶：脚本执行中断', false, String(e).slice(0, 300))
+      hit('图片页槽位：脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('views-sticky-error.png') }).catch(() => {})
     }
   })
@@ -1662,26 +1710,34 @@ async function viewsSection(browser, check, errors) {
     const rsnap = () =>
       page.evaluate((cardSel) => {
         const card = document.querySelector(cardSel)
-        const header = card?.querySelector('header')
+        // 页头经 Teleport 进了横幅第 2 行
+        const slot = document.querySelector('[data-view-header-slot]')
         const head = card?.querySelector('[data-recycle-head]')
+        const cont = card?.querySelector('.overflow-y-auto')
         const rows = [...(card?.querySelectorAll('[data-recycle-row]') ?? [])]
-        const pills = [...(header?.querySelectorAll('span') ?? [])]
+        const pills = [...(slot?.querySelectorAll('span') ?? [])]
           .map((s) => s.textContent.replace(/\s+/g, ' ').trim())
           .filter(Boolean)
         return {
-          title: header?.querySelector('h2')?.textContent.trim() ?? null,
+          title: slot?.querySelector('h2')?.textContent.trim() ?? null,
           pills,
           selected: pills.find((t) => t.startsWith('已选')) ?? null,
           headCols: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.textContent.trim()),
           headLefts: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.getBoundingClientRect().left),
+          headRights: [...(head?.querySelectorAll('.recycle-grid > span') ?? [])].map((s) => s.getBoundingClientRect().right),
           firstLefts: rows[0] ? [...rows[0].children].map((c) => c.getBoundingClientRect().left) : [],
+          firstRights: rows[0] ? [...rows[0].children].map((c) => c.getBoundingClientRect().right) : [],
           rows: rows.length,
           more: [...(card?.querySelectorAll('button') ?? [])].some(
             (b) => b.textContent.replace(/\s+/g, ' ').trim() === '加载更多',
           ),
-          actions: [...(header?.querySelectorAll('button') ?? [])]
+          actions: [...(slot?.querySelectorAll('button') ?? [])]
             .filter((b) => ['还原', '彻底删除'].includes(b.textContent.replace(/\s+/g, ' ').trim()))
             .map((b) => ({ t: b.textContent.replace(/\s+/g, ' ').trim(), disabled: b.disabled })),
+          headTop: head?.getBoundingClientRect().top ?? null,
+          headBg: head ? getComputedStyle(head).backgroundColor : null,
+          headInScroller: head ? !!head.closest('.overflow-y-auto') : null,
+          scrollTop: cont?.scrollTop ?? 0,
         }
       }, CARD)
 
@@ -1712,16 +1768,44 @@ async function viewsSection(browser, check, errors) {
       hit('V10 数量胶囊「100 项」（默认一页 100）', s.pills.includes('100 项'), JSON.stringify(s.pills))
       hit('V11 行数 = 100', s.rows === 100, `实际 ${s.rows}`)
       hit(
-        'V12 吸顶列头四列：名称 / 大小 / 删除时间 / 剩余',
+        'V12 列头四列：名称 / 大小 / 删除时间 / 剩余',
         s.headCols.join(',') === '名称,大小,删除时间,剩余',
         s.headCols.join(','),
+      )
+      hit(
+        'V12 列头是滚动区外的固定行，且没有自己的底色',
+        s.headInScroller === false && s.headBg === 'rgba(0, 0, 0, 0)',
+        `inScroller=${s.headInScroller} bg=${s.headBg}`,
       )
       const skew =
         s.headLefts.length === 4 && s.firstLefts.length === 4
           ? Math.max(...s.headLefts.map((l, i) => Math.abs(l - s.firstLefts[i])))
           : NaN
       hit('V13 列头与第一行的四列左缘逐列相等', skew <= 1, `最大偏差 ${skew.toFixed(2)}px`)
+      const skewR =
+        s.headRights.length === 4 && s.firstRights.length === 4
+          ? Math.max(...s.headRights.map((l, i) => Math.abs(l - s.firstRights[i])))
+          : NaN
+      hit('V13 列头与第一行的四列右缘也逐列相等（列头补齐了滚动条宽度）', skewR <= 1, `最大偏差 ${skewR.toFixed(2)}px`)
       await page.screenshot({ path: tmpShot('views-recycle.png') })
+
+      // 滚动后列头纹丝不动（固定行不随行滚），行从它下方穿过
+      await page.evaluate((cardSel) => {
+        const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
+        if (cont) cont.scrollTop = 300
+      }, CARD)
+      await sleep(200)
+      const s2 = await rsnap()
+      hit(
+        'V13 滚动后列头位置不变',
+        s.headTop != null && s2.headTop != null && Math.abs(s.headTop - s2.headTop) <= 1 && s2.scrollTop > 0,
+        `before=${s.headTop} after=${s2.headTop} scrollTop=${s2.scrollTop}`,
+      )
+      await page.evaluate((cardSel) => {
+        const cont = document.querySelector(`${cardSel} .overflow-y-auto`)
+        if (cont) cont.scrollTop = 0
+      }, CARD)
+      await sleep(100)
 
       // 选择：点第一行 → 「已选 1 项」、动作按钮可用
       const row = await page.$(`${CARD} [data-recycle-row]`)

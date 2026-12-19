@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RefreshCw, Trash2, Undo2 } from 'lucide-vue-next'
 import { recycleApi } from '../../api/recycle'
 import type { RecycleItem } from '../../api/types'
@@ -30,7 +30,25 @@ const anchor = ref(-1)
 
 onMounted(() => {
   void load()
+  // 列头在滚动区外，滚动条出现 / 消失会改变行可见宽度，跟着补齐列头的右缩进
+  resizeOb = new ResizeObserver(measureGutter)
+  if (scroller.value) resizeOb.observe(scroller.value)
 })
+
+onBeforeUnmount(() => {
+  resizeOb?.disconnect()
+})
+
+// ---------- 布局 ----------
+const scroller = ref<HTMLElement | null>(null)
+/** 滚动区滚动条占的宽度：列头在滚动区外，右端要补上它才能与行的四列右缘对齐 */
+const gutter = ref(0)
+let resizeOb: ResizeObserver | null = null
+
+function measureGutter() {
+  const el = scroller.value
+  if (el) gutter.value = el.offsetWidth - el.clientWidth
+}
 
 async function load() {
   loading.value = true
@@ -69,7 +87,7 @@ async function loadMore() {
 }
 
 // ---------- 展示辅助 ----------
-/** 是否显示吸顶列头：有内容，或首次加载中（骨架行与列头共用同一套列模板） */
+/** 是否显示固定列头：有内容，或首次加载中（骨架行与列头共用同一套列模板） */
 const showHead = computed(() => items.value.length > 0 || (loading.value && !items.value.length))
 
 /** 剩余天数胶囊的分档样式：>7 灰、1~7 警示、0 今天（红） */
@@ -205,59 +223,69 @@ function onKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="h-full p-2 pt-0">
-    <section class="cirrus-glass flex h-full flex-col overflow-hidden rounded-2xl">
-      <!-- 页头：标题 + 数量 + 动作 -->
-      <header class="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-base-border px-5">
-        <div class="flex min-w-0 items-center gap-2">
-          <Trash2 :size="17" class="shrink-0 text-primary" />
-          <h2 class="text-sm font-semibold">回收站</h2>
-          <span v-if="items.length" class="rounded-full bg-base-content/5 px-2 py-0.5 text-xs text-dim tabular-nums">
-            {{ items.length }} 项
-          </span>
-          <span v-if="selection.length" class="rounded-full bg-primary/12 px-2 py-0.5 text-xs text-primary tabular-nums">
-            已选 {{ selection.length }} 项
-          </span>
-        </div>
-        <div class="flex shrink-0 items-center gap-1">
-          <button
-            class="btn btn-ghost btn-sm rounded-[0.625rem]"
-            :disabled="!selection.length"
-            @click="restoreSelection"
-          >
-            <Undo2 :size="14" />
-            还原
-          </button>
-          <button
-            class="btn btn-ghost btn-sm rounded-[0.625rem] text-error"
-            :disabled="!selection.length"
-            @click="confirmDeleteSelection"
-          >
-            <Trash2 :size="14" />
-            彻底删除
-          </button>
-          <button class="icon-btn" title="刷新" @click="reload">
-            <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
-          </button>
-        </div>
-      </header>
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+    <!-- 页头：经 Teleport 放进横幅第 2 行（44px 行与底边线由外壳提供） -->
+    <Teleport to="[data-view-header-slot]">
+      <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <Trash2 :size="17" class="shrink-0 text-primary" />
+        <h2 class="shrink-0 whitespace-nowrap text-sm font-semibold">回收站</h2>
+        <span
+          v-if="items.length"
+          class="whitespace-nowrap rounded-full bg-base-content/5 px-2 py-0.5 text-xs text-dim tabular-nums"
+        >
+          {{ items.length }} 项
+        </span>
+        <span
+          v-if="selection.length"
+          class="whitespace-nowrap rounded-full bg-primary/12 px-2 py-0.5 text-xs text-primary tabular-nums"
+        >
+          已选 {{ selection.length }} 项
+        </span>
+      </div>
+      <div class="flex shrink-0 items-center gap-1">
+        <button
+          class="recycle-tight btn btn-ghost btn-sm rounded-[0.625rem]"
+          :disabled="!selection.length"
+          @click="restoreSelection"
+        >
+          <Undo2 :size="14" />
+          还原
+        </button>
+        <button
+          class="recycle-tight btn btn-ghost btn-sm rounded-[0.625rem] text-error"
+          :disabled="!selection.length"
+          @click="confirmDeleteSelection"
+        >
+          <Trash2 :size="14" />
+          彻底删除
+        </button>
+        <button class="recycle-tight icon-btn" title="刷新" @click="reload">
+          <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
+        </button>
+      </div>
+    </Teleport>
 
-      <!-- 列表区：列头吸顶，行列表上下各留 8px -->
+    <!-- 列头：卡片顶部的固定行（滚动区外面，没有自己的底色，行在滚动区里从它下方滚过） -->
+    <div v-if="showHead" data-recycle-head class="shrink-0 border-b border-base-border">
       <div
-        class="min-h-0 flex-1 overflow-y-auto outline-none"
-        tabindex="0"
-        @keydown="onKeydown"
-        @click="onListClick"
+        class="recycle-grid mx-3 h-9 items-center px-2 text-xs text-faint"
+        :style="{ marginRight: `calc(0.75rem + ${gutter}px)` }"
       >
-        <!-- 吸顶列头（有内容或首次加载中才显示） -->
-        <div v-if="showHead" data-recycle-head class="recycle-head border-b border-base-border">
-          <div class="recycle-grid mx-3 h-9 items-center px-2 text-xs text-faint">
-            <span class="truncate">名称</span>
-            <span class="text-right">大小</span>
-            <span class="truncate">删除时间</span>
-            <span class="text-right">剩余</span>
-          </div>
-        </div>
+        <span class="truncate">名称</span>
+        <span class="text-right">大小</span>
+        <span class="truncate">删除时间</span>
+        <span class="text-right">剩余</span>
+      </div>
+    </div>
+
+    <!-- 列表区：行列表上下各留 8px -->
+    <div
+      ref="scroller"
+      class="min-h-0 flex-1 overflow-y-auto outline-none"
+      tabindex="0"
+      @keydown="onKeydown"
+      @click="onListClick"
+    >
 
         <!-- 首次加载：骨架行 + 扫光 -->
         <div v-if="loading && !items.length" class="py-2">
@@ -333,12 +361,21 @@ function onKeydown(e: KeyboardEvent) {
             </button>
           </div>
         </template>
-      </div>
-    </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
+/* 横幅行高 44px，控件统一收紧到 28px（.btn-sm / .icon-btn 默认更高） */
+.recycle-tight.btn,
+.recycle-tight.icon-btn {
+  height: 1.75rem;
+  min-height: 1.75rem;
+}
+.recycle-tight.icon-btn {
+  width: 1.75rem;
+}
+
 .recycle-spinning {
   animation: recycle-spin 1s linear infinite;
 }
@@ -354,15 +391,6 @@ function onKeydown(e: KeyboardEvent) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 96px 150px 72px;
   gap: 1rem;
-}
-
-/* 列头吸顶：浮层级的不透明底 + 模糊，盖住滚过的行 */
-.recycle-head {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  background: color-mix(in srgb, var(--color-base-100) var(--app-glass-strong-alpha, 88%), transparent);
-  backdrop-filter: blur(var(--app-blur));
 }
 
 /* 骨架条与扫光 */
