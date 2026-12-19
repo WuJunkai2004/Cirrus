@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 
-use crate::config::WebdavSettings;
+use crate::config::Account;
 
 /// 凭据缓存的存活时间；命中即顺延（滑动过期）。
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -55,8 +55,8 @@ pub struct AuthedUser {
     pub id: String,
 }
 
-/// 一个可登录账号的凭据。
-struct Account {
+/// 一个可登录账号的凭据（账号表里带 WebDAV 权限的那些）。
+struct Credential {
     /// 账号的稳定 id（分发层据此选处理器）。
     id: String,
     username: String,
@@ -67,8 +67,8 @@ struct Account {
 /// 构建的认证表。凭据变更（改名 / 改密码 / 账号增删）必然伴随快照整体
 /// 替换，旧缓存随旧快照一起丢弃，不需要额外的失效逻辑。
 pub struct AuthState {
-    /// 全部登录账号；用户名精确匹配（区分大小写）。
-    accounts: Vec<Account>,
+    /// 能登 WebDAV 的账号；用户名精确匹配（区分大小写）。
+    accounts: Vec<Credential>,
     /// 凭据摘要缓存与失败限速表（合用一把锁：都是无 await 的短临界区）。
     inner: Mutex<AuthTables>,
     /// 凭据摘要的哈希键（进程内随机）：攻击者无法离线预计算摘要碰撞。
@@ -102,27 +102,34 @@ pub fn hash_password(password: &str) -> Result<String, String> {
 }
 
 impl AuthState {
-    /// 由设置构建认证状态；没有账号、密码哈希不合法或用户名冲突时返回 `Err`。
-    pub fn new(settings: &WebdavSettings) -> Result<Self, String> {
-        // 一个账号都没有就拒绝开启：Basic 认证是 `/dav` 唯一的防线。
-        if !settings.has_users() {
-            return Err("未设置任何 WebDAV 账号，拒绝开启无认证的服务".into());
+    /// 由账号表构建认证状态：只有带 WebDAV 权限的账号能登 `/dav`（其余的当不存在，
+    /// 401）；一个能登的都没有、密码哈希不合法或用户名 / id 冲突时返回 `Err`。
+    pub fn new(all: &[Account]) -> Result<Self, String> {
+        let accounts: Vec<&Account> = all
+            .iter()
+            .filter(|a| a.dav_readable() || a.dav_writable())
+            .collect();
+        // 一个能登 WebDAV 的账号都没有就拒绝开启：Basic 认证是 `/dav` 唯一的防线。
+        if accounts.is_empty() {
+            return Err("没有任何 WebDAV 账号，拒绝开启无认证的服务".into());
         }
-        let mut accounts = Vec::with_capacity(settings.users.len());
-        for user in &settings.users {
-            // 提前校验 PHC 串：配置被改坏时在启动期就暴露，而不是每个请求都 401。
-            if PasswordHash::new(&user.password_hash).is_err() {
-                return Err(format!(
-                    "账号「{}」的密码哈希不是合法的 PHC 字符串",
-                    user.name
-                ));
-            }
-            accounts.push(Account {
-                id: user.id.clone(),
-                username: user.name.clone(),
-                password_hash: user.password_hash.as_str().into(),
-            });
-        }
+        let accounts = accounts
+            .into_iter()
+            .map(|user| {
+                // 提前校验 PHC 串：配置被改坏时在启动期就暴露，而不是每个请求都 401。
+                if PasswordHash::new(&user.password_hash).is_err() {
+                    return Err(format!(
+                        "账号「{}」的密码哈希不是合法的 PHC 字符串",
+                        user.name
+                    ));
+                }
+                Ok(Credential {
+                    id: user.id.clone(),
+                    username: user.name.clone(),
+                    password_hash: user.password_hash.as_str().into(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         // 用户名大小写不敏感地唯一（接口创建时已保证，这里兜底手改的配置文件）。
         let mut seen = std::collections::HashSet::new();
         for account in &accounts {
@@ -377,24 +384,23 @@ mod tests {
         SAMPLE.get_or_init(|| hash_password("secret").expect("hash_password"))
     }
 
-    /// 构造一个测试账号（根 `/`、可写）。
-    fn test_user(id: &str, name: &str, password_hash: &str) -> crate::config::WebdavUser {
-        crate::config::WebdavUser {
+    /// 构造一个测试账号（根 `/`、读写 WebDAV）。
+    fn test_user(id: &str, name: &str, password_hash: &str) -> Account {
+        Account {
             id: id.into(),
             name: name.into(),
             password_hash: password_hash.into(),
             root: "/".into(),
-            read_only: false,
+            permissions: vec![
+                crate::config::Permission::DavRead,
+                crate::config::Permission::DavWrite,
+            ],
         }
     }
 
     /// 单账号（`user` / `secret`，id `u1234567`）的测试状态。
     fn test_state() -> AuthState {
-        let settings = WebdavSettings {
-            users: vec![test_user("u1234567", "user", sample_hash())],
-            ..WebdavSettings::default()
-        };
-        AuthState::new(&settings).expect("AuthState")
+        AuthState::new(&[test_user("u1234567", "user", sample_hash())]).expect("AuthState")
     }
 
     fn header_value(value: &str) -> HeaderValue {
@@ -687,14 +693,11 @@ mod tests {
     /// 两个账号各自的凭据 → 放行并解析出各自的 id；密码错误同样 401。
     #[tokio::test]
     async fn verify_resolves_each_account() {
-        let settings = WebdavSettings {
-            users: vec![
-                test_user("u1234567", "user", sample_hash()),
-                test_user("u7654321", "alice", sample_hash()),
-            ],
-            ..WebdavSettings::default()
-        };
-        let state = AuthState::new(&settings).expect("AuthState");
+        let accounts = vec![
+            test_user("u1234567", "user", sample_hash()),
+            test_user("u7654321", "alice", sample_hash()),
+        ];
+        let state = AuthState::new(&accounts).expect("AuthState");
         let peer = IpAddr::from([127, 0, 0, 1]);
         let id = state
             .verify_basic(Some(&basic("alice", "secret")), peer)
@@ -723,14 +726,11 @@ mod tests {
     /// 用户名精确匹配（区分大小写）：Alice ≠ alice。
     #[tokio::test]
     async fn verify_username_is_case_sensitive() {
-        let settings = WebdavSettings {
-            users: vec![
-                test_user("u1234567", "user", sample_hash()),
-                test_user("u7654321", "alice", sample_hash()),
-            ],
-            ..WebdavSettings::default()
-        };
-        let state = AuthState::new(&settings).expect("AuthState");
+        let accounts = vec![
+            test_user("u1234567", "user", sample_hash()),
+            test_user("u7654321", "alice", sample_hash()),
+        ];
+        let state = AuthState::new(&accounts).expect("AuthState");
         for name in ["Alice", "ALICE", "User"] {
             let response = state
                 .verify_basic(Some(&basic(name, "secret")), IpAddr::from([127, 0, 0, 1]))
@@ -747,33 +747,26 @@ mod tests {
     /// 用户名大小写不敏感地重复 → 拒绝构建。
     #[test]
     fn new_rejects_duplicate_names() {
-        let settings = WebdavSettings {
-            users: vec![
-                test_user("u1234567", "alice", sample_hash()),
-                test_user("u7654321", "Alice", sample_hash()),
-            ],
-            ..WebdavSettings::default()
-        };
-        assert!(AuthState::new(&settings).is_err());
+        let accounts = vec![
+            test_user("u1234567", "alice", sample_hash()),
+            test_user("u7654321", "Alice", sample_hash()),
+        ];
+        assert!(AuthState::new(&accounts).is_err());
     }
 
     /// 账号 id 重复或为空 → 拒绝构建（分发层按 id 选处理器，撞车会被分到
     /// 别的账号的根目录）。
     #[test]
     fn new_rejects_duplicate_or_empty_ids() {
-        let settings = |users: Vec<crate::config::WebdavUser>| WebdavSettings {
-            users,
-            ..WebdavSettings::default()
-        };
         // 两个账号同一个 id。
         let users = vec![
             test_user("u1234567", "alice", sample_hash()),
             test_user("u1234567", "bob", sample_hash()),
         ];
-        assert!(AuthState::new(&settings(users)).is_err());
+        assert!(AuthState::new(&users).is_err());
         // id 为空。
         let users = vec![test_user("", "alice", sample_hash())];
-        assert!(AuthState::new(&settings(users)).is_err());
+        assert!(AuthState::new(&users).is_err());
     }
 
     /// 达到失败上限后即使凭据正确也返回 429。
@@ -823,19 +816,43 @@ mod tests {
         assert!(phc.starts_with("$argon2id$"), "意外的前缀：{phc}");
     }
 
-    /// 一个账号都没有 → 拒绝构建（Basic 认证是唯一的防线）。
+    /// 一个账号都没有、或没有一个带 WebDAV 权限的账号 → 拒绝构建（Basic 认证是唯一的防线）。
     #[test]
-    fn new_rejects_no_accounts() {
-        assert!(AuthState::new(&WebdavSettings::default()).is_err());
+    fn new_rejects_no_dav_accounts() {
+        assert!(AuthState::new(&[]).is_err());
+        let web_only = Account {
+            permissions: vec![
+                crate::config::Permission::Web,
+                crate::config::Permission::WebUpload,
+            ],
+            ..test_user("u1234567", "webonly", sample_hash())
+        };
+        assert!(AuthState::new(&[web_only]).is_err());
+    }
+
+    /// 只有网页权限的账号登不了 `/dav`：凭据对也 401（当它不存在）。
+    #[tokio::test]
+    async fn web_only_account_cannot_authenticate_on_dav() {
+        let web_only = Account {
+            permissions: vec![crate::config::Permission::Web],
+            ..test_user("u0000001", "webonly", sample_hash())
+        };
+        let state = AuthState::new(&[test_user("u1234567", "user", sample_hash()), web_only])
+            .expect("AuthState");
+        let response = state
+            .verify_basic(
+                Some(&basic("webonly", "secret")),
+                IpAddr::from([127, 0, 0, 1]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// 账号的密码哈希损坏 → 拒绝构建（配置损坏要在启动期暴露）。
     #[test]
     fn new_rejects_broken_phc() {
-        let settings = WebdavSettings {
-            users: vec![test_user("u1234567", "alice", "not-a-phc")],
-            ..WebdavSettings::default()
-        };
-        assert!(AuthState::new(&settings).is_err());
+        let accounts = vec![test_user("u1234567", "alice", "not-a-phc")];
+        assert!(AuthState::new(&accounts).is_err());
     }
 }

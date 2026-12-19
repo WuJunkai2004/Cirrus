@@ -78,11 +78,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/system/clear-cache", post(system::clear_cache))
         .route("/api/system/remote", get(remote::get).put(remote::put))
         .route("/api/system/webdav", get(webdav::get).put(webdav::put))
-        .route("/api/system/webdav/users", post(webdav::create_user))
-        .route(
-            "/api/system/webdav/users/{id}",
-            axum::routing::put(webdav::update_user).delete(webdav::delete_user),
-        )
         // WebDAV 挂在主服务的 `/dav` 路径下：路由永远注册，开关在运行时看
         // `state.webdav` 是否有服务快照（关闭时 `/dav` 一律 404）。
         // （`crate::webdav` 是 WebDAV 服务模块，与上面的 `webdav` API 模块同

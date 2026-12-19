@@ -10,8 +10,7 @@ use uuid::Uuid;
 pub const DEFAULT_PORT: u16 = 13900;
 
 /// `config.toml` 中的应用设置。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppSettings {
     /// 首选监听端口，被占用时自动顺延（最多 +20）。
     pub port: u16,
@@ -23,10 +22,13 @@ pub struct AppSettings {
     pub autostart: bool,
     /// 是否生成图片缩略图（关闭后 `/api/thumb` 直接返回原图）。
     pub enable_thumbs: bool,
-    /// WebDAV 服务设置。
+    /// WebDAV 服务开关（挂在主服务的 `/dav` 路径下）；账号不在这里，见 [`AppSettings::accounts`]。
     pub webdav: WebdavSettings,
     /// 主服务的远程访问设置（白名单 + 独立访问密码）。
     pub remote: RemoteSettings,
+    /// 全部账号（TOML 顶层的 `[[accounts]]`）：名字 + 密码 + 根文件夹 + 权限，
+    /// 见 [`Account`]。
+    pub accounts: Vec<Account>,
 }
 
 impl Default for AppSettings {
@@ -39,104 +41,116 @@ impl Default for AppSettings {
             enable_thumbs: true,
             webdav: WebdavSettings::default(),
             remote: RemoteSettings::default(),
+            accounts: Vec::new(),
         }
     }
 }
 
-/// `config.toml` 中 `[webdav]` 段：挂在主服务 `/dav` 路径下的 WebDAV 服务（Basic 认证）。
+/// 反序列化时的中间形态：`[webdav]` 段先整体接住——旧版把账号放在 `[[webdav.users]]`、
+/// 更早的主账号三键也在这个表里，读入后都要折算进顶层的 `accounts`。
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAppSettings {
+    port: u16,
+    cache_dir: Option<String>,
+    auto_open: bool,
+    autostart: bool,
+    enable_thumbs: bool,
+    remote: RemoteSettings,
+    accounts: Vec<Account>,
+    webdav: RawWebdavSettings,
+}
+
+impl<'de> Deserialize<'de> for AppSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawAppSettings::deserialize(deserializer)?;
+        let (webdav, legacy) = raw.webdav.into_parts();
+        let mut settings = Self {
+            port: raw.port,
+            cache_dir: raw.cache_dir,
+            auto_open: raw.auto_open,
+            autostart: raw.autostart,
+            enable_thumbs: raw.enable_thumbs,
+            webdav,
+            remote: raw.remote,
+            accounts: raw.accounts,
+        };
+        settings.absorb_legacy_accounts(legacy);
+        Ok(settings)
+    }
+}
+
+impl AppSettings {
+    /// 把旧版 `[webdav]` 段里的账号折算进 `accounts`。迁移幂等：折算结果写回后
+    /// 旧键就消失了，再读一次什么都不做。
+    ///
+    /// - `[[webdav.users]]` 的条目：权限按 `read_only` 折算（只读 = 读 WebDAV，
+    ///   否则读写 WebDAV）；
+    /// - 更早的主账号（`username` + `password_hash`）：两个凭据字段都非空才迁移
+    ///   （根为 `/`）；只填一半的丢弃并告警（迁出没有密码的账号比丢掉它更糟）；
+    /// - 与现有账号用户名大小写不敏感重名的跳过；id 为空或撞车的重新生成。
+    fn absorb_legacy_accounts(&mut self, legacy: Vec<LegacyAccount>) {
+        for mut old in legacy {
+            if old.is_empty() {
+                continue;
+            }
+            if !old.is_complete() {
+                tracing::warn!("WebDAV 旧配置的 username / password_hash 只填了一半，已忽略");
+                continue;
+            }
+            if self
+                .accounts
+                .iter()
+                .any(|a| a.name.to_lowercase() == old.name.to_lowercase())
+            {
+                tracing::info!("WebDAV 旧配置的用户名与现有账号重名，不再重复添加");
+                continue;
+            }
+            let id = if old.id.is_empty() || self.accounts.iter().any(|a| a.id == old.id) {
+                fresh_account_id(&self.accounts)
+            } else {
+                std::mem::take(&mut old.id)
+            };
+            tracing::info!(
+                "已把旧版 WebDAV 账号「{}」折算为账号（根目录 {}）",
+                old.name,
+                old.root
+            );
+            let permissions = old.permissions();
+            self.accounts.push(Account {
+                id,
+                name: old.name,
+                password_hash: old.password_hash,
+                root: old.root,
+                permissions,
+            });
+        }
+    }
+}
+
+/// `config.toml` 中 `[webdav]` 段：挂在主服务 `/dav` 路径下的 WebDAV 服务开关。
 ///
-/// 所有登录账号都是同一种东西（见 [`WebdavUser`]）：名字 + 密码 + 根文件夹 +
-/// 只读，根文件夹为 `/` 的就是全盘账号，没有主次之分。旧版顶层的
-/// username / password_hash / read_only（以及独立监听时代的 port / public）
-/// 在读入时折算或丢弃，见本类型的 `Deserialize` 实现。
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+/// 账号是全局的（[`AppSettings::accounts`]），不在这个段里。旧版的
+/// `[[webdav.users]]`、更早的顶层 username / password_hash / read_only（以及
+/// 独立监听时代的 public / port）在读入时折算或丢弃，见 [`RawWebdavSettings`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct WebdavSettings {
     /// 开启 WebDAV 服务（挂在主服务的 `/dav` 路径下）。
     pub enabled: bool,
-    /// 全部登录账号（TOML 里的 `[[webdav.users]]`），见 [`WebdavUser`]。
-    pub users: Vec<WebdavUser>,
 }
 
-impl WebdavSettings {
-    /// 是否已配置至少一个登录账号。
-    pub fn has_users(&self) -> bool {
-        !self.users.is_empty()
-    }
-
-    /// 把旧版顶层主账号折算成一条普通账号（根目录 `/`、只读沿用），返回是否新增。
-    ///
-    /// - 只有两个凭据字段都非空才迁移；只填一半的丢弃并 warn（迁出没有密码的账号
-    ///   比丢掉它更糟）。
-    /// - 已有大小写不敏感同名的账号时不重复添加。迁移幂等：折算结果写回后旧键
-    ///   就消失了，再读一次什么都不做。
-    fn absorb_legacy_owner(&mut self, legacy: LegacyOwner) -> bool {
-        if legacy.is_empty() {
-            return false;
-        }
-        if !legacy.is_complete() {
-            tracing::warn!("WebDAV 旧配置的 username / password_hash 只填了一半，已忽略");
-            return false;
-        }
-        if self
-            .users
-            .iter()
-            .any(|u| u.name.to_lowercase() == legacy.username.to_lowercase())
-        {
-            tracing::info!("WebDAV 旧配置的用户名与现有账号重名，不再重复添加");
-            return false;
-        }
-        let id = fresh_user_id(&self.users);
-        let name = legacy.username;
-        tracing::info!("已把旧版 WebDAV 主账号「{name}」折算为普通账号（根目录 /）");
-        self.users.push(WebdavUser {
-            id,
-            name,
-            password_hash: legacy.password_hash,
-            root: "/".to_string(),
-            read_only: legacy.read_only,
-        });
-        true
-    }
-}
-
-/// 旧版 `[webdav]` 顶层主账号字段（新版配置里已删除，只为兼容读入保留）。
-#[derive(Debug, Default)]
-struct LegacyOwner {
-    read_only: bool,
-    username: String,
-    password_hash: String,
-}
-
-impl LegacyOwner {
-    /// 两个凭据字段是否都填了。
-    fn is_complete(&self) -> bool {
-        !self.username.is_empty() && !self.password_hash.is_empty()
-    }
-
-    /// 是否一个凭据字段都没填（`read_only` 单独出现不算旧账号）。
-    fn is_empty(&self) -> bool {
-        self.username.is_empty() && self.password_hash.is_empty()
-    }
-}
-
-/// 生成一个与现有账号不冲突的稳定 id（8 位小写字母数字）。
-fn fresh_user_id(users: &[WebdavUser]) -> String {
-    loop {
-        let candidate = Uuid::new_v4().simple().to_string()[..8].to_string();
-        if users.iter().all(|u| u.id != candidate) {
-            return candidate;
-        }
-    }
-}
-
-/// 反序列化时的中间形态：新字段之外再接住旧版 `[webdav]` 顶层字段。
+/// 反序列化时的中间形态：`enabled` 之外再接住旧版 `[webdav]` 段的全部字段。
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawWebdavSettings {
     enabled: bool,
-    users: Vec<WebdavUser>,
-    /// ↓ 以下都是旧版 `[webdav]` 顶层字段，读入后立即折算或丢弃，永不写回：
-    /// 前三个是旧版主账号；`public` / `port` 是独立监听时代的开关与端口，
+    /// ↓ 以下都是旧版字段，读入后折算或丢弃，永不写回：
+    /// 旧版的账号表（账号还只是 WebDAV 登录账号的时代）；
+    users: Vec<LegacyAccount>,
+    /// 更早的主账号三键；`public` / `port` 是独立监听时代的开关与端口，
     /// WebDAV 已并入主服务 `/dav` 路径，两者都没有意义了。
     read_only: bool,
     username: String,
@@ -145,33 +159,126 @@ struct RawWebdavSettings {
     port: u16,
 }
 
-impl<'de> Deserialize<'de> for WebdavSettings {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawWebdavSettings::deserialize(deserializer)?;
-        // `public` / `port` 读入即丢弃：WebDAV 不再有独立监听。
-        let mut settings = Self {
-            enabled: raw.enabled,
-            users: raw.users,
-        };
-        settings.absorb_legacy_owner(LegacyOwner {
-            read_only: raw.read_only,
-            username: raw.username,
-            password_hash: raw.password_hash,
+impl RawWebdavSettings {
+    /// 拆成新设置与待折算的旧账号：`public` / `port` 读入即丢弃（WebDAV 不再有
+    /// 独立监听）；更早的主账号排在 `[[webdav.users]]` 之后、没有 id。
+    fn into_parts(self) -> (WebdavSettings, Vec<LegacyAccount>) {
+        let mut legacy = self.users;
+        legacy.push(LegacyAccount {
+            id: String::new(),
+            name: self.username,
+            password_hash: self.password_hash,
+            root: "/".to_string(),
+            read_only: self.read_only,
         });
-        Ok(settings)
+        (
+            WebdavSettings {
+                enabled: self.enabled,
+            },
+            legacy,
+        )
     }
 }
 
-/// `[webdav]` 段里的一个登录账号：名字 + 密码 + 根文件夹 + 只读。
+/// 旧版账号的凭据：`[[webdav.users]]` 的一条，或更早的 `[webdav]` 主账号。
+/// 与 [`Account`] 同形，只是还没有权限、用 `read_only` 表达。只为兼容读入保留。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LegacyAccount {
+    id: String,
+    name: String,
+    password_hash: String,
+    root: String,
+    read_only: bool,
+}
+
+impl LegacyAccount {
+    /// 两个凭据字段是否都填了。
+    fn is_complete(&self) -> bool {
+        !self.name.is_empty() && !self.password_hash.is_empty()
+    }
+
+    /// 是否一个凭据字段都没填（`read_only` 单独出现不算旧账号）。
+    fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.password_hash.is_empty()
+    }
+
+    /// 按 `read_only` 折算出的权限：只读 = 读 WebDAV，否则读写 WebDAV。
+    fn permissions(&self) -> Vec<Permission> {
+        if self.read_only {
+            vec![Permission::DavRead]
+        } else {
+            vec![Permission::DavRead, Permission::DavWrite]
+        }
+    }
+}
+
+/// 生成一个与现有账号不冲突的稳定 id（8 位小写字母数字）。
+fn fresh_account_id(accounts: &[Account]) -> String {
+    loop {
+        let candidate = Uuid::new_v4().simple().to_string()[..8].to_string();
+        if accounts.iter().all(|a| a.id != candidate) {
+            return candidate;
+        }
+    }
+}
+
+/// 账号权限。配置与接口里都写成 kebab-case 字符串（`dav-read`、`web-upload` 等）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Permission {
+    /// 读 WebDAV：浏览、下载。
+    DavRead,
+    /// 写 WebDAV：上传、改名、移动、删除（隐含读）。
+    DavWrite,
+    /// 访问网页：登录网页界面，浏览、预览、浏览器下载（范围 = 根文件夹）。
+    Web,
+    /// 网页上传（隐含访问网页）。
+    WebUpload,
+    /// 网页管理：新建、改名、移动、复制、删除、回收站（隐含访问网页）。
+    WebManage,
+}
+
+/// 全部权限，固定顺序（配置、接口与界面都按它排列）。
+pub const ALL_PERMISSIONS: [Permission; 5] = [
+    Permission::DavRead,
+    Permission::DavWrite,
+    Permission::Web,
+    Permission::WebUpload,
+    Permission::WebManage,
+];
+
+impl Permission {
+    /// 这项权限隐含的另一项（写含读；上传 / 管理含访问网页）；没有则 `None`。
+    pub fn implied(self) -> Option<Permission> {
+        match self {
+            Permission::DavWrite => Some(Permission::DavRead),
+            Permission::WebUpload | Permission::WebManage => Some(Permission::Web),
+            Permission::DavRead | Permission::Web => None,
+        }
+    }
+}
+
+/// 补齐隐含项、去重、按固定顺序排列（纯函数）。
 ///
-/// 所有账号同权：登录成功后看到的 `/` 就是它的根文件夹，出不去；
-/// `root` 为 `/` 的就是全盘账号。
+/// 手改过的配置里权限可能没补齐（只有 `dav-write`），保存时统一过一遍；
+/// 读取侧的 [`Account::has`] 自己也会认隐含项，两边不依赖彼此。
+pub fn normalize_permissions(raw: &[Permission]) -> Vec<Permission> {
+    ALL_PERMISSIONS
+        .iter()
+        .copied()
+        .filter(|p| raw.contains(p) || raw.iter().any(|r| r.implied() == Some(*p)))
+        .collect()
+}
+
+/// 一个账号（TOML 顶层 `[[accounts]]`）：名字 + 密码 + 根文件夹 + 权限。
+///
+/// 既能登 WebDAV（挂在主服务 `/dav`），也能在远程会话里代替访问密码登网页
+/// （要有 `web`）；两边都以 `root` 为可见范围的顶：WebDAV 里看到的 `/` 就是它，
+/// 网页里到它为止、出不去。`root` 为 `/` 的就是全盘账号，没有主次之分。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WebdavUser {
+pub struct Account {
     /// 稳定 id（8 位小写字母数字，随机生成），编辑 / 删除按它定位。
     pub id: String,
     /// 登录名，区分大小写；与其他账号大小写不敏感地唯一。
@@ -180,19 +287,45 @@ pub struct WebdavUser {
     pub password_hash: String,
     /// 根文件夹的云端路径，如 `/相册/旅行`；`/` 表示整个云盘。
     pub root: String,
-    /// 只读：只允许浏览和下载，拒绝一切写操作。
-    pub read_only: bool,
+    /// 权限（保存时已补齐隐含项并按固定顺序排列）。
+    pub permissions: Vec<Permission>,
 }
 
-impl Default for WebdavUser {
+impl Default for Account {
     fn default() -> Self {
         Self {
             id: String::new(),
             name: String::new(),
             password_hash: String::new(),
             root: "/".to_string(),
-            read_only: false,
+            permissions: Vec::new(),
         }
+    }
+}
+
+impl Account {
+    /// 是否有某项权限：权限表没补齐隐含项时也认（只有 `dav-write` 也算能读）。
+    pub fn has(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission)
+            || self
+                .permissions
+                .iter()
+                .any(|p| p.implied() == Some(permission))
+    }
+
+    /// 能否经 WebDAV 浏览 / 下载。
+    pub fn dav_readable(&self) -> bool {
+        self.has(Permission::DavRead)
+    }
+
+    /// 能否经 WebDAV 写（上传、改名、移动、删除）。
+    pub fn dav_writable(&self) -> bool {
+        self.has(Permission::DavWrite)
+    }
+
+    /// 能否登录网页。
+    pub fn web(&self) -> bool {
+        self.has(Permission::Web)
     }
 }
 
@@ -310,9 +443,9 @@ pub fn default_cache_dir(config_dir: &Path) -> PathBuf {
 /// 远程访问的白名单与密码，直接覆盖等于把它们全抹掉；备份失败则只在本次
 /// 使用默认设置、不动原文件。三种情况都返回要使用的设置。
 ///
-/// 旧版 `[webdav]` 顶层字段（主账号三键与独立监听时代的 `port` / `public`）
-/// 与旧版 `[remote]` 的 `listen`（两道开关合成一道后已删除）在读入时折算
-/// 或丢弃（见 `WebdavSettings` / `RemoteSettings` 的 `Deserialize` 实现）；
+/// 旧版 `[webdav]` 段（账号表 `[[webdav.users]]`、主账号三键与独立监听时代的
+/// `port` / `public`）与旧版 `[remote]` 的 `listen`（两道开关合成一道后已删除）
+/// 在读入时折算或丢弃（见 `RawWebdavSettings` / `RemoteSettings` 的 `Deserialize`）；
 /// 文件里还留着这些旧键就立刻写回一次，让折算结果固定下来、旧键从文件里
 /// 消失（写失败只记录，不中断启动）。
 pub fn load_or_create_settings(dir: &Path) -> AppSettings {
@@ -375,7 +508,8 @@ fn backup_broken_config(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// config.toml 文本里是否还带着需要写回迁移的旧键：
-/// 旧版 `[webdav]` 顶层键（username / password_hash / read_only / public / port）
+/// 旧版 `[webdav]` 顶层键（username / password_hash / read_only / public / port）、
+/// 旧版的账号表 `[[webdav.users]]`（账号已是全局的 `[[accounts]]`）
 /// 或旧版 `[remote]` 的 `listen`（两道开关合成一道后已删除）。只看键是否
 /// 存在，不看取值——旧键哪怕是空值也说明这份文件是旧格式，值得写回一次。
 fn has_legacy_keys(text: &str) -> bool {
@@ -393,8 +527,15 @@ fn has_legacy_keys(text: &str) -> bool {
     webdav_legacy || remote_legacy
 }
 
-/// 旧版 `[webdav]` 顶层键的名单（见 [`has_legacy_keys`]）。
-const LEGACY_WEBDAV_KEYS: [&str; 5] = ["username", "password_hash", "read_only", "public", "port"];
+/// 旧版 `[webdav]` 段键的名单（见 [`has_legacy_keys`]）：顶层旧键与账号表 `users`。
+const LEGACY_WEBDAV_KEYS: [&str; 6] = [
+    "username",
+    "password_hash",
+    "read_only",
+    "public",
+    "port",
+    "users",
+];
 
 /// 保存设置到 `<dir>/config.toml`。
 pub fn save_settings(dir: &Path, settings: &AppSettings) -> std::io::Result<()> {
@@ -426,32 +567,61 @@ pub async fn save_credentials(path: PathBuf, config: CloudConfig) -> Result<(), 
 mod tests {
     use super::*;
 
-    /// 含账号的 `[webdav]` 段按 `[[webdav.users]]` 序列化，且能原样读回。
+    fn account(
+        id: &str,
+        name: &str,
+        password_hash: &str,
+        root: &str,
+        permissions: &[Permission],
+    ) -> Account {
+        Account {
+            id: id.into(),
+            name: name.into(),
+            password_hash: password_hash.into(),
+            root: root.into(),
+            permissions: permissions.to_vec(),
+        }
+    }
+
+    /// 账号按顶层 `[[accounts]]` 序列化（权限是 kebab-case 字符串），且能原样读回。
     #[test]
-    fn webdav_users_roundtrip_toml() {
+    fn accounts_roundtrip_toml() {
         let settings = AppSettings {
-            webdav: WebdavSettings {
-                enabled: true,
-                users: vec![WebdavUser {
-                    id: "ab12cd34".into(),
-                    name: "alice".into(),
-                    password_hash: "$argon2id$hash".into(),
-                    root: "/相册/旅行".into(),
-                    read_only: true,
-                }],
-            },
+            webdav: WebdavSettings { enabled: true },
+            accounts: vec![account(
+                "ab12cd34",
+                "alice",
+                "$argon2id$hash",
+                "/相册/旅行",
+                &[Permission::DavRead, Permission::WebUpload, Permission::Web],
+            )],
             ..AppSettings::default()
         };
         let text = toml::to_string_pretty(&settings).expect("序列化");
+        assert!(text.contains("[[accounts]]"), "应序列化为数组表：{text}");
+        assert!(text.contains("\"dav-read\""), "权限应是 kebab-case：{text}");
         assert!(
-            text.contains("[[webdav.users]]"),
-            "应序列化为数组表：{text}"
+            text.contains("\"web-upload\""),
+            "权限应是 kebab-case：{text}"
+        );
+        assert!(
+            !text.contains("webdav.users"),
+            "账号不再挂在 [webdav] 下：{text}"
         );
         let back: AppSettings = toml::from_str(&text).expect("反序列化");
+        assert_eq!(back.accounts, settings.accounts);
         assert_eq!(back.webdav, settings.webdav);
     }
 
-    /// 完整旧配置：顶层主账号折成一条根为 `/` 的账号，只读沿用，
+    /// 权限字符串不认识：解析不能悄悄放行成别的权限——整个文件解析失败，
+    /// 走「备份后重置」而不是给账号一个错的权限表。
+    #[test]
+    fn unknown_permission_fails_to_parse() {
+        let text = "[[accounts]]\nid = \"ab12cd34\"\nname = \"alice\"\npassword_hash = \"x\"\npermissions = [\"root\"]\n";
+        assert!(toml::from_str::<AppSettings>(text).is_err());
+    }
+
+    /// 完整旧配置：顶层主账号折成一条根为 `/` 的账号，只读沿用（= 读 WebDAV），
     /// id 是 8 位小写字母数字；独立监听时代的 `port` 读入即丢弃。
     #[test]
     fn legacy_owner_migrates_to_full_disk_account() {
@@ -466,24 +636,41 @@ username = "owner"
 password_hash = "$argon2id$hash"
 "#;
         let settings: AppSettings = toml::from_str(text).expect("反序列化");
-        assert!(settings.webdav.has_users());
-        assert_eq!(settings.webdav.users.len(), 1);
-        let user = &settings.webdav.users[0];
+        assert_eq!(settings.accounts.len(), 1);
+        let user = &settings.accounts[0];
         assert_eq!(user.name, "owner");
         assert_eq!(user.password_hash, "$argon2id$hash");
         assert_eq!(user.root, "/");
-        assert!(user.read_only);
+        assert_eq!(user.permissions, [Permission::DavRead]);
         assert_eq!(user.id.len(), 8);
         assert!(
             user.id
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         );
+        assert!(settings.webdav.enabled);
     }
 
-    /// 旧字段为空：不添加账号，已有账号原样保留。
+    /// 旧主账号不是只读：折算成读写 WebDAV。
     #[test]
-    fn legacy_fields_empty_keep_existing_users() {
+    fn legacy_writable_owner_gets_read_write() {
+        let text = r#"
+[webdav]
+username = "owner"
+password_hash = "$argon2id$hash"
+read_only = false
+"#;
+        let settings: AppSettings = toml::from_str(text).expect("反序列化");
+        assert_eq!(
+            settings.accounts[0].permissions,
+            [Permission::DavRead, Permission::DavWrite]
+        );
+    }
+
+    /// 旧版账号表 `[[webdav.users]]`：id / 名字 / 密码哈希 / 根目录原样，权限按
+    /// `read_only` 折算；`[webdav]` 段只剩 `enabled`。
+    #[test]
+    fn legacy_users_migrate_into_accounts() {
         let text = r#"
 [webdav]
 enabled = true
@@ -494,11 +681,78 @@ name = "alice"
 password_hash = "$argon2id$alice"
 root = "/相册"
 read_only = true
+
+[[webdav.users]]
+id = "ef56gh78"
+name = "bob"
+password_hash = "$argon2id$bob"
+root = "/音乐"
+read_only = false
 "#;
         let settings: AppSettings = toml::from_str(text).expect("反序列化");
-        assert_eq!(settings.webdav.users.len(), 1);
-        assert_eq!(settings.webdav.users[0].id, "ab12cd34");
-        assert_eq!(settings.webdav.users[0].name, "alice");
+        assert!(settings.webdav.enabled);
+        assert_eq!(settings.accounts.len(), 2);
+        assert_eq!(
+            settings.accounts[0],
+            account(
+                "ab12cd34",
+                "alice",
+                "$argon2id$alice",
+                "/相册",
+                &[Permission::DavRead]
+            )
+        );
+        assert_eq!(
+            settings.accounts[1],
+            account(
+                "ef56gh78",
+                "bob",
+                "$argon2id$bob",
+                "/音乐",
+                &[Permission::DavRead, Permission::DavWrite]
+            )
+        );
+    }
+
+    /// 新旧账号并存：旧表按顺序接在已有账号后面；主账号排在最后。
+    #[test]
+    fn legacy_users_append_after_existing_accounts() {
+        let text = r#"
+[webdav]
+username = "owner"
+password_hash = "$argon2id$owner"
+
+[[accounts]]
+id = "newacc01"
+name = "carol"
+password_hash = "$argon2id$carol"
+root = "/"
+permissions = ["web"]
+
+[[webdav.users]]
+id = "ab12cd34"
+name = "alice"
+password_hash = "$argon2id$alice"
+root = "/相册"
+read_only = false
+"#;
+        let settings: AppSettings = toml::from_str(text).expect("反序列化");
+        let names: Vec<&str> = settings.accounts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["carol", "alice", "owner"]);
+        assert_eq!(settings.accounts[0].permissions, [Permission::Web]);
+        assert_eq!(settings.accounts[2].root, "/");
+    }
+
+    /// 旧字段为空：不添加账号。
+    #[test]
+    fn legacy_fields_empty_add_nothing() {
+        let text = r#"
+[webdav]
+enabled = true
+"#;
+        let settings: AppSettings = toml::from_str(text).expect("反序列化");
+        assert!(settings.accounts.is_empty());
+        assert!(!has_legacy_keys(text));
     }
 
     /// 只填一半（缺 password_hash / 缺 username）：不迁移。
@@ -518,7 +772,7 @@ password_hash = "{password_hash}"
             let settings: AppSettings =
                 toml::from_str(&text(username, password_hash)).expect("反序列化");
             assert!(
-                settings.webdav.users.is_empty(),
+                settings.accounts.is_empty(),
                 "{username:?} / {password_hash:?} 不应迁移出账号"
             );
         }
@@ -540,12 +794,12 @@ root = "/相册"
 read_only = false
 "#;
         let settings: AppSettings = toml::from_str(text).expect("反序列化");
-        assert_eq!(settings.webdav.users.len(), 1);
-        assert_eq!(settings.webdav.users[0].password_hash, "$argon2id$alice");
+        assert_eq!(settings.accounts.len(), 1);
+        assert_eq!(settings.accounts[0].password_hash, "$argon2id$alice");
     }
 
     /// 迁移结果序列化再读回完全一致（id 稳定、迁移幂等），
-    /// 且 `[webdav]` 表里不再有任何旧键。
+    /// 且 `[webdav]` 表里不再有任何旧键、账号落在顶层 `[[accounts]]`。
     #[test]
     fn migrated_config_roundtrips_without_legacy_keys() {
         let text = r#"
@@ -558,15 +812,16 @@ password_hash = "$argon2id$hash"
         let settings: AppSettings = toml::from_str(text).expect("反序列化");
         let rewritten = toml::to_string_pretty(&settings).expect("序列化");
         let back: AppSettings = toml::from_str(&rewritten).expect("再读回");
-        assert_eq!(back.webdav, settings.webdav);
-        // `[webdav]` 表只剩新字段（enabled 与 users），没有任何旧键。
+        assert_eq!(back, settings);
+        // `[webdav]` 表只剩新字段（enabled），没有任何旧键。
         let value: toml::Value = toml::from_str(&rewritten).expect("解析");
         let table = value["webdav"].as_table().expect("表");
         let keys: Vec<&str> = table.iter().map(|(k, _)| k.as_str()).collect();
-        for legacy in ["username", "password_hash", "read_only", "public", "port"] {
-            assert!(!keys.contains(&legacy), "不应再有旧键 {legacy}：{keys:?}");
-        }
-        assert_eq!(keys.len(), 2);
+        assert_eq!(keys, ["enabled"]);
+        assert!(
+            rewritten.contains("[[accounts]]"),
+            "账号应在顶层：{rewritten}"
+        );
         // 旧键检测对新格式不再报警，对旧文本仍能识别。
         assert!(!has_legacy_keys(&rewritten));
         assert!(has_legacy_keys(text));
@@ -588,15 +843,34 @@ root = "/相册"
 read_only = false
 "#;
         let settings: AppSettings = toml::from_str(text).expect("反序列化");
-        assert_eq!(settings.webdav.users.len(), 2);
-        let ids: Vec<&str> = settings
-            .webdav
-            .users
-            .iter()
-            .map(|u| u.id.as_str())
-            .collect();
+        assert_eq!(settings.accounts.len(), 2);
+        let ids: Vec<&str> = settings.accounts.iter().map(|a| a.id.as_str()).collect();
         assert!(ids.contains(&"ab12cd34"));
         assert_ne!(ids[0], ids[1]);
+    }
+
+    /// 旧账号表里的 id 撞上已有账号：给旧账号换一个 id，其余字段不动。
+    #[test]
+    fn legacy_user_with_clashing_id_gets_fresh_id() {
+        let text = r#"
+[[accounts]]
+id = "ab12cd34"
+name = "alice"
+password_hash = "$argon2id$alice"
+root = "/"
+
+[[webdav.users]]
+id = "ab12cd34"
+name = "bob"
+password_hash = "$argon2id$bob"
+root = "/相册"
+read_only = true
+"#;
+        let settings: AppSettings = toml::from_str(text).expect("反序列化");
+        assert_eq!(settings.accounts.len(), 2);
+        assert_eq!(settings.accounts[0].id, "ab12cd34");
+        assert_eq!(settings.accounts[1].name, "bob");
+        assert_ne!(settings.accounts[1].id, "ab12cd34");
     }
 
     /// `load_or_create_settings`：旧配置读入即迁移并立刻写回——文件里的旧键
@@ -614,19 +888,20 @@ password_hash = "$argon2id$hash"
 "#;
         std::fs::write(dir.join("config.toml"), text).expect("写旧配置");
         let settings = load_or_create_settings(&dir);
-        assert_eq!(settings.webdav.users.len(), 1);
-        assert_eq!(settings.webdav.users[0].name, "owner");
+        assert_eq!(settings.accounts.len(), 1);
+        assert_eq!(settings.accounts[0].name, "owner");
         // 写回后：旧键消失，再读一次结果不变（id 稳定）。
         let rewritten = std::fs::read_to_string(dir.join("config.toml")).expect("读回");
         assert!(!has_legacy_keys(&rewritten));
         let again = load_or_create_settings(&dir);
+        assert_eq!(again.accounts, settings.accounts);
         assert_eq!(again.webdav, settings.webdav);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `load_or_create_settings`：带 `port` / `public` 的旧配置读入——两个值
-    /// 被丢弃、`enabled` 与已有账号原样保留，写回后的文本不再有这两个键，
-    /// 再读一次结果不变（幂等）。
+    /// 被丢弃、`enabled` 与账号原样保留（只是挪到了顶层），写回后的文本不再有
+    /// 这两个键，再读一次结果不变（幂等）。
     #[test]
     fn load_drops_legacy_listen_keys_and_writes_back() {
         let dir = std::env::temp_dir().join(format!("cirrus-test-{}", Uuid::new_v4().simple()));
@@ -648,11 +923,16 @@ read_only = true
         let settings = load_or_create_settings(&dir);
         // 值被丢弃，`enabled` 与账号原样。
         assert!(settings.webdav.enabled);
-        assert_eq!(settings.webdav.users.len(), 1);
-        assert_eq!(settings.webdav.users[0].id, "ab12cd34");
-        assert_eq!(settings.webdav.users[0].name, "alice");
-        assert_eq!(settings.webdav.users[0].root, "/相册");
-        assert!(settings.webdav.users[0].read_only);
+        assert_eq!(
+            settings.accounts,
+            [account(
+                "ab12cd34",
+                "alice",
+                "$argon2id$alice",
+                "/相册",
+                &[Permission::DavRead]
+            )]
+        );
         // 写回后：旧键消失，再读一次结果不变。
         let rewritten = std::fs::read_to_string(dir.join("config.toml")).expect("读回");
         assert!(
@@ -661,6 +941,7 @@ read_only = true
         );
         assert!(!rewritten.contains("13980"), "端口不应写回：{rewritten}");
         let again = load_or_create_settings(&dir);
+        assert_eq!(again.accounts, settings.accounts);
         assert_eq!(again.webdav, settings.webdav);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -671,14 +952,64 @@ read_only = true
     fn load_keeps_new_format_config_untouched() {
         let dir = std::env::temp_dir().join(format!("cirrus-test-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("建临时目录");
-        let text = "# 手写的注释不应被抹掉\n\n[webdav]\nenabled = true\n\n[[webdav.users]]\nid = \"ab12cd34\"\nname = \"alice\"\npassword_hash = \"$argon2id$alice\"\nroot = \"/相册\"\nread_only = false\n";
+        let text = "# 手写的注释不应被抹掉\n\n[webdav]\nenabled = true\n\n[[accounts]]\nid = \"ab12cd34\"\nname = \"alice\"\npassword_hash = \"$argon2id$alice\"\nroot = \"/相册\"\npermissions = [\"dav-read\"]\n";
         std::fs::write(dir.join("config.toml"), text).expect("写新配置");
         let settings = load_or_create_settings(&dir);
         assert!(settings.webdav.enabled);
-        assert_eq!(settings.webdav.users.len(), 1);
+        assert_eq!(settings.accounts.len(), 1);
+        assert_eq!(settings.accounts[0].permissions, [Permission::DavRead]);
         let after = std::fs::read_to_string(dir.join("config.toml")).expect("读回");
         assert_eq!(after, text, "新格式配置不应被写回");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 补齐隐含项：写含读、上传 / 管理含访问网页；去重；按固定顺序输出。
+    #[test]
+    fn normalize_permissions_closes_implications_in_order() {
+        assert_eq!(normalize_permissions(&[]), Vec::<Permission>::new());
+        assert_eq!(
+            normalize_permissions(&[Permission::DavWrite]),
+            [Permission::DavRead, Permission::DavWrite]
+        );
+        assert_eq!(
+            normalize_permissions(&[Permission::WebManage, Permission::WebUpload]),
+            [
+                Permission::Web,
+                Permission::WebUpload,
+                Permission::WebManage
+            ]
+        );
+        assert_eq!(
+            normalize_permissions(&[
+                Permission::WebManage,
+                Permission::DavWrite,
+                Permission::Web,
+                Permission::DavRead,
+                Permission::DavWrite,
+                Permission::WebUpload,
+            ]),
+            ALL_PERMISSIONS.to_vec()
+        );
+    }
+
+    /// 读取侧不依赖权限表是否补齐：只有 `dav-write` 也算能读、只有 `web-upload` 也算能登网页。
+    #[test]
+    fn account_accessors_tolerate_unclosed_permissions() {
+        let a = account(
+            "id",
+            "n",
+            "h",
+            "/",
+            &[Permission::DavWrite, Permission::WebUpload],
+        );
+        assert!(a.dav_readable());
+        assert!(a.dav_writable());
+        assert!(a.web());
+        assert!(!a.has(Permission::WebManage));
+        let b = account("id", "n", "h", "/", &[Permission::Web]);
+        assert!(b.web());
+        assert!(!b.dav_readable());
+        assert!(!b.dav_writable());
     }
 
     /// `load_or_create_settings`：旧版 `[remote]` 的 `listen` 键读入即折算并

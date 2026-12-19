@@ -93,8 +93,7 @@ pub async fn put(
         }
         return Err(ApiError::internal(format!("保存设置失败：{e}")));
     }
-    // 落盘成功才刷新快照：白名单与密码的变更立即生效。
-    state.remote.replace(next.clone());
+    // 落盘成功后刷新快照：白名单、密码与账号表的变更立即生效（replace_settings 统一同步）。
     tracing::info!(
         "远程访问设置已更新：{}（监听 {new_host}）",
         if next.enabled { "开启" } else { "关闭" },

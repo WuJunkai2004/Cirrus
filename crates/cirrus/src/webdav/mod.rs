@@ -18,7 +18,7 @@ pub mod auth;
 pub mod fs;
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -28,7 +28,7 @@ use dav_server::davpath::DavPath;
 use dav_server::fakels::FakeLs;
 use dav_server::{DavHandler, DavMethodSet};
 
-use crate::config::WebdavSettings;
+use crate::config::Account;
 use crate::state::AppState;
 
 /// WebDAV 挂载在主服务上的路径前缀。
@@ -59,18 +59,19 @@ pub struct DavService {
 }
 
 impl DavService {
-    /// 由设置构建一份服务快照：每个可登录账号各建一个处理器。
-    /// 没有账号、密码哈希不合法、用户名或 id 冲突时返回 `Err(原因)`
+    /// 由账号表构建一份服务快照：每个带 WebDAV 权限的账号各建一个处理器
+    /// （只有读权限的挂只读方法集）。
+    /// 没有能登的账号、密码哈希不合法、用户名或 id 冲突时返回 `Err(原因)`
     /// （校验在 [`auth::AuthState::new`] 里，文案沿用）。纯同步函数。
-    pub fn new(state: &Arc<AppState>, settings: &WebdavSettings) -> Result<Self, String> {
-        let auth = auth::AuthState::new(settings)?;
-        let handlers = settings
-            .users
+    pub fn new(state: &Arc<AppState>, accounts: &[Account]) -> Result<Self, String> {
+        let auth = auth::AuthState::new(accounts)?;
+        let handlers = accounts
             .iter()
-            .map(|user| {
+            .filter(|account| account.dav_readable() || account.dav_writable())
+            .map(|account| {
                 (
-                    user.id.clone(),
-                    handler_for(state, &user.root, user.read_only),
+                    account.id.clone(),
+                    handler_for(state, &account.root, !account.dav_writable()),
                 )
             })
             .collect();
@@ -214,56 +215,6 @@ fn destination_is_root(headers: &HeaderMap) -> bool {
     is_account_root(&path)
 }
 
-/// 可用的访问地址：主服务端口上的 `/dav`。回环地址恒有一个；
-/// `remote_enabled`（允许远程连接，即主服务监听 `0.0.0.0`）时再列出各网卡
-/// 的局域网 IPv4 地址。纯函数。
-pub fn urls(port: u16, remote_enabled: bool) -> Vec<String> {
-    let mut urls = vec![format!("http://127.0.0.1:{port}{PREFIX}/")];
-    if remote_enabled {
-        urls.extend(
-            lan_ipv4s()
-                .into_iter()
-                .map(|ip| format!("http://{ip}:{port}{PREFIX}/")),
-        );
-    }
-    urls
-}
-
-/// 各网卡上可供局域网 / 公网访问的 IPv4 地址，私有网段（10 / 172.16 / 192.168）排在前面。
-///
-/// 不能靠「UDP connect 探测默认路由」：装了代理虚拟网卡的机器上默认路由在虚拟网卡上
-/// （常见的是 198.18.0.0/15 的 fake-ip 网段），探出来的地址别的设备根本连不上。
-fn lan_ipv4s() -> Vec<Ipv4Addr> {
-    let Ok(interfaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    let mut out: Vec<Ipv4Addr> = interfaces
-        .into_iter()
-        .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => Some(v4.ip),
-            _ => None,
-        })
-        .filter(is_lan_candidate)
-        .collect();
-    out.sort_by_key(|ip| !ip.is_private());
-    out.dedup();
-    out
-}
-
-/// 这个地址是否可能被别的设备访问：排除回环、链路本地、未指定、组播、文档用地址，
-/// 以及常被虚拟网卡占用的保留网段（198.18.0.0/15 基准测试 / fake-ip、240.0.0.0/4）。
-fn is_lan_candidate(ip: &Ipv4Addr) -> bool {
-    let o = ip.octets();
-    !ip.is_loopback()
-        && !ip.is_unspecified()
-        && !ip.is_link_local()
-        && !ip.is_multicast()
-        && !ip.is_documentation()
-        && !ip.is_broadcast()
-        && !(o[0] == 198 && (o[1] & 0xFE) == 18)
-        && o[0] < 240
-}
-
 /// 为一个账号构建 dav 处理器：`root` 是它的可见根目录（`/` = 整个云盘），
 /// `read_only` 为真时只挂浏览与下载所需的方法集。请求路径与 `Destination`
 /// 都按 [`PREFIX`] 解析（文件系统收到的是去掉前缀后的路径）。
@@ -397,7 +348,7 @@ mod tests {
     use dav_server::DavMethod;
 
     use super::*;
-    use crate::config::{AppSettings, RemoteSettings, WebdavUser};
+    use crate::config::{Account, AppSettings, Permission, RemoteSettings, WebdavSettings};
     use crate::state::AppState;
 
     /// 测试对端地址（本机回环）。
@@ -429,34 +380,32 @@ mod tests {
             .clone()
     }
 
-    /// 构造一个测试账号（根 `/`）。
-    fn test_user(id: &str, name: &str, password_hash: &str, read_only: bool) -> WebdavUser {
-        WebdavUser {
+    /// 构造一个测试账号（根 `/`；只读 = 只有读 WebDAV，否则读写 WebDAV）。
+    fn test_user(id: &str, name: &str, password_hash: &str, read_only: bool) -> Account {
+        Account {
             id: id.into(),
             name: name.into(),
             password_hash: password_hash.into(),
             root: "/".into(),
-            read_only,
+            permissions: if read_only {
+                vec![Permission::DavRead]
+            } else {
+                vec![Permission::DavRead, Permission::DavWrite]
+            },
         }
     }
 
-    /// 测试用设置：单个账号（`user` / `secret`，id `u1234567`，根 `/`，可写）。
-    fn test_settings() -> WebdavSettings {
-        WebdavSettings {
-            enabled: true,
-            users: vec![test_user("u1234567", "user", &sample_hashes().0, false)],
-        }
+    /// 测试用账号表：单个账号（`user` / `secret`，id `u1234567`，根 `/`，可写）。
+    fn test_accounts() -> Vec<Account> {
+        vec![test_user("u1234567", "user", &sample_hashes().0, false)]
     }
 
-    /// 两个账号（`user` 全盘可写 + `alice` 根 `/相册`，id `subid001`）的测试设置。
-    fn settings_with_two_accounts(alice_read_only: bool) -> WebdavSettings {
-        WebdavSettings {
-            enabled: true,
-            users: vec![
-                test_user("u1234567", "user", &sample_hashes().0, false),
-                test_user("subid001", "alice", &sample_hashes().1, alice_read_only),
-            ],
-        }
+    /// 两个账号（`user` 全盘可写 + `alice`，id `subid001`）的测试账号表。
+    fn accounts_with_two(alice_read_only: bool) -> Vec<Account> {
+        vec![
+            test_user("u1234567", "user", &sample_hashes().0, false),
+            test_user("subid001", "alice", &sample_hashes().1, alice_read_only),
+        ]
     }
 
     /// 临时目录里的 AppState（每个测试一份，服务快照默认为空，各测试自己放）。
@@ -473,9 +422,9 @@ mod tests {
         )
     }
 
-    /// 按设置在临时 AppState 上构建服务快照。
-    fn service_with(settings: &WebdavSettings) -> DavService {
-        DavService::new(&test_state(), settings).expect("DavService")
+    /// 按账号表在临时 AppState 上构建服务快照。
+    fn service_with(accounts: &[Account]) -> DavService {
+        DavService::new(&test_state(), accounts).expect("DavService")
     }
 
     fn request(method: &'static str, uri: &'static str, authorization: Option<&str>) -> Request {
@@ -514,7 +463,7 @@ mod tests {
     /// OPTIONS 是 WebDAV 客户端探测能力的预检，无凭据也放行。
     #[tokio::test]
     async fn allows_options_without_credentials() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         let response = send(&service, "OPTIONS", "/dav", None).await;
         assert_eq!(status_of(response).await, StatusCode::OK);
     }
@@ -522,7 +471,7 @@ mod tests {
     /// PROPFIND 无凭据 → 401 + WWW-Authenticate。
     #[tokio::test]
     async fn rejects_propfind_without_credentials() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         let response = send(&service, "PROPFIND", "/dav/x", None).await;
         let status = response.status();
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -537,7 +486,7 @@ mod tests {
     /// 错密码 → 401。
     #[tokio::test]
     async fn rejects_wrong_password() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         let response = send(
             &service,
             "PROPFIND",
@@ -551,7 +500,7 @@ mod tests {
     /// 未知用户名 → 401（快路径，不为它消耗 argon2）。
     #[tokio::test]
     async fn rejects_unknown_username() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         let response = send(
             &service,
             "PROPFIND",
@@ -566,7 +515,7 @@ mod tests {
     /// 第 11 次即使带正确凭据也被 429 挡下。
     #[tokio::test]
     async fn blocks_ip_after_ten_failures() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         for _ in 0..auth::FAILURE_LIMIT {
             let response = send(
                 &service,
@@ -591,7 +540,7 @@ mod tests {
     /// 状态码与认证无关（不是 401 / 429 即可）。
     #[tokio::test]
     async fn accepts_correct_password() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         let response = send(
             &service,
             "PROPFIND",
@@ -610,7 +559,7 @@ mod tests {
     /// MOVE / DELETE，根路径不含（dav-server 不在根上列这两个）。
     #[tokio::test]
     async fn options_capability_matches_legacy_root_answer() {
-        let service = service_with(&test_settings());
+        let service = service_with(&test_accounts());
         // 读出 OPTIONS 应答的状态与 DAV / Allow 头。
         async fn options_via(
             service: &DavService,
@@ -678,7 +627,7 @@ mod tests {
     /// 浏览类请求照常进入处理器。
     #[tokio::test]
     async fn read_only_account_has_no_write_methods() {
-        let service = service_with(&settings_with_two_accounts(true));
+        let service = service_with(&accounts_with_two(true));
         // 只读账号的 PUT → 405（不是认证问题）。
         let response = send(
             &service,
@@ -704,7 +653,7 @@ mod tests {
     /// 各账号认证通过后都被分发到自己的处理器。
     #[tokio::test]
     async fn dispatches_each_account_to_its_own_handler() {
-        let service = service_with(&settings_with_two_accounts(false));
+        let service = service_with(&accounts_with_two(false));
         for (name, password) in [("alice", "sub-secret"), ("user", "secret")] {
             let response = send(&service, "PROPFIND", "/dav/", Some(&basic(name, password))).await;
             let status = status_of(response).await;
@@ -723,7 +672,7 @@ mod tests {
     /// 这条用例证明的是分发规则本身。
     #[tokio::test]
     async fn unknown_user_never_reaches_the_fallback_handler() {
-        let mut service = service_with(&test_settings());
+        let mut service = service_with(&test_accounts());
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         // 空表：连唯一账号的 id 都查不到；兜底处理器换成会记录调用的。
         service.handlers = Arc::new(HashMap::new());
@@ -834,44 +783,6 @@ mod tests {
             DavMethod::Lock,
         ] {
             assert!(methods.contains(method), "读写模式应放行 {method:?}");
-        }
-    }
-
-    // ---------- urls ----------
-
-    /// urls：主服务端口上的 `/dav`，回环地址恒有且排第一。
-    #[test]
-    fn urls_loopback_first() {
-        assert_eq!(urls(13900, false), vec!["http://127.0.0.1:13900/dav/"]);
-    }
-
-    /// 允许远程连接时回环地址仍在首位，其余（若有）都指向同一端口。
-    #[test]
-    fn urls_remote_appends_lan_addresses() {
-        let urls = urls(13900, true);
-        assert_eq!(urls[0], "http://127.0.0.1:13900/dav/");
-        for url in &urls[1..] {
-            assert!(url.ends_with(":13900/dav/"), "意外的地址：{url}");
-        }
-    }
-
-    /// 局域网地址候选：真实网卡的要，虚拟 / 保留网段的不要。
-    #[test]
-    fn lan_candidates_exclude_virtual_and_reserved_ranges() {
-        for ip in ["192.168.1.2", "10.0.0.5", "172.16.3.4", "8.8.8.8"] {
-            assert!(is_lan_candidate(&ip.parse().unwrap()), "{ip} 应列为候选");
-        }
-        for ip in [
-            "127.0.0.1",
-            "0.0.0.0",
-            "169.254.1.1",
-            "198.18.0.1",
-            "198.19.255.254",
-            "224.0.0.1",
-            "240.0.0.1",
-            "255.255.255.255",
-        ] {
-            assert!(!is_lan_candidate(&ip.parse().unwrap()), "{ip} 不应列为候选");
         }
     }
 
@@ -1163,9 +1074,9 @@ mod tests {
         entries: &[(&'static str, bool)],
     ) -> (DavService, Arc<std::sync::Mutex<Vec<String>>>) {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut settings = test_settings();
-        settings.users[0].root = root.into();
-        let mut service = DavService::new(&test_state(), &settings).expect("DavService");
+        let mut accounts = test_accounts();
+        accounts[0].root = root.into();
+        let mut service = DavService::new(&test_state(), &accounts).expect("DavService");
         // 只把该账号的处理器换成记录文件系统（其余逻辑保持生产形态）。
         let handlers = HashMap::from([(
             "u1234567".to_string(),
@@ -1186,8 +1097,8 @@ mod tests {
     /// user（根 `/`）保持生产形态。
     fn service_alice_with_recording() -> (DavService, Arc<std::sync::Mutex<Vec<String>>>) {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let settings = settings_with_two_accounts(false);
-        let mut service = DavService::new(&test_state(), &settings).expect("DavService");
+        let mut service =
+            DavService::new(&test_state(), &accounts_with_two(false)).expect("DavService");
         let handlers = HashMap::from([(
             "subid001".to_string(),
             DavHandler::builder()
@@ -1368,13 +1279,10 @@ mod tests {
     #[tokio::test]
     async fn snapshot_swap_takes_effect_and_old_snapshot_finishes() {
         let state = test_state();
-        let old = DavService::new(&state, &test_settings()).expect("DavService");
+        let old = DavService::new(&state, &test_accounts()).expect("DavService");
         // 新快照：换成另一个账号（bob / bob-secret）。
-        let new_settings = WebdavSettings {
-            enabled: true,
-            users: vec![test_user("u7654321", "bob", &sample_hashes().1, false)],
-        };
-        let new = Arc::new(DavService::new(&state, &new_settings).expect("DavService"));
+        let new_accounts = vec![test_user("u7654321", "bob", &sample_hashes().1, false)];
+        let new = Arc::new(DavService::new(&state, &new_accounts).expect("DavService"));
         *state.webdav.write().unwrap() = Some(Arc::new(old));
         // 有人已经拿到旧快照（模拟进行中的请求）。
         let held = state.webdav.read().unwrap().clone().expect("快照");
@@ -1481,7 +1389,8 @@ mod tests {
                 password_hash: gate_hash(),
                 ..RemoteSettings::default()
             },
-            webdav: test_settings(),
+            webdav: WebdavSettings { enabled: true },
+            accounts: test_accounts(),
             ..AppSettings::default()
         };
         let (state, port, server) = spawn_server(settings).await;
@@ -1524,7 +1433,8 @@ mod tests {
     #[tokio::test]
     async fn local_browser_rules_yield_for_dav() {
         let (state, port, server) = spawn_server(AppSettings {
-            webdav: test_settings(),
+            webdav: WebdavSettings { enabled: true },
+            accounts: test_accounts(),
             ..AppSettings::default()
         })
         .await;
@@ -1572,7 +1482,8 @@ mod tests {
     async fn options_reach_dav_through_the_router() {
         // 服务开着。
         let (state, port, server) = spawn_server(AppSettings {
-            webdav: test_settings(),
+            webdav: WebdavSettings { enabled: true },
+            accounts: test_accounts(),
             ..AppSettings::default()
         })
         .await;

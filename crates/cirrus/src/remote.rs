@@ -1,4 +1,4 @@
-//! 远程访问闸门：主服务的连接层白名单、连接重置与独立访问密码。
+//! 远程访问闸门：主服务的连接层白名单、连接重置与远程会话认证。
 //!
 //! 主服务默认只对本机开放。开启远程访问后（白名单 IP / 域名 + 独立的 Basic
 //! 访问密码），不合格的来源要被**连接重置**——不发任何 HTTP 字节，让端口
@@ -8,17 +8,22 @@
 //! - [`GatedListener`] / [`GatedStream`] / [`ConnInfo`]：连接层。accept 时先按
 //!   对端 IP 过闸，不合格的直接重置（一个字节都不读）；读入请求头后中间件
 //!   仍可经 [`ConnInfo`] 的重置标志把连接判死；
-//! - [`AuthGate`]：Basic 访问密码的校验（凭据缓存、失败限速、argon2 并发闸），
-//!   与 WebDAV 的认证表完全独立；
-//! - [`RemoteGate`]：当前生效的 [`RemoteSettings`] 快照，设置变更后立即刷新，
-//!   供 accept 与每个请求读取。
+//! - [`AuthGate`]：远程会话的 Basic 认证（凭据缓存、失败限速、argon2 并发闸），
+//!   与 WebDAV 的认证表完全独立。凭据有两种身份：**主人**（访问密码，用户名
+//!   随意，全权限）与**账号**（用户名 + 密码，要有 `web` 权限，按权限受限、
+//!   只看得到自己根文件夹内的东西），认证结果是一个 [`Session`]；
+//! - [`RemoteGate`]：当前生效的 [`RemoteSettings`] 与账号表的快照，设置变更后
+//!   立即刷新，供 accept 与每个请求读取。
+//!
+//! [`Session`] 随请求传递（放进请求扩展），handler 据它判断权限与可见范围；
+//! 路径是否落在根文件夹内由 [`path_in_root`] 判定。
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use argon2::password_hash::phc::PasswordHash;
@@ -32,7 +37,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::spawn_blocking;
 
-use crate::config::RemoteSettings;
+use crate::config::{Account, Permission, RemoteSettings};
+use crate::error::ApiError;
 
 // ---------- 连接层闸门 ----------
 
@@ -220,9 +226,9 @@ pub fn valid_hostname(entry: &str) -> bool {
             .any(|b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
 }
 
-// ---------- 访问密码认证 ----------
+// ---------- 远程会话认证（主人访问密码 / 账号） ----------
 
-/// 访问密码哈希成 argon2id 的 PHC 字符串（存进 `config.toml`，不存明文）。
+/// 访问密码 / 账号密码哈希成 argon2id 的 PHC 字符串（存进 `config.toml`，不存明文）。
 pub fn hash_password(password: &str) -> Result<String, String> {
     if password.is_empty() {
         return Err("密码不能为空".into());
@@ -233,7 +239,8 @@ pub fn hash_password(password: &str) -> Result<String, String> {
     Ok(hash.to_string())
 }
 
-// 与 WebDAV auth 相同量级的参数（独立副本，两边的表互不相通）。
+// 与 WebDAV auth 相同量级的参数（独立副本，两边的表互不相通）；账号密码的哈希
+// 由 `webdav::auth::hash_password` 生成，两边只共用 argon2 的校验器。
 /// 凭据缓存的存活时间；命中即顺延（滑动过期）。
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// 凭据缓存条数上限：超出时按写入顺序淘汰最旧的。
@@ -251,12 +258,12 @@ const WWW_AUTHENTICATE: &str = r#"Basic realm="Cirrus", charset="UTF-8""#;
 /// 全局同时进行的 argon2 校验上限：不设上限的话未认证的请求能把 CPU 吃光。
 const ARGON_CONCURRENCY: usize = 8;
 
-/// 远程访问认证表：凭据摘要缓存 + 失败限速 + argon2 并发闸。
+/// 远程会话认证表：凭据摘要缓存 + 失败限速 + argon2 并发闸。
 ///
 /// 与 WebDAV 的 [`crate::webdav::auth::AuthState`] 完全独立：一边的失败
 /// 不计入另一边的封禁，凭据缓存也互不相通。
 struct AuthGate {
-    /// 校验通过后凭据的 128 位带键摘要进缓存（不存密码明文）。
+    /// 校验通过后凭据的 128 位带键摘要进缓存（不存密码明文），值是它换来的会话。
     tables: Mutex<AuthTables>,
     /// 摘要的哈希键（进程内随机）：攻击者无法离线预计算摘要碰撞。
     hasher: RandomState,
@@ -265,7 +272,7 @@ struct AuthGate {
 
 #[derive(Default)]
 struct AuthTables {
-    cache: HashMap<[u64; 2], Instant>,
+    cache: HashMap<[u64; 2], (Instant, Session)>,
     cache_order: VecDeque<[u64; 2]>,
     failures: HashMap<IpAddr, Vec<Instant>>,
     failure_order: VecDeque<IpAddr>,
@@ -280,28 +287,33 @@ impl AuthGate {
         }
     }
 
-    /// 校验一次 Basic 凭据（只看密码，用户名随意）：`Ok(())` 放行；
-    /// `Err(响应)` 拒绝（401 / 429）。必须发生在读取请求体之前。
+    /// 校验一次 Basic 凭据：`Ok(会话)` 放行；`Err(响应)` 拒绝（401 / 429 / 500）。
+    /// 必须发生在读取请求体之前。
+    ///
+    /// 身份有两种，见 [`AuthGate::check_credentials`]：账号（用户名 + 密码，要有
+    /// `web` 权限）或主人（访问密码，用户名随意）。缓存只认「用户名 + 密码」的
+    /// 摘要，命中即放行——账号表或密码一变，[`RemoteGate::replace`] 会清空缓存。
     async fn verify(
         &self,
         snapshot: &RemoteSettings,
+        accounts: &[Account],
         authorization: Option<&HeaderValue>,
         peer: IpAddr,
-    ) -> Result<(), Response> {
+    ) -> Result<Session, Response> {
         let now = Instant::now();
         if self.is_blocked(peer, now) {
             tracing::warn!("远程访问认证失败（{peer}）：失败次数过多，暂时封禁");
             return Err(StatusCode::TOO_MANY_REQUESTS.into_response());
         }
-        let Some((_, password)) = parse_basic(authorization) else {
+        let Some((user, password)) = parse_basic(authorization) else {
             tracing::debug!("远程访问认证失败（{peer}）：Basic 凭据缺失或格式非法");
             self.note_failure(peer, now);
             return Err(unauthorized());
         };
-        let digest = self.digest(&password);
-        if self.cache_hit(digest, now) {
+        let digest = self.digest(&user, &password);
+        if let Some(session) = self.cache_hit(digest, now) {
             self.clear_failures(peer);
-            return Ok(());
+            return Ok(session);
         }
         // argon2 一次几十毫秒，放阻塞线程跑，不占异步运行时。
         let Ok(permit) = self.argon_slots.acquire().await else {
@@ -312,68 +324,85 @@ impl AuthGate {
             drop(permit);
             return Err(StatusCode::TOO_MANY_REQUESTS.into_response());
         }
-        // 设置里只有密码（没有用户名）；哈希为空或损坏一律判负。
-        let password_hash = snapshot.password_hash.clone();
-        let password = password.clone();
-        let password_ok = match spawn_blocking(move || {
-            !password_hash.is_empty()
-                && PasswordHash::new(&password_hash).is_ok_and(|parsed| {
-                    Argon2::default()
-                        .verify_password(password.as_bytes(), &parsed)
-                        .is_ok()
-                })
-        })
-        .await
-        {
-            Ok(ok) => ok,
-            Err(e) => {
-                tracing::warn!("远程访问密码校验任务异常：{e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
-            }
-        };
+        // 设置里的密码哈希为空或损坏一律判负（见 check_credentials）。
+        let session = self
+            .check_credentials(snapshot, accounts, &user, &password)
+            .await;
         drop(permit);
-        if !password_ok {
-            tracing::warn!("远程访问认证失败（{peer}）：密码不匹配");
-            self.note_failure(peer, Instant::now());
-            return Err(unauthorized());
+        match session {
+            Ok(Some(session)) => {
+                self.cache_insert(digest, session.clone(), Instant::now());
+                self.clear_failures(peer);
+                Ok(session)
+            }
+            Ok(None) => {
+                tracing::warn!("远程访问认证失败（{peer}）：用户名或密码不匹配");
+                self.note_failure(peer, Instant::now());
+                Err(unauthorized())
+            }
+            Err(response) => Err(response),
         }
-        self.cache_insert(digest, Instant::now());
-        self.clear_failures(peer);
-        Ok(())
     }
 
-    /// 密码变化后清空凭据缓存：旧密码的缓存命中绝不能放行新密码的请求。
+    /// 依次校验：先账号（用户名精确匹配、能登网页、密码对得上），再主人访问密码
+    /// （用户名随意）。都不对返回 `Ok(None)`；`Err` 只用于校验任务本身异常。
+    async fn check_credentials(
+        &self,
+        snapshot: &RemoteSettings,
+        accounts: &[Account],
+        user: &str,
+        password: &str,
+    ) -> Result<Option<Session>, Response> {
+        // 用户名精确匹配（区分大小写，与 WebDAV 认证一致）；唯一性是大小写不敏感的，
+        // 所以最多命中一个。没有 `web` 权限的账号不能登网页，当它不存在。
+        if let Some(account) = accounts.iter().find(|a| a.web() && a.name == user)
+            && verify_hash(password, &account.password_hash).await?
+        {
+            return Ok(Some(Session::account(account)));
+        }
+        if verify_hash(password, &snapshot.password_hash).await? {
+            return Ok(Some(Session::owner_remote()));
+        }
+        Ok(None)
+    }
+
+    /// 账号表或密码变化后清空凭据缓存：被删掉 / 改过权限的账号、换掉的旧密码，
+    /// 缓存里的旧凭据绝不能继续放行。
     fn clear_cache(&self) {
         self.tables.lock().unwrap().cache.clear();
     }
 
-    /// 密码摘要（128 位）：进程内随机键的 SipHash 跑两路（不同域分隔）。
-    /// 用户名参与摘要之外的校验语义（本服务只认密码），摘要只覆盖密码。
-    fn digest(&self, password: &str) -> [u64; 2] {
+    /// 凭据摘要（128 位）：进程内随机键的 SipHash 跑两路（不同域分隔）。
+    /// 摘要覆盖用户名与密码（账号按用户名区分身份；主人密码配任意用户名各算一条）。
+    fn digest(&self, user: &str, password: &str) -> [u64; 2] {
         [
-            self.hasher.hash_one((0u8, password)),
-            self.hasher.hash_one((1u8, password)),
+            self.hasher.hash_one((0u8, user, password)),
+            self.hasher.hash_one((1u8, user, password)),
         ]
     }
 
-    fn cache_hit(&self, digest: [u64; 2], now: Instant) -> bool {
+    fn cache_hit(&self, digest: [u64; 2], now: Instant) -> Option<Session> {
         let mut tables = self.tables.lock().unwrap();
-        match tables.cache.get(&digest) {
-            Some(&expires) if now < expires => {
-                tables.cache.insert(digest, now + CACHE_TTL);
-                true
-            }
-            Some(_) => {
-                tables.cache.remove(&digest);
-                false
-            }
-            None => false,
+        let (expires, session) = tables.cache.get(&digest)?;
+        if now < *expires {
+            let session = session.clone();
+            tables
+                .cache
+                .insert(digest, (now + CACHE_TTL, session.clone()));
+            Some(session)
+        } else {
+            tables.cache.remove(&digest);
+            None
         }
     }
 
-    fn cache_insert(&self, digest: [u64; 2], now: Instant) {
+    fn cache_insert(&self, digest: [u64; 2], session: Session, now: Instant) {
         let mut tables = self.tables.lock().unwrap();
-        if tables.cache.insert(digest, now + CACHE_TTL).is_none() {
+        if tables
+            .cache
+            .insert(digest, (now + CACHE_TTL, session))
+            .is_none()
+        {
             tables.cache_order.push_back(digest);
         }
         while tables.cache_order.len() > CACHE_CAPACITY
@@ -419,9 +448,179 @@ impl AuthGate {
     }
 }
 
+/// 在阻塞线程里用 argon2 校验一个明文密码是否匹配 PHC 哈希串。
+/// 哈希为空或不是合法的 PHC 串一律判负（`Ok(false)`）；`Err` 只用于任务异常。
+async fn verify_hash(password: &str, password_hash: &str) -> Result<bool, Response> {
+    let password = password.to_string();
+    let password_hash = password_hash.to_string();
+    match spawn_blocking(move || {
+        PasswordHash::new(&password_hash).is_ok_and(|parsed| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
+        })
+    })
+    .await
+    {
+        Ok(ok) => Ok(ok),
+        Err(e) => {
+            tracing::warn!("远程访问密码校验任务异常：{e}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+    }
+}
+
+// ---------- 会话（认证结果）与根文件夹限定 ----------
+
+/// 账号会话的可见范围与权限；本机 / 主人会话没有这一层。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountScope {
+    name: String,
+    /// 根文件夹（云端路径，`/` = 整个云盘）。
+    root: Arc<str>,
+    permissions: Vec<Permission>,
+}
+
+/// 这条请求是以谁的身份进来的：认证后放进请求扩展，handler 据此判断
+/// 「能不能做」（[`Session::has`]）与「看不看得到」（[`Session::check_path`]）。
+///
+/// - 本机直连 / 远程主人（访问密码）：全权限、不限定范围；两者只差
+///   [`Session::is_remote`]——依赖本机桌面的接口对远程一律不可用，主人也一样；
+/// - 远程账号：按权限受限，且只看得到自己根文件夹内的东西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    remote: bool,
+    account: Option<AccountScope>,
+}
+
+impl Session {
+    /// 本机直连。
+    pub fn local() -> Self {
+        Self {
+            remote: false,
+            account: None,
+        }
+    }
+
+    /// 远程会话 + 访问密码（主人）。
+    pub fn owner_remote() -> Self {
+        Self {
+            remote: true,
+            account: None,
+        }
+    }
+
+    /// 远程会话 + 账号（权限表原样保存，判断时认隐含项）。
+    fn account(account: &Account) -> Self {
+        Self {
+            remote: true,
+            account: Some(AccountScope {
+                name: account.name.clone(),
+                root: account.root.as_str().into(),
+                permissions: account.permissions.clone(),
+            }),
+        }
+    }
+
+    /// 是否远程会话（本机桌面相关接口对远程一律不可用）。
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    /// 是否账号会话（按权限受限、限定在根文件夹内）。
+    pub fn is_account(&self) -> bool {
+        self.account.is_some()
+    }
+
+    /// 账号名（只有账号会话有）。
+    pub fn account_name(&self) -> Option<&str> {
+        self.account.as_ref().map(|a| a.name.as_str())
+    }
+
+    /// 可见范围的顶：本机 / 主人是 `/`，账号是它的根文件夹。
+    pub fn root(&self) -> &str {
+        self.account.as_ref().map_or("/", |a| &a.root)
+    }
+
+    /// 可见范围是否比整个云盘小（账号的根文件夹不是 `/`）。
+    pub fn scoped(&self) -> bool {
+        self.root() != "/"
+    }
+
+    /// 是否有某项权限：本机 / 主人恒有；账号按权限表（没补齐隐含项也认）。
+    pub fn has(&self, permission: Permission) -> bool {
+        self.account.as_ref().is_none_or(|a| {
+            a.permissions.contains(&permission)
+                || a.permissions
+                    .iter()
+                    .any(|p| p.implied() == Some(permission))
+        })
+    }
+
+    /// 路径必须落在可见范围内：账号会话限定在自己的根文件夹内（见 [`path_in_root`]），
+    /// 本机 / 主人不检查。越界返回 403 `out_of_scope`。
+    pub fn check_path(&self, path: &str) -> Result<(), ApiError> {
+        if self.account.is_some() && !path_in_root(self.root(), path) {
+            tracing::warn!(
+                "已拒绝账号会话访问根文件夹之外的路径（账号 {}）",
+                self.account_name().unwrap_or("?")
+            );
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "out_of_scope",
+                "超出账号的根文件夹",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `/api/auth/status` 里 `session` 字段的形态：不外泄密码哈希；权限给补齐
+    /// 隐含项之后的集合（本机 / 主人 = 全部）。
+    pub fn json(&self) -> serde_json::Value {
+        match &self.account {
+            None => serde_json::json!({
+                "kind": if self.remote { "owner" } else { "local" },
+                "name": serde_json::Value::Null,
+                "root": "/",
+                "permissions": crate::config::ALL_PERMISSIONS,
+            }),
+            Some(a) => serde_json::json!({
+                "kind": "account",
+                "name": a.name,
+                "root": a.root.as_ref(),
+                "permissions": crate::config::normalize_permissions(&a.permissions),
+            }),
+        }
+    }
+}
+
+/// 路径是否落在根文件夹内（纯函数）：两边都按 `/` 切段比较，根为 `/` 恒真。
+///
+/// 路径必须以 `/` 开头，匹配完根文件夹的各段之后不能再有 `.` / `..` 段——账号
+/// 会话里不替云端做路径规范化，含点段的路径一律当作出界（`/相册/../手机图片`
+/// 到了云端可能被解析到根外）。根文件夹自己带点段（手改坏的配置）时什么都
+/// 匹配不上：只会更严，不会更松。尾斜杠与连续斜杠不影响。
+pub fn path_in_root(root: &str, path: &str) -> bool {
+    if root == "/" {
+        return true;
+    }
+    if !path.starts_with('/') || root.split('/').any(|s| s == "." || s == "..") {
+        return false;
+    }
+    let mut segments = path.split('/').filter(|s| !s.is_empty());
+    for expected in root.split('/').filter(|s| !s.is_empty()) {
+        match segments.next() {
+            Some(actual) if actual == expected => {}
+            _ => return false,
+        }
+    }
+    segments.all(|s| s != "." && s != "..")
+}
+
 /// 解析 `Authorization: Basic <base64(用户名:密码)>`（RFC 7617）。
 ///
-/// 用户名随意（本服务只校验密码）；密码按 UTF-8 解码、依第一个冒号分隔。
+/// 用户名决定身份（账号按它查找；主人的访问密码不看用户名）；按 UTF-8 解码、
+/// 依第一个冒号分隔（密码本身允许含冒号）。
 /// 缺头、scheme 不符、base64 非法、非 UTF-8、没有冒号都返回 `None`。
 fn parse_basic(value: Option<&HeaderValue>) -> Option<(String, String)> {
     let text = value?.to_str().ok()?;
@@ -450,20 +649,22 @@ fn unauthorized() -> Response {
 
 // ---------- 当前生效设置的快照 ----------
 
-/// 远程访问闸门：当前生效设置的快照 + 独立的认证表。
+/// 远程访问闸门：当前生效的设置与账号表快照 + 独立的认证表。
 ///
-/// 分类与认证每次读取快照（`Arc<RemoteSettings>`，读多写少），设置经
-/// `replace_settings` 落盘成功后由 [`RemoteGate::replace`] 刷新——IP /
-/// 域名白名单与密码的变更立即生效，连接里不会持有过期的设置克隆。
+/// 分类与认证每次读取快照（`Arc`，读多写少），设置经 `AppState::replace_settings`
+/// 落盘成功后由 [`RemoteGate::replace`] 刷新——IP / 域名白名单、密码与账号表的
+/// 变更立即生效，连接里不会持有过期的设置克隆。
 pub struct RemoteGate {
-    snapshot: std::sync::RwLock<Arc<RemoteSettings>>,
+    snapshot: RwLock<Arc<RemoteSettings>>,
+    accounts: RwLock<Arc<Vec<Account>>>,
     auth: AuthGate,
 }
 
 impl RemoteGate {
-    pub fn new(settings: &RemoteSettings) -> Self {
+    pub fn new(settings: &RemoteSettings, accounts: &[Account]) -> Self {
         Self {
-            snapshot: std::sync::RwLock::new(Arc::new(settings.clone())),
+            snapshot: RwLock::new(Arc::new(settings.clone())),
+            accounts: RwLock::new(Arc::new(accounts.to_vec())),
             auth: AuthGate::new(),
         }
     }
@@ -473,27 +674,43 @@ impl RemoteGate {
         self.snapshot.read().unwrap().clone()
     }
 
-    /// 替换快照（只在设置落盘成功后调用）；密码变化时清空凭据缓存。
-    pub fn replace(&self, next: RemoteSettings) {
-        let hash_changed = {
+    /// 当前生效的账号表快照。
+    pub fn accounts(&self) -> Arc<Vec<Account>> {
+        self.accounts.read().unwrap().clone()
+    }
+
+    /// 替换快照（只在设置落盘成功后调用）；密码或账号表有变化时清空凭据缓存——
+    /// 被删掉 / 改过权限的账号、换掉的旧密码，缓存里的旧凭据绝不能继续放行。
+    pub fn replace(&self, next: RemoteSettings, accounts: Vec<Account>) {
+        let password_changed = {
             let mut guard = self.snapshot.write().unwrap();
             let changed = guard.password_hash != next.password_hash;
             *guard = Arc::new(next);
             changed
         };
-        if hash_changed {
+        let accounts_changed = {
+            let mut guard = self.accounts.write().unwrap();
+            let changed = guard.as_slice() != accounts.as_slice();
+            *guard = Arc::new(accounts);
+            changed
+        };
+        if password_changed || accounts_changed {
             self.auth.clear_cache();
         }
     }
 
-    /// 校验远程请求的 Basic 凭据（对齐当前快照里的密码哈希）。
+    /// 校验远程请求的 Basic 凭据（对齐当前快照）：`Ok(会话)` 放行，
+    /// `Err(响应)` 拒绝（401 / 429 / 500）。
     pub async fn authorize(
         &self,
         authorization: Option<&HeaderValue>,
         peer: IpAddr,
-    ) -> Result<(), Response> {
+    ) -> Result<Session, Response> {
         let snapshot = self.snapshot();
-        self.auth.verify(&snapshot, authorization, peer).await
+        let accounts = self.accounts();
+        self.auth
+            .verify(&snapshot, &accounts, authorization, peer)
+            .await
     }
 }
 
@@ -566,7 +783,7 @@ mod tests {
         assert!(!valid_hostname("cirrus example.com"));
     }
 
-    // ---- Basic 解析（只认密码） ----
+    // ---- Basic 解析 ----
 
     #[test]
     fn parses_any_username() {
@@ -604,20 +821,30 @@ mod tests {
         .expect("header")
     }
 
-    async fn verify_with(hash: &'static str, header: Option<HeaderValue>) -> Result<(), Response> {
-        let gate = RemoteGate::new(&RemoteSettings {
-            password_hash: hash.to_string(),
-            ..RemoteSettings::default()
-        });
+    async fn verify_with(
+        hash: &'static str,
+        header: Option<HeaderValue>,
+    ) -> Result<Session, Response> {
+        let gate = RemoteGate::new(
+            &RemoteSettings {
+                password_hash: hash.to_string(),
+                ..RemoteSettings::default()
+            },
+            &[],
+        );
         gate.authorize(header.as_ref(), IpAddr::from([203, 0, 113, 7]))
             .await
     }
 
     #[tokio::test]
     async fn accepts_correct_password_with_any_username() {
-        verify_with(sample_hash(), Some(basic("alice", "secret")))
+        let session = verify_with(sample_hash(), Some(basic("alice", "secret")))
             .await
             .expect("任意用户名 + 正确密码应放行");
+        assert!(!session.is_account());
+        assert!(session.is_remote());
+        assert!(!session.scoped());
+        assert!(session.has(Permission::WebManage));
         verify_with(sample_hash(), Some(basic("", "secret")))
             .await
             .expect("空用户名同样只看密码");
@@ -648,10 +875,13 @@ mod tests {
     /// 达到失败上限后即使凭据正确也返回 429。
     #[tokio::test]
     async fn blocks_after_limit_failures() {
-        let gate = RemoteGate::new(&RemoteSettings {
-            password_hash: sample_hash().to_string(),
-            ..RemoteSettings::default()
-        });
+        let gate = RemoteGate::new(
+            &RemoteSettings {
+                password_hash: sample_hash().to_string(),
+                ..RemoteSettings::default()
+            },
+            &[],
+        );
         let peer = IpAddr::from([203, 0, 113, 8]);
         for _ in 0..FAILURE_LIMIT {
             // 错密码走完整 argon2 路径也要计数；这里用缺失头（快路径）灌满失败表。
@@ -667,20 +897,26 @@ mod tests {
     /// 密码变更后凭据缓存被清空：旧密码不能靠缓存继续通过。
     #[tokio::test]
     async fn password_change_invalidates_cache() {
-        let gate = RemoteGate::new(&RemoteSettings {
-            password_hash: sample_hash().to_string(),
-            ..RemoteSettings::default()
-        });
+        let gate = RemoteGate::new(
+            &RemoteSettings {
+                password_hash: sample_hash().to_string(),
+                ..RemoteSettings::default()
+            },
+            &[],
+        );
         gate.authorize(
             Some(&basic("alice", "secret")),
             IpAddr::from([203, 0, 113, 9]),
         )
         .await
         .expect("首次校验通过");
-        gate.replace(RemoteSettings {
-            password_hash: hash_password("new-secret").expect("hash"),
-            ..RemoteSettings::default()
-        });
+        gate.replace(
+            RemoteSettings {
+                password_hash: hash_password("new-secret").expect("hash"),
+                ..RemoteSettings::default()
+            },
+            Vec::new(),
+        );
         gate.authorize(
             Some(&basic("alice", "secret")),
             IpAddr::from([203, 0, 113, 9]),
@@ -693,6 +929,239 @@ mod tests {
         )
         .await
         .expect("新密码应通过");
+    }
+
+    // ---- 账号登录 ----
+
+    fn account(
+        id: &str,
+        name: &str,
+        password_hash: String,
+        root: &str,
+        permissions: &[Permission],
+    ) -> Account {
+        Account {
+            id: id.into(),
+            name: name.into(),
+            password_hash,
+            root: root.into(),
+            permissions: permissions.to_vec(),
+        }
+    }
+
+    /// 有 `web` 权限的账号：用户名 + 密码换回账号会话（范围 = 根文件夹、按权限
+    /// 受限）；同一凭据第二次走缓存，结果相同；用户名区分大小写。
+    #[tokio::test]
+    async fn account_with_web_logs_in_as_account() {
+        let gate = RemoteGate::new(
+            &RemoteSettings {
+                password_hash: hash_password("owner-secret").expect("hash"),
+                ..RemoteSettings::default()
+            },
+            &[account(
+                "id001",
+                "alice",
+                hash_password("alice-secret").expect("hash"),
+                "/相册",
+                &[Permission::Web, Permission::WebUpload],
+            )],
+        );
+        let peer = IpAddr::from([203, 0, 113, 10]);
+        let session = gate
+            .authorize(Some(&basic("alice", "alice-secret")), peer)
+            .await
+            .expect("账号应放行");
+        assert!(session.is_account());
+        assert!(session.is_remote());
+        assert_eq!(session.account_name(), Some("alice"));
+        assert_eq!(session.root(), "/相册");
+        assert!(session.scoped());
+        assert!(session.has(Permission::Web));
+        assert!(session.has(Permission::WebUpload));
+        assert!(!session.has(Permission::WebManage));
+        assert!(!session.has(Permission::DavRead));
+        assert_eq!(
+            gate.authorize(Some(&basic("alice", "alice-secret")), peer)
+                .await
+                .unwrap(),
+            session,
+            "缓存命中应给同一个会话"
+        );
+        assert!(
+            gate.authorize(Some(&basic("Alice", "alice-secret")), peer)
+                .await
+                .is_err(),
+            "用户名区分大小写"
+        );
+        assert!(
+            gate.authorize(Some(&basic("alice", "typo")), peer)
+                .await
+                .is_err(),
+            "账号名 + 错密码不能过"
+        );
+    }
+
+    /// 没有 `web` 权限的账号登不了网页：密码对也 401。
+    #[tokio::test]
+    async fn account_without_web_cannot_log_in() {
+        let gate = RemoteGate::new(
+            &RemoteSettings::default(),
+            &[account(
+                "id001",
+                "davonly",
+                hash_password("dav-secret").expect("hash"),
+                "/",
+                &[Permission::DavRead, Permission::DavWrite],
+            )],
+        );
+        let response = gate
+            .authorize(
+                Some(&basic("davonly", "dav-secret")),
+                IpAddr::from([203, 0, 113, 11]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// 主人访问密码配任意用户名照常能过——哪怕用户名正是一个账号的名字。
+    #[tokio::test]
+    async fn owner_password_works_even_with_account_username() {
+        let gate = RemoteGate::new(
+            &RemoteSettings {
+                password_hash: hash_password("owner-secret").expect("hash"),
+                ..RemoteSettings::default()
+            },
+            &[account(
+                "id001",
+                "alice",
+                hash_password("alice-secret").expect("hash"),
+                "/相册",
+                &[Permission::Web],
+            )],
+        );
+        let peer = IpAddr::from([203, 0, 113, 12]);
+        for user in ["alice", "nobody", ""] {
+            let session = gate
+                .authorize(Some(&basic(user, "owner-secret")), peer)
+                .await
+                .unwrap_or_else(|e| panic!("主人凭据（用户名 {user:?}）应放行：{e:?}"));
+            assert!(!session.is_account());
+            assert!(session.is_remote());
+            assert_eq!(session.root(), "/");
+        }
+    }
+
+    /// 账号表一变凭据缓存就清空：改了权限立即生效；被删掉的账号不能靠缓存继续通过。
+    #[tokio::test]
+    async fn account_change_invalidates_cache() {
+        let alice_hash = hash_password("alice-secret").expect("hash");
+        let gate = RemoteGate::new(
+            &RemoteSettings::default(),
+            &[account(
+                "id001",
+                "alice",
+                alice_hash.clone(),
+                "/相册",
+                &[Permission::Web],
+            )],
+        );
+        let peer = IpAddr::from([203, 0, 113, 13]);
+        let header = basic("alice", "alice-secret");
+        let first = gate.authorize(Some(&header), peer).await.unwrap();
+        assert!(first.has(Permission::Web));
+        assert!(!first.has(Permission::WebManage));
+        // 同一账号、同一密码，加了权限：缓存里的旧会话不能再放行。
+        gate.replace(
+            RemoteSettings::default(),
+            vec![account(
+                "id001",
+                "alice",
+                alice_hash,
+                "/相册",
+                &[Permission::Web, Permission::WebManage],
+            )],
+        );
+        let second = gate.authorize(Some(&header), peer).await.unwrap();
+        assert!(second.has(Permission::WebManage));
+        // 删掉账号：凭据随即失效（没有主人密码时 401）。
+        gate.replace(RemoteSettings::default(), Vec::new());
+        assert_eq!(
+            gate.authorize(Some(&header), peer)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    // ---- 根文件夹限定 ----
+
+    /// 根为 `/` 恒真；子目录根按段比较：子路径、自身（含尾斜杠、连续斜杠）算在内，
+    /// 根外、同前缀的兄弟目录、相对路径、含点段的路径都算出界。
+    #[test]
+    fn path_in_root_table() {
+        assert!(path_in_root("/", "/"));
+        assert!(path_in_root("/", "/手机图片/../相册"));
+        let root = "/共享目录/demoUser";
+        assert!(path_in_root(root, "/共享目录/demoUser"));
+        assert!(path_in_root(root, "/共享目录/demoUser/"));
+        assert!(path_in_root(root, "/共享目录/demoUser//子 目录/a.jpg"));
+        assert!(!path_in_root(root, "/"));
+        assert!(!path_in_root(root, "/共享目录"));
+        assert!(!path_in_root(root, "/共享目录/demoUser2/x"));
+        assert!(!path_in_root(root, "/共享目录/demoUser/../秘密"));
+        assert!(!path_in_root(root, "/共享目录/demoUser/./x"));
+        assert!(!path_in_root(root, "/共享目录/./demoUser/x"));
+        assert!(!path_in_root(root, "共享目录/demoUser"));
+        assert!(!path_in_root(root, ""));
+        // 根文件夹自己带点段（手改坏的配置）：什么都匹配不上，只会更严。
+        assert!(!path_in_root("/共享目录/../秘密", "/秘密/x"));
+        assert!(!path_in_root("/共享目录/../秘密", "/共享目录/../秘密/x"));
+    }
+
+    /// `check_path`：本机 / 主人不检查；账号会话越界 403 `out_of_scope`、界内放行；
+    /// 根为 `/` 的账号不限定范围。
+    #[test]
+    fn check_path_enforces_scope_for_accounts_only() {
+        Session::local().check_path("/随便/哪里").unwrap();
+        Session::owner_remote().check_path("../..").unwrap();
+        let scoped = |root: &str| {
+            Session::account(&Account {
+                root: root.into(),
+                permissions: vec![Permission::Web],
+                ..Account::default()
+            })
+        };
+        scoped("/").check_path("/随便/哪里").unwrap();
+        scoped("/相册").check_path("/相册/2024/a.jpg").unwrap();
+        let err = scoped("/相册").check_path("/手机图片/a.jpg").unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(err.code, "out_of_scope");
+    }
+
+    /// `session` 字段：本机 / 主人 = 全部权限、根 `/`；账号给补齐隐含项之后的权限。
+    #[test]
+    fn session_json_shape() {
+        let local = Session::local().json();
+        assert_eq!(local["kind"], "local");
+        assert_eq!(local["root"], "/");
+        assert_eq!(local["permissions"].as_array().unwrap().len(), 5);
+        assert_eq!(Session::owner_remote().json()["kind"], "owner");
+        let account_session = Session::account(&Account {
+            name: "alice".into(),
+            root: "/相册".into(),
+            permissions: vec![Permission::WebUpload],
+            ..Account::default()
+        })
+        .json();
+        assert_eq!(account_session["kind"], "account");
+        assert_eq!(account_session["name"], "alice");
+        assert_eq!(account_session["root"], "/相册");
+        assert_eq!(
+            account_session["permissions"],
+            serde_json::json!(["web", "web-upload"])
+        );
     }
 
     // ---- hash_password ----

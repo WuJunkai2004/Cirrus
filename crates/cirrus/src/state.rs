@@ -88,7 +88,10 @@ impl AppState {
         }
         let credentials_path = config_dir.join("credentials.toml");
         let webdav_settings = RwLock::new(settings.webdav.clone());
-        let remote = Arc::new(crate::remote::RemoteGate::new(&settings.remote));
+        let remote = Arc::new(crate::remote::RemoteGate::new(
+            &settings.remote,
+            &settings.accounts,
+        ));
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL);
         let state = Arc::new(Self {
             port,
@@ -137,10 +140,18 @@ impl AppState {
 
     /// 替换应用设置：先落盘，成功后才更新内存；失败时内存保持不变。
     ///
+    /// 派生的几份副本在这里一起刷新，调用方不用（也不要）自己同步：
+    /// `webdav_settings`（WebDAV 开关）与远程访问闸门的快照（白名单、密码、
+    /// 账号表——账号有变化时闸门会清空凭据缓存）。WebDAV 服务快照（`webdav`）
+    /// 不在这里重建，由改账号 / 开关的接口自己按「先构建、再落盘、后替换」处理。
+    ///
     /// `next` 里要保留的字段请先 `let base = self.settings.read().unwrap().clone();`——
     /// 把 `settings.read()` 直接写进本函数的实参，读锁会活到语句结束并与内部写锁自锁。
     pub fn replace_settings(&self, next: AppSettings) -> std::io::Result<()> {
         config::save_settings(&self.config_dir, &next)?;
+        *self.webdav_settings.write().unwrap() = next.webdav.clone();
+        self.remote
+            .replace(next.remote.clone(), next.accounts.clone());
         *self.settings.write().unwrap() = next;
         Ok(())
     }
