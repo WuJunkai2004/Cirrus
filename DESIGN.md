@@ -1,6 +1,6 @@
 # Cirrus — 第三方中国移动云盘（139）Web 客户端
 
-Rust 后端 + PWA 前端的本地第三方 139 云盘客户端。**默认仅监听 127.0.0.1**（安全上下文，浏览器剪贴板/文件粘贴可用）；设置页开启「远程访问」后改绑 `0.0.0.0`，可经反向代理 / 内网穿透或直接公网访问——白名单 IP / 域名 + 独立的 Basic 访问密码，其余来源一律连接重置。WebDAV 没有独立端口，挂在主服务的 `/dav`，受同一道闸门保护（细节见 `AGENTS.md`「后端约定」）。
+Rust 后端 + PWA 前端的本地第三方 139 云盘客户端。**默认仅监听 127.0.0.1**（安全上下文，浏览器剪贴板/文件粘贴可用）；设置页开启「远程访问」后改绑 `0.0.0.0`，可经反向代理 / 内网穿透或直接公网访问——白名单 IP / 域名 + Basic 认证（主人的访问密码，或受限的账号），其余来源一律连接重置。WebDAV 没有独立端口，挂在主服务的 `/dav`，受同一道闸门保护（细节见 `AGENTS.md`「后端约定」）。
 
 ## 目录结构
 
@@ -19,7 +19,7 @@ Cirrus/
 │           ├── desktop.rs + desktop/  # 桌面集成：托盘 / 单实例 / 打开窗口 / 开机自启
 │           ├── api/        # REST API 模块（按域拆文件；sync_tasks/ 带子模块）
 │           ├── webdav/     # WebDAV 服务（挂在主服务 /dav + 账号 Basic 认证 + 云盘适配）
-│           ├── remote.rs   # 主服务远程访问闸门（白名单 / 连接重置 / Basic 访问密码）
+│           ├── remote.rs   # 主服务远程访问闸门（白名单 / 连接重置 / Basic 认证出主人或账号会话）
 │           └── events.rs   # SSE 事件（传输进度）
 ├── vendor/cloud139/        # 139 客户端库的 vendored 补丁版（path 依赖）
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
@@ -47,12 +47,12 @@ Cirrus/
 - 依赖 `cloud139`（**vendored 本地补丁版** `vendor/cloud139`）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
 - 上传流：浏览器 → POST multipart → 后端流式转发 139；进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
 - 下载：`POST /api/downloads` 任务式落盘（文件→临时盘，目录→递归下载后打包 zip）；「下载到…」走 `POST /api/downloads/local`；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
-- **请求来源分类**（`guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 访问密码，并禁用依赖本机桌面的接口（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open` → 403 `local_only`）。例外：`/dav` 只认 WebDAV 账号密码（不要访问密码、不套本机规则与跨站规则），但来源分类照常先行。vite dev 代理转发时改写 `Origin`。
+- **请求来源分类**（`guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 认证出一种身份——**主人**（访问密码，用户名随意，全权限）或**账号**（账号名 + 账号密码，要有 `web` 权限），认证结果是 `Session` 随请求传递：账号会话按权限受限（路由 → 访问级别映射见 `guard.rs::required_access`，权限不够或碰管理类接口 403 `forbidden`）、限定在自己根文件夹内（越界 403 `out_of_scope`）、传输任务按发起账号隔离；依赖本机桌面的接口对远程一律 403 `local_only`（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open`）。`GET /api/auth/status` 带 `session` 字段（`{kind, name, root, permissions}`）。例外：`/dav` 只认带 WebDAV 权限账号的密码（不要访问密码、不套本机规则与跨站规则），但来源分类照常先行。vite dev 代理转发时改写 `Origin`。
 - **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
 - 本地路径上传：`POST /api/upload/local {path}` —— 因为只跑在本机，允许后端直接读本地文件上传（单用户可信模型），UI 需显式确认。
 - 凭据持久化到 `%APPDATA%/cirrus/`（dirs crate），不在 URL/日志中泄漏 token。
-- **WebDAV 服务**（`webdav/`）：挂在主服务的 `/dav` 路径下 + Basic 账号认证，把云盘暴露成 WebDAV，可在设置页开启。**没有独立端口**：谁能连到它，和网页是同一套规则——本机恒可用，别的设备要开「远程访问」且来源在白名单里；地址 `http://<主机>:<端口>/dav/`。**账号**：没有主次之分，每个账号 = 名字 + 密码 + 一个根文件夹 + 只读（设置页添加），根文件夹为 `/` 的就是全盘账号；登录后根目录 `/` 就是它的根文件夹，出不去。旧配置的主账号、以及独立端口时代的 `port` / `public` 在读入时自动折算或丢弃。密码以 argon2id 哈希存进 `config.toml`（`[[webdav.users]]`）。开启服务至少要有一个账号；账号增删改即时生效。删除一律移入云盘回收站，删目录是一次整体调用；针对账号根目录的写请求一律拒绝。Service Worker 不接管 `/dav`。明文 HTTP + Basic 认证，对外暴露时由用户自行评估（「远程访问」卡上有一句提醒）。
-- 错误统一 `{ code, message }` JSON，HTTP 状态码正确。
+- **WebDAV 服务**（`webdav/`）：挂在主服务的 `/dav` 路径下 + Basic 账号认证，把云盘暴露成 WebDAV，可在设置页开启。**没有独立端口**：谁能连到它，和网页是同一套规则——本机恒可用，别的设备要开「远程访问」且来源在白名单里；地址 `http://<主机>:<端口>/dav/`。**账号**：全局的（`config.toml` 顶层 `[[accounts]]`，管理接口 `/api/system/accounts*`），没有主次之分，每个账号 = 名字 + 密码 + 一个根文件夹 + 一组权限（`dav-read` / `dav-write` / `web` / `web-upload` / `web-manage`，设置页添加）；带 WebDAV 权限的账号才能登 `/dav`，带 `web` 的才能登网页（网页同样限定在自己的根文件夹内）。根文件夹为 `/` 的就是全盘账号；登录后根目录 `/` 就是它的根文件夹，出不去。旧配置的账号表 `[[webdav.users]]`、更早的主账号三键、以及独立端口时代的 `port` / `public` 在读入时自动折算或丢弃。密码以 argon2id 哈希存进 `config.toml`。开启服务至少要有一个带 WebDAV 权限的账号（服务开着时不能删掉 / 改掉最后一个）；账号增删改即时生效。删除一律移入云盘回收站，删目录是一次整体调用；针对账号根目录的写请求一律拒绝。Service Worker 不接管 `/dav`。明文 HTTP + Basic 认证，对外暴露时由用户自行评估（「远程访问」卡上有一句提醒）。
+- 错误统一 `{ code, message }` JSON，HTTP 状态码正确。权限 / 范围类的错误码：`forbidden`（账号没有此权限）、`out_of_scope`（超出账号的根文件夹）、`local_only`（远程会话碰依赖本机桌面的接口）。
 
 ## 前端设计规范（Win11 Explorer × zashboard 玻璃风）
 
@@ -92,7 +92,7 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | /api/auth/status | `{logged_in, account, token_expire_time, refresh_due}` |
+| GET | /api/auth/status | `{logged_in, account, token_expire_time, refresh_due, session}`；`session = {kind: local\|owner\|account, name, root, permissions}`（本机 / 主人 = 全部权限、根 `/`；账号会话的 `account` / `token_expire_time` 为 null、`refresh_due = false`） |
 | POST | /api/auth/login | `{token}`，接受原始 authorization 值或完整 Cookie 串（后端解析出 authorization） |
 | POST | /api/auth/logout | 清除凭据 |
 | GET | /api/files/list | `?path=/{page}/{page_size}` → `{path,total,items:[{name,kind,size,modified,content_hash,thumb_url}]}`；`thumb_url` 为官方 CDN 缩略图直链（预签名有时效） |
@@ -129,8 +129,9 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | POST | /api/system/open | 打开（或聚焦）窗口 → `{ok, mode:"app"|"browser"}`：已安装 PWA 时启动其快捷方式（聚焦已有窗口），否则开浏览器 |
 | POST | /api/system/quit | 优雅退出（与托盘菜单「退出」同一出口） |
 | POST | /api/system/clear-cache | 清空临时缓存目录 |
-| GET / PUT | /api/system/webdav | WebDAV 服务设置与地址：`{enabled, users, urls}`（账号列表不带哈希；`urls` 开启时恒有回环的 `http://127.0.0.1:<端口>/dav/`，「远程访问」开启时再列出各网卡地址，关闭为空）；PUT 只认 `{enabled}`，开启时账号数为 0 → 400；立即生效，关闭时 `/dav` 回 404 |
-| POST / PUT / DELETE | /api/system/webdav/users[/{id}] | 账号管理：`{name, password, root, read_only}`（PUT 省略 = 不改）；名字大小写不敏感唯一、`root` 归一化并拒绝点段、上限 64；服务开启时不允许删掉最后一个账号（400）；增删改即时生效 |
+| GET / PUT | /api/system/webdav | WebDAV 服务开关：`{enabled}`；PUT 只认 `{enabled}`，开启时没有一个带 WebDAV 权限的账号 → 400；立即生效（先构建新快照、再落盘、后替换），关闭时 `/dav` 回 404 |
+| GET / POST | /api/system/accounts | 全部账号 `{accounts:[AccountView]}` / 新建 ← `{name, password, root?, permissions?}`（`root` 缺省 `/`；`permissions` 缺省 `["dav-read"]`）→ `AccountView`；校验失败 400 |
+| PUT / DELETE | /api/system/accounts/{id} | 部分更新（省略 = 不改；密码省略 / null / 空串 = 不改）/ 删除 → `{ok:true}`。`AccountView = {id, name, root, permissions, password_set}`（不外泄哈希；`permissions` 已补齐隐含项、按固定顺序排列）。名字大小写不敏感唯一、`root` 归一化并拒绝点段、上限 64；服务开启时不允许删掉 / 改掉最后一个 WebDAV 账号（400）；只有本机 / 主人会话能到（账号会话 403）；增删改即时生效 |
 | GET / PUT | /api/system/remote | 远程访问：`{enabled, allowed_ips:[], allowed_hosts:[], password_set}`；PUT 可带 `password`（省略 / 空 = 不改），开启需已有密码、且白名单至少一条（IP 或域名）；开 ↔ 关即换绑监听地址（`0.0.0.0` ↔ `127.0.0.1`），换绑失败返回 500 且不落盘 |
 
 同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
