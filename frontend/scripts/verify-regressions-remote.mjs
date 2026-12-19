@@ -266,7 +266,8 @@ export async function remoteSection({ browser, check, errors }) {
 // - 侧栏没有「同步」「设置」「回收站」（账号没有 web-manage，这些页面进不去）；
 // - 侧栏固定项只显示根文件夹之内的；
 // - 命令栏没有「新建」（新建文件夹要 web-manage）；右键菜单没有「重命名」「删除」「粘贴」
-//   这类管理项，但「上传文件」保留（账号有 web-upload）；
+//   这类管理项；「上传文件」也不出现（账号会话是远程形态，依赖本机选择器的上传一律
+//   隐藏），浏览器直传的「下载」保留；
 // - 面包屑首段是根文件夹名「相册」而不是「根目录」，横幅「上级目录」在根处禁用；
 // - 后端拒绝可观测：fetch /api/files/list?path=/ → 403 out_of_scope，path=/相册 → 200。
 async function accountScenario(browser, hit, errors) {
@@ -348,7 +349,11 @@ async function accountScenario(browser, hit, errors) {
         !hasExact(fileMenu, '重命名') && !hasExact(fileMenu, '删除') && !hasExact(fileMenu, '粘贴'),
         fileMenu.join(' | '),
       )
-      hit('A7 账号会话：右键菜单有「上传文件」', hasExact(fileMenu, '上传文件'), fileMenu.join(' | '))
+      hit(
+        'A7 账号会话：右键菜单没有「上传文件」（账号会话即远程形态，本机选择器上传隐藏），「下载」保留',
+        !hasExact(fileMenu, '上传文件') && hasExact(fileMenu, '下载'),
+        fileMenu.join(' | '),
+      )
       await page.screenshot({ path: tmpShot('account-session-menu.png') })
       await page.keyboard.press('Escape')
       await waitFor(menuOpen, (o) => !o, '右键菜单关闭')

@@ -2037,6 +2037,8 @@ async function accountsSection(browser, check, errors) {
 
     // 记录打到 /api/system/accounts 的请求（即存断言用），其余放行
     const accountRequests = [] // { method, id, body }
+    // 同接口的应答状态（负向用例断言「请求真的被 400 拒了」，不依赖 toast 文案）
+    const accountResponses = [] // { method, status }
     page.setRequestInterception(true)
     page.on('request', (req) => {
       const url = new URL(req.url())
@@ -2051,12 +2053,25 @@ async function accountsSection(browser, check, errors) {
       }
       return req.continue()
     })
+    page.on('response', (res) => {
+      try {
+        const url = new URL(res.url())
+        if (url.pathname.startsWith('/api/system/accounts'))
+          accountResponses.push({ method: res.request().method(), status: res.status() })
+      } catch {
+        /* 页面已离开 */
+      }
+    })
     const waitLastReq = (pred, label) =>
       waitFor(
         async () => accountRequests[accountRequests.length - 1] ?? null,
         (r) => !!r && pred(r),
         label,
       )
+    // 最后一次写请求（POST / PUT）：保存成功后界面会重拉列表，「最后一次请求」
+    // 几乎总是那次 GET，断言请求体必须从写请求里找
+    const lastWrite = () =>
+      [...accountRequests].reverse().find((r) => r.method === 'POST' || r.method === 'PUT') ?? null
 
     // 设置页两列面板 + 弹窗栈状态快照：按 data-settings-group 锚点定位面板（WebDAV = 服务
     // 开关；账号 = 账号列表），顶层弹窗 = div.z-[70] 的最后一个（Teleport 按打开顺序
@@ -2071,15 +2086,6 @@ async function accountsSection(browser, check, errors) {
         const wd = panel('webdav')
         const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
         const grid = document.querySelector('[data-settings-group]')?.closest('.grid')
-        const capStates = (scope) => {
-          const out = {}
-          if (!scope) return out
-          for (const t of capTitles) {
-            const btn = [...scope.querySelectorAll('button')].find((b) => b.title === t)
-            out[t] = btn ? !!btn.querySelector('svg') : null
-          }
-          return out
-        }
         return {
           titles: modals.map((m) => m.querySelector('h2')?.textContent.trim() ?? null),
           groups: [...document.querySelectorAll('[data-settings-group]')].map((el) =>
@@ -2097,10 +2103,20 @@ async function accountsSection(browser, check, errors) {
               )
             : false,
           rows: dav
-            ? [...dav.querySelectorAll('span.font-mono')].map((s) => ({
-                name: s.textContent.trim(),
-                caps: capStates(s.closest('div')),
-              }))
+            ? [...dav.querySelectorAll('span.font-mono')].map((s) => {
+                // 行容器 = 所属的 [data-settings-row]：名字与胶囊分处两个兄弟 div，
+                // span 的 closest('div') 只罩住名字 / 编辑 / 删除那一层
+                const row = s.closest('[data-settings-row]')
+                const capBtn = (t) => [...row.querySelectorAll('button')].find((b) => b.title === t)
+                const caps = {}
+                for (const t of capTitles) caps[t] = capBtn(t) ? !!capBtn(t).querySelector('svg') : null
+                return {
+                  name: s.textContent.trim(),
+                  caps,
+                  // 行内即存在途时整行胶囊禁用（乐观更新先行、PUT 回填在后）
+                  busy: capTitles.some((t) => capBtn(t)?.disabled === true),
+                }
+              })
             : [],
           pwInputs: dav ? dav.querySelectorAll('input[type="password"]').length : -1,
           checkCount: dav ? dav.querySelectorAll('input[type="checkbox"]').length : -1,
@@ -2120,6 +2136,8 @@ async function accountsSection(browser, check, errors) {
         }
       }, CAPS)
     const capsOfRow = (s, name) => s.rows.find((r) => r.name === name)?.caps ?? null
+    // 行内即存（乐观更新）在途时整行胶囊禁用；等它落定再点下一颗，否则点击被吞掉
+    const busyOfRow = (s, name) => s.rows.find((r) => r.name === name)?.busy ?? null
 
     // 面板里找按钮（按去空白后的文字）并点击
     async function panelButton(group, text) {
@@ -2159,8 +2177,10 @@ async function accountsSection(browser, check, errors) {
 
     // 填顶层弹窗的表单：null 的字段不动（顺序：名称 / 密码 / 根文件夹 + 权限胶囊）。
     // perms 的键是胶囊 title、值是期望的勾选状态——胶囊是切换按钮，先读当前状态再决定点不点。
+    // 连点必须隔开一轮渲染：胶囊每次 toggle 读的都是 props.modelValue，Vue 还没把上一次
+    // 的 emit 刷回 props 时同拍连点会互相覆盖（实测踩过：同拍点「写」「网页」只剩最后一个）。
     async function fillModal(fields) {
-      await page.evaluate((f) => {
+      await page.evaluate(async (f) => {
         const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
         const m = modals[modals.length - 1]
         const texts = [...m.querySelectorAll('input[type="text"]')]
@@ -2174,7 +2194,10 @@ async function accountsSection(browser, check, errors) {
         for (const [title, want] of Object.entries(f.perms ?? {})) {
           const btn = [...m.querySelectorAll('button')].find((b) => b.title === title)
           if (!btn) throw new Error(`找不到权限胶囊：${title}`)
-          if (!!btn.querySelector('svg') !== want) btn.click()
+          if (!!btn.querySelector('svg') !== want) {
+            btn.click()
+            await new Promise((r) => setTimeout(r, 0))
+          }
         }
       }, fields)
     }
@@ -2200,7 +2223,7 @@ async function accountsSection(browser, check, errors) {
           ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n)
           : null
         const btn = span
-          ? [...span.closest('div').querySelectorAll('button')].find((b) => b.title === t)
+          ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
           : null
         if (!btn) return false
         btn.click()
@@ -2217,7 +2240,7 @@ async function accountsSection(browser, check, errors) {
           ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n)
           : null
         const btn = span
-          ? [...span.closest('div').querySelectorAll('button')].find((b) => b.title === t)
+          ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
           : null
         if (!btn) return false
         btn.click()
@@ -2302,7 +2325,7 @@ async function accountsSection(browser, check, errors) {
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === alice), '保存后列表出现该行')
-      const createdReq = accountRequests[accountRequests.length - 1]
+      const createdReq = lastWrite()
       hit(
         'W4 保存成功：对话框关闭、列表出现该行',
         !s.titles.length && s.rows.some((r) => r.name === alice) && !s.emptyHint,
@@ -2389,11 +2412,11 @@ async function accountsSection(browser, check, errors) {
         (x) => !x.titles.length && capsOfRow(x, alice)?.['网页上传'] === true,
         'W9 保存后回填',
       )
-      const put9 = accountRequests[accountRequests.length - 1]
+      const put9 = lastWrite()
       hit(
-        'W9b 保存的 PUT：permissions 是对话框的集合，后端补齐隐含项后界面回填',
+        'W9b 保存的 PUT：permissions 是对话框的全量集合（隐含项「访问网页」随勾选带上），后端回填后界面一致',
         put9?.method === 'PUT' &&
-          put9?.body?.permissions?.join() === 'dav-read,web-upload' &&
+          put9?.body?.permissions?.join() === 'dav-read,web,web-upload' &&
           capsOfRow(s, alice)?.['访问网页'] === true &&
           capsOfRow(s, alice)?.['读 WebDAV'] === true &&
           capsOfRow(s, alice)?.['网页管理'] === false,
@@ -2415,15 +2438,32 @@ async function accountsSection(browser, check, errors) {
         JSON.stringify({ titles: s.titles, rows: s.rows.map((r) => r.name) }),
       )
 
-      // 负向二：密码为空被拒（前端拦下或后端 400：对话框都不该关、行数不变）
+      // 负向二：密码为空被拒（前端不拦，POST 真的发出去、被后端 400 拒绝）
+      const postsBefore11 = accountResponses.filter((r) => r.method === 'POST').length
       await fillModal({ name: bob, password: '', root: '/文档', perms: { '读 WebDAV': true } })
       await modalButton('保存')
-      await sleep(500)
+      const post11 = await waitFor(
+        () => accountResponses.filter((r) => r.method === 'POST'),
+        (rs) => rs.length > postsBefore11 && rs[rs.length - 1].status === 400,
+        '空密码的 POST 被 400 拒绝',
+      )
+      const post11Req = lastWrite()
       s = await snap()
       hit(
-        'W11 密码为空被拒：对话框没关、行数不变',
-        s.titles.includes('添加账号') && s.rows.length === rowsBefore && !s.rows.some((r) => r.name === bob),
-        JSON.stringify({ titles: s.titles, rows: s.rows.map((r) => r.name) }),
+        'W11 密码为空被拒：POST（password 为空）收到 400、对话框没关、行数不变',
+        post11[post11.length - 1].status === 400 &&
+          post11Req?.method === 'POST' &&
+          post11Req?.body?.name === bob &&
+          post11Req?.body?.password === '' &&
+          s.titles.includes('添加账号') &&
+          s.rows.length === rowsBefore &&
+          !s.rows.some((r) => r.name === bob),
+        JSON.stringify({
+          post: post11[post11.length - 1],
+          body: post11Req?.body ?? null,
+          titles: s.titles,
+          rows: s.rows.map((r) => r.name),
+        }),
       )
       await modalButton('取消')
       s = await waitFor(snap, (x) => !x.titles.length, '关掉添加对话框')
@@ -2445,10 +2485,16 @@ async function accountsSection(browser, check, errors) {
         JSON.stringify(s.rows.map((r) => r.name)),
       )
 
-      // 行内点「网页上传」即存：PUT 带 web-upload，后端补齐后界面回填
+      // 行内点「网页上传」即存：PUT 带 web-upload，后端补齐后界面回填。
+      // 回填要等「请求落定」（busy 解除）：乐观更新是先行的，请求还在途时整行胶囊
+      // 处于禁用态——不看 busy 就连点下一颗会被吞掉（实测踩过）
       await rowCapsule(bob, '网页上传')
-      s = await waitFor(snap, (x) => capsOfRow(x, bob)?.['网页上传'] === true, '行内「网页上传」保存并回填')
-      const putB = accountRequests[accountRequests.length - 1]
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['网页上传'] === true && busyOfRow(x, bob) === false,
+        '行内「网页上传」保存并回填',
+      )
+      const putB = lastWrite()
       hit(
         'W12b 行内点「网页上传」即存：PUT 带 web-upload，回填后「访问网页」已勾',
         putB?.method === 'PUT' &&
@@ -2459,8 +2505,12 @@ async function accountsSection(browser, check, errors) {
 
       // 行内关「读 WebDAV」：「写 WebDAV」连带关闭，网页权限保持
       await rowCapsule(bob, '读 WebDAV')
-      s = await waitFor(snap, (x) => capsOfRow(x, bob)?.['读 WebDAV'] === false, '行内取消「读 WebDAV」并回填')
-      const putC = accountRequests[accountRequests.length - 1]
+      s = await waitFor(
+        snap,
+        (x) => capsOfRow(x, bob)?.['读 WebDAV'] === false && busyOfRow(x, bob) === false,
+        '行内取消「读 WebDAV」并回填',
+      )
+      const putC = lastWrite()
       hit(
         'W12c 行内关「读 WebDAV」：「写 WebDAV」连带关闭、网页权限保持，PUT 集合正确',
         putC?.body?.permissions?.join() === 'web,web-upload' &&

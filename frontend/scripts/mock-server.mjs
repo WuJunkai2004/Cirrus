@@ -550,6 +550,14 @@ const server = createServer(async (req, res) => {
   async function accountDeny() {
     const perms = SESSION_PERMS
     const isPost = req.method === 'POST'
+    // 本机桌面能力（系统选择器 / 本机落盘 / 本机路径直传 / 打开窗口）：账号会话都是
+    // 远程形态，后端一律 403 local_only（guard.rs 的 Access::LocalOnly）
+    if (
+      isPost &&
+      ['/api/upload/local', '/api/downloads/local', '/api/dialog/pick', '/api/system/open'].includes(p)
+    ) {
+      return { status: 403, code: 'local_only', message: '仅本机可用' }
+    }
     // 权限：新建 / 改名 / 移动 / 复制 / 删除要 web-manage；回收站要 web-manage 且根为全盘；上传要 web-upload
     if (
       isPost &&
@@ -561,8 +569,31 @@ const server = createServer(async (req, res) => {
     if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('web-manage'))) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
-    if (isPost && p === '/api/upload' && !perms.includes('web-upload')) {
-      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    if (isPost && p === '/api/upload') {
+      if (!perms.includes('web-upload')) {
+        return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+      }
+      // multipart 也要过根限定（照 crates/cirrus 的 api/upload.rs）：path 字段（目标
+      // 目录，缺省 /）必须在根文件夹内；账号会话还要求每个文件字段的子路径是安全的
+      // 相对路径（后端会按它 mkdir_all 出云端父目录）
+      const text = (await readBody()).toString('utf8')
+      const field = text.match(/name="path"\r?\n\r?\n([\s\S]*?)\r?\n--/)
+      const target = field ? field[1].trim() || '/' : '/'
+      if (!inSessionRoot(target)) {
+        return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
+      }
+      const safeSubPath = (raw) =>
+        raw.length > 0 &&
+        !raw.startsWith('/') &&
+        !raw.includes('\\') &&
+        raw.split('/').every((seg) => seg !== '.' && seg !== '..')
+      for (const m of text.matchAll(/filename="([^"]*)"/g)) {
+        // 空文件名的字段后端当作普通文本字段忽略，不做子路径检查
+        if (m[1] && !safeSubPath(m[1])) {
+          return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
+        }
+      }
+      return null
     }
     // 系统 / 同步 / 登录登出：账号会话一律拒绝
     if (
