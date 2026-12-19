@@ -2866,6 +2866,16 @@ async function remoteSection(browser, check, errors) {
       }, value)
     }
 
+    // 点指定表行行首的类型小字（IP ⇄ 域名切换，走编辑器的真实交互）
+    async function switchType(value) {
+      await waitIdle()
+      await page.evaluate((v) => {
+        const row = document.querySelector(`[data-whitelist] [data-whitelist-row][data-value="${v}"]`)
+        if (!row) throw new Error(`找不到表行：${v}`)
+        row.querySelector('[data-whitelist-type]').click()
+      }, value)
+    }
+
     // 等面板里出现指定文案（错误框 / 提醒条）
     const waitPanelText = (text) =>
       page.waitForFunction(
@@ -2887,6 +2897,14 @@ async function remoteSection(browser, check, errors) {
       waitFor(
         async () => ({ n: fake.puts.length }),
         () => fake.puts.length > 0 && pred(fake.puts[fake.puts.length - 1]),
+        label,
+      )
+
+    // 等指定序号的 PUT 到达并满足条件：断言按序号取请求体，不依赖「最后一次请求」
+    const waitPutAt = (idx, pred, label) =>
+      waitFor(
+        async () => ({ n: fake.puts.length }),
+        () => fake.puts.length > idx && pred(fake.puts[idx]),
         label,
       )
 
@@ -3156,6 +3174,64 @@ async function remoteSection(browser, check, errors) {
               { type: 'host', value: 'desk.example.com' },
             ]),
         JSON.stringify(t15),
+      )
+
+      // 行首类型小字点按切换 IP ⇄ 域名（纠正自动判型的兜底）：IP 行点类型 → 换到域名表末尾；
+      // 再点一次切回 IP 表末尾。断言按序号取 PUT 请求体（waitPutAt），不依赖「最后一次请求」。
+      const putsBefore16 = fake.puts.length
+      await whitelistType('10.1.2.3')
+      await waitPutAt(
+        putsBefore16,
+        (p) => p.allowed_ips[p.allowed_ips.length - 1] === '10.1.2.3',
+        '10.1.2.3 的添加 PUT 到达',
+      )
+      await waitFor(panelOf, (c) => c.rows.some((r) => r.type === 'ip' && r.value === '10.1.2.3'), 'IP 行出现')
+      await switchType('10.1.2.3')
+      await waitPutAt(
+        putsBefore16 + 1,
+        (p) =>
+          !p.allowed_ips.includes('10.1.2.3') &&
+          p.allowed_hosts[p.allowed_hosts.length - 1] === '10.1.2.3',
+        '切到域名表的即存 PUT 到达',
+      )
+      const r16a = await waitFor(
+        panelOf,
+        (c) => c.rows.some((r) => r.type === 'host' && r.value === '10.1.2.3'),
+        '该行 data-type 变 host',
+      )
+      const st16a = await backendState()
+      await switchType('10.1.2.3')
+      await waitPutAt(
+        putsBefore16 + 2,
+        (p) =>
+          p.allowed_ips[p.allowed_ips.length - 1] === '10.1.2.3' &&
+          !p.allowed_hosts.includes('10.1.2.3'),
+        '切回 IP 表的即存 PUT 到达',
+      )
+      const r16b = await waitFor(
+        panelOf,
+        (c) => c.rows.some((r) => r.type === 'ip' && r.value === '10.1.2.3'),
+        '该行 data-type 变回 ip',
+      )
+      const st16b = await backendState()
+      hit(
+        'R16 点行首类型小字切换 IP ⇄ 域名：IP 行换到域名表末尾（行 data-type=host、PUT 请求体两表各就各位），再点一次切回 IP 表末尾',
+        r16a.rows.some((r) => r.type === 'host' && r.value === '10.1.2.3') &&
+          !r16a.rows.some((r) => r.type === 'ip' && r.value === '10.1.2.3') &&
+          st16a.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
+          st16a.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com,10.1.2.3' &&
+          r16b.rows.some((r) => r.type === 'ip' && r.value === '10.1.2.3') &&
+          !r16b.rows.some((r) => r.type === 'host' && r.value === '10.1.2.3') &&
+          st16b.allowed_ips.join() === '203.0.113.52,10.0.0.0/8,10.1.2.3' &&
+          st16b.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com' &&
+          fake.puts.length === putsBefore16 + 3,
+        JSON.stringify({
+          putAdd: fake.puts[putsBefore16],
+          putSwitch: fake.puts[putsBefore16 + 1],
+          putBack: fake.puts[putsBefore16 + 2],
+          a: r16a.rows,
+          b: r16b.rows,
+        }),
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))

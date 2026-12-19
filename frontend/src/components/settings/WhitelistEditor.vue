@@ -120,6 +120,23 @@ function clearDraft() {
   inputEl.value?.focus()
 }
 
+/**
+ * 切一行类型：从当前的表移到另一张表（保持其余顺序、追加到目标表末尾）。
+ * 兜底纠正自动判型——用 IP 地址访问时 Host 就是那个 IP，得放进域名表；
+ * 目标表里已有同一条（大小写不敏感）就不动、不发。
+ */
+function switchRow(row: { type: 'ip' | 'host'; value: string }) {
+  const target = row.type === 'ip' ? props.hosts : props.ips
+  const key = row.value.toLowerCase()
+  if (target.some((s) => s.toLowerCase() === key)) return
+  const source = row.type === 'ip' ? props.ips : props.hosts
+  const rest = source.filter((s) => s !== row.value)
+  emit('change', {
+    ips: row.type === 'ip' ? rest : [...props.ips, row.value],
+    hosts: row.type === 'ip' ? [...props.hosts, row.value] : rest,
+  })
+}
+
 /** 删一行：按类型从对应的表里移除该条 */
 function removeRow(row: { type: 'ip' | 'host'; value: string }) {
   const pick = row.type === 'ip' ? props.ips : props.hosts
@@ -189,7 +206,15 @@ function removeRow(row: { type: 'ip' | 'host'; value: string }) {
         :data-type="row.type"
         :data-value="row.value"
       >
-        <span class="w-9 shrink-0 text-faint">{{ row.type === 'ip' ? 'IP' : '域名' }}</span>
+        <!-- 行首类型小字：点它在 IP ⇄ 域名之间切换（纠正自动判型），观感与普通小字一致 -->
+        <button
+          type="button"
+          class="w-9 shrink-0 cursor-pointer text-left text-faint transition-colors duration-150 enabled:hover:text-base-content"
+          :disabled="disabled"
+          title="切换类型"
+          data-whitelist-type
+          @click="switchRow(row)"
+        >{{ row.type === 'ip' ? 'IP' : '域名' }}</button>
         <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="row.value">{{ row.value }}</span>
         <button
           type="button"
