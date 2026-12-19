@@ -31,7 +31,7 @@ cargo build --release               # 单 exe：target/release/cirrus.exe
 ### 开发模式
 
 ```bash
-cargo run -p cirrus                 # 后端（嵌入的是上次构建的前端）
+cargo run -p cirrus                 # 后端（debug 构建运行时读磁盘上的 frontend/dist）
 npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 # 无后端联调：npm --prefix frontend run mock && CIRRUS_API_TARGET=http://127.0.0.1:13901 npm --prefix frontend run dev
 ```
