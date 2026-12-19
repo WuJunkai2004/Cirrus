@@ -94,7 +94,7 @@ cargo clippy --all-targets           # 当前零警告，保持
   | 脚本 | 测什么 | 云端 | 本机副作用 | 前置 |
   |---|---|---|---|---|
   | `diag-ui` | 外壳、右键菜单、标签与固定、分屏、设置页；出截图 | 只读 | 默认在当前目录写 `verify-ui-*.png`（`CIRRUS_SHOT_DIR` 可改） | `/手机图片`（`CIRRUS_DIR`） |
-  | `diag-views` | 图片页 / 回收站页 18 项只读断言（改 `GalleryView` / `RecycleView` 后跑） | 只读 | 截图落临时目录 | 有媒体、回收站非空 |
+  | `diag-views` | 图片页 / 回收站页 28 项只读断言（改 `GalleryView` / `RecycleView` 后跑） | 只读 | 截图落临时目录 | 有媒体、回收站非空 |
   | `diag-blur` / `diag-thumbs` | 模糊旋钮 / 缩略图稳定 URL，只观察不断言 | 只读 | 当前目录写一张截图 | `/手机图片` 有图片 |
   | `diag-clip` | 内部剪贴板 | 只在 `/cirrus-test/` 里操作：样本文件是自己造的，临时目录与回收站条目清干净 | 无 | — |
   | `diag-dnd` | 框选 + 内部拖拽 | **动用户真实文件**（拖进第一个子目录再移回），开头还有硬编码的「归还」 | 写 `verify-marquee.png` | **别跑**，先改成只用自建临时目录 |
