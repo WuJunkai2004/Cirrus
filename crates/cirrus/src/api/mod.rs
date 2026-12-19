@@ -1,5 +1,6 @@
 //! REST API 路由、静态资源（rust-embed 嵌入的前端）与 SPA 回退。
 
+pub mod accounts;
 pub mod auth;
 pub mod dialog;
 pub mod downloads;
@@ -23,7 +24,7 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, post, put};
 use rust_embed::RustEmbed;
 use tower_http::trace::TraceLayer;
 
@@ -78,6 +79,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/system/clear-cache", post(system::clear_cache))
         .route("/api/system/remote", get(remote::get).put(remote::put))
         .route("/api/system/webdav", get(webdav::get).put(webdav::put))
+        .route(
+            "/api/system/accounts",
+            get(accounts::list).post(accounts::create),
+        )
+        .route(
+            "/api/system/accounts/{id}",
+            put(accounts::update).delete(accounts::delete),
+        )
         // WebDAV 挂在主服务的 `/dav` 路径下：路由永远注册，开关在运行时看
         // `state.webdav` 是否有服务快照（关闭时 `/dav` 一律 404）。
         // （`crate::webdav` 是 WebDAV 服务模块，与上面的 `webdav` API 模块同

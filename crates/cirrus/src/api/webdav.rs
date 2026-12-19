@@ -116,29 +116,6 @@ fn snapshot_json(state: &AppState) -> Value {
     })
 }
 
-/// 归一化根目录（纯函数）：合并多余的 `/`、去掉末尾的 `/`，根本身保留 `/`。
-/// 必须以 `/` 开头，段不能是 `.` / `..`——根目录必须是明确的文件夹路径，
-/// 这也保证它拼进任何子路径都不会越出根目录。不校验它在云端是否存在
-/// （用户从「选择云端文件夹」对话框里选）。
-pub(crate) fn normalize_root(raw: &str) -> Result<String, ApiError> {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with('/') {
-        return Err(ApiError::bad_request("根目录必须以 / 开头"));
-    }
-    let mut segments = Vec::new();
-    for segment in trimmed.split('/') {
-        match segment {
-            "" => {}
-            "." | ".." => return Err(ApiError::bad_request("根目录不能包含 . 或 .. 段")),
-            other => segments.push(other),
-        }
-    }
-    if segments.is_empty() {
-        return Ok("/".to_string());
-    }
-    Ok(format!("/{}", segments.join("/")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,20 +168,5 @@ mod tests {
     fn allows_disable_without_accounts() {
         let next = build_settings(&dto(false), &[]).unwrap();
         assert!(!next.enabled);
-    }
-
-    // ---------- 根目录归一化 ----------
-
-    #[test]
-    fn normalizes_root() {
-        assert_eq!(normalize_root("/").unwrap(), "/");
-        assert_eq!(normalize_root("//").unwrap(), "/");
-        assert_eq!(normalize_root("/相册/旅行").unwrap(), "/相册/旅行");
-        assert_eq!(normalize_root("/相册//旅行/").unwrap(), "/相册/旅行");
-        assert_eq!(normalize_root("  /相册  ").unwrap(), "/相册");
-        assert!(normalize_root("相册").is_err());
-        assert!(normalize_root("/相册/../秘密").is_err());
-        assert!(normalize_root("/.").is_err());
-        assert!(normalize_root("").is_err());
     }
 }
