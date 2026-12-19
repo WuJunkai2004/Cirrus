@@ -385,6 +385,18 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 横幅第 2 行（地址行 / 功能页页头，HeaderRow 带 data-header-row）：控件统一 28px 高——
+   与第 3 行命令栏的按钮、搜索框同高。写在层外：daisyUI 的 .btn-sm 和全局 .icon-btn 都在层里，
+   层内规则按层序分胜负、不看特异性，放进去压不住 */
+[data-header-row] .btn-sm {
+  height: 1.75rem;
+  min-height: 1.75rem;
+}
+[data-header-row] .icon-btn {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
 ::selection {
   background: color-mix(in srgb, var(--color-primary) 30%, transparent);
 }

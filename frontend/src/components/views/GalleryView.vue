@@ -200,7 +200,7 @@ function focusPaneRoot(paneId: string) {
             {{ f.label }}
           </button>
         </div>
-        <button class="gallery-tight icon-btn" title="刷新" @click="reload">
+        <button class="icon-btn" title="刷新" @click="reload">
           <RefreshCw :size="15" :class="{ 'gallery-spinning': gallery.loading }" />
         </button>
       </div>
@@ -272,13 +272,7 @@ function focusPaneRoot(paneId: string) {
 
 <style scoped>
 /* ---------- 页头（横幅里）与月份槽位 ---------- */
-/* 横幅行高 44px，控件统一收紧到 28px（.icon-btn 默认 1.9rem） */
-.gallery-tight.icon-btn {
-  width: 1.75rem;
-  height: 1.75rem;
-}
-
-/* 分段筛选：底槽 + 激活药丸 */
+/* 分段筛选：底槽 + 激活药丸；胶囊 24px + 底槽 2px 内边距 = 28px，与横幅第 2 行的其它控件同高 */
 .gallery-seg {
   display: inline-flex;
   padding: 2px;
@@ -286,7 +280,7 @@ function focusPaneRoot(paneId: string) {
   background: color-mix(in srgb, var(--color-base-content) 5%, transparent);
 }
 .gallery-seg-item {
-  height: 28px;
+  height: 24px;
   padding: 0 12px;
   border-radius: 0.5rem;
   font-size: 12px;

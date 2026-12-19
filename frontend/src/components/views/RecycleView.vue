@@ -244,7 +244,7 @@ function onKeydown(e: KeyboardEvent) {
       </div>
       <div class="flex shrink-0 items-center gap-1">
         <button
-          class="recycle-tight btn btn-ghost btn-sm rounded-[0.625rem]"
+          class="btn btn-ghost btn-sm rounded-[0.625rem]"
           :disabled="!selection.length"
           @click="restoreSelection"
         >
@@ -252,14 +252,14 @@ function onKeydown(e: KeyboardEvent) {
           还原
         </button>
         <button
-          class="recycle-tight btn btn-ghost btn-sm rounded-[0.625rem] text-error"
+          class="btn btn-ghost btn-sm rounded-[0.625rem] text-error"
           :disabled="!selection.length"
           @click="confirmDeleteSelection"
         >
           <Trash2 :size="14" />
           彻底删除
         </button>
-        <button class="recycle-tight icon-btn" title="刷新" @click="reload">
+        <button class="icon-btn" title="刷新" @click="reload">
           <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
         </button>
       </div>
@@ -366,16 +366,6 @@ function onKeydown(e: KeyboardEvent) {
 </template>
 
 <style scoped>
-/* 横幅行高 44px，控件统一收紧到 28px（.btn-sm / .icon-btn 默认更高） */
-.recycle-tight.btn,
-.recycle-tight.icon-btn {
-  height: 1.75rem;
-  min-height: 1.75rem;
-}
-.recycle-tight.icon-btn {
-  width: 1.75rem;
-}
-
 .recycle-spinning {
   animation: recycle-spin 1s linear infinite;
 }

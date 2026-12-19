@@ -110,7 +110,7 @@ defineExpose({ startEdit })
     <div
       v-if="!editing"
       ref="scroller"
-      class="no-scrollbar flex h-8 min-w-0 flex-1 items-center overflow-x-auto rounded-[0.625rem] bg-base-content/3 px-1"
+      class="no-scrollbar flex h-7 min-w-0 flex-1 items-center overflow-x-auto rounded-[0.625rem] bg-base-content/3 px-1"
       @click="onBoxClick"
     >
       <template v-for="(seg, i) in segments" :key="seg.path">
@@ -137,7 +137,7 @@ defineExpose({ startEdit })
       v-else
       ref="editEl"
       v-model="editText"
-      class="input h-8 min-h-0 flex-1 rounded-[0.625rem] px-2.5 text-[13px]"
+      class="input h-7 min-h-0 flex-1 rounded-[0.625rem] px-2.5 text-[13px]"
       spellcheck="false"
       @keydown="onEditKeydown"
       @blur="editing = false"
