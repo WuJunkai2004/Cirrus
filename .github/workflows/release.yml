@@ -1,0 +1,250 @@
+# 发布：版本号变了就编译四个平台，挂到 GitHub Release。
+#
+# 版本号只有一个来源：crates/cirrus/Cargo.toml 的 version。发新版 = 改它 → commit → push 到 main，
+# 之后全自动：「判定版本」作业 → 四个平台并行编译 → 建 tag v<版本> 与 Release 并上传。
+# 不需要在 GitHub 上手动点任何东西。
+#
+# 各 action 固定在接入时（2026-12-20）的最新 release；升级前先查：
+#   gh api repos/<owner>/<repo>/releases/latest --jq .tag_name
+name: 发布
+
+on:
+  push:
+    branches: [main]
+
+# 只有「release」作业要建 tag / Release；编译作业要跑 npm install 与 build.rs，只给读权限
+permissions:
+  contents: read
+
+# 同一时间只跑一个发布：后到的排队，不取消进行中的
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: 判定版本
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # 要读历史里（上一次发布的 tag / 接入本工作流之前）的版本号
+      - name: 版本变了、且还没发布过，才继续
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: crates/cirrus/Cargo.toml
+        run: |
+          version() { awk -F'"' '/^\[package\]/ { p = 1 } p && /^version *= "/ { print $2; exit }'; }
+          # GitHub 接口偶发瞬时断连：重试几次；仍失败就让作业失败——
+          # 把「读不到」当成「没发过」会误发布
+          retry() { local out i; for i in 1 2 3; do out=$("$@") && { printf '%s\n' "$out"; return 0; }; sleep 3; done; return 1; }
+
+          [ -f "$FILE" ] || { echo "::error::找不到 $FILE"; exit 1; }
+          now=$(version < "$FILE")
+          if [ -z "$now" ]; then echo "::error::$FILE 里读不到版本号"; exit 1; fi
+          echo "version=$now" >> "$GITHUB_OUTPUT"
+          echo "当前版本：v$now"
+
+          # 基线 = 最近一次发布的 tag；一次都没发过时 = 接入本工作流之前的那个提交
+          base=$(retry gh release list --limit 1 --json tagName --jq '.[0].tagName // ""') \
+            || { echo "::error::读不到 Release 列表"; exit 1; }
+          if [ -z "$base" ]; then
+            base=$(git rev-parse "$(git log --format=%H -1 --diff-filter=A -- .github/workflows/release.yml)^")
+          fi
+
+          if [ "$base" = "v$now" ]; then
+            # 这个版本发过：四个包挂齐了 = 已发布完，什么都不做；
+            # 没挂齐（发布中途失败）就重新编译，把缺的包补上
+            complete=$(retry gh release view "v$now" --json isDraft,assets \
+              --jq '(.isDraft | not) and (.assets | length >= 4)') \
+              || { echo "::error::读不到 v$now 的 Release"; exit 1; }
+            if [ "$complete" = true ]; then
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              echo "v$now 已发布，跳过"
+              exit 0
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "v$now 的 Release 没挂齐四个包，重新编译补齐"
+          else
+            # 当前版本 ≠ 基线上的版本 → 这次要发的是新版本。版本号没变的 push 一律跳过，
+            # 所以只改代码、不改版本号的 push 不会发布任何东西
+            base_toml=$(git show "$base:$FILE" 2>/dev/null) \
+              || { echo "::error::读不到基线 $base 上的 $FILE"; exit 1; }
+            before=$(printf '%s\n' "$base_toml" | version)
+            if [ -z "$before" ]; then echo "::error::基线 $base 的 $FILE 里读不到版本号"; exit 1; fi
+            if [ "$now" = "$before" ]; then
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              echo "版本号没变（基线 $base 上也是 v$now），跳过"
+            else
+              echo "release=true" >> "$GITHUB_OUTPUT"
+              echo "v$now 是新版本（基线 $base 上是 v$before），开始编译"
+            fi
+          fi
+
+  build:
+    name: 编译 ${{ matrix.name }}
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      # 一个平台失败不影响其余平台继续编完，日志一次看全
+      fail-fast: false
+      matrix:
+        include:
+          - name: win-x64
+            target: x86_64-pc-windows-msvc
+            os: windows-2025
+          - name: linux-gnu-x64
+            target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - name: linux-musl-x64
+            target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - name: macos-arm64
+            target: aarch64-apple-darwin
+            os: macos-15
+            # 最低系统版本。不设就是 runner 的版本（macOS 15），更老的系统上起不来
+            deploy: "11.0"
+    env:
+      # aws-lc-sys 等按 cc-rs 的约定找目标平台的 C 编译器；只对 musl 这一项有意义
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deploy }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      # 前端先于 cargo：rust-embed 要求 frontend/dist 存在，release 构建把它编进可执行文件
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 前端
+        run: npm ci && npm run build
+        working-directory: frontend
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+          # 默认是 deny（有警告就失败）；发布构建与本地 cargo build --release 保持一致
+          build-warnings: warn
+
+      - name: musl 工具链
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+
+      # --locked：只用 Cargo.lock 锁定的版本；它与 Cargo.toml 不同步就失败，不悄悄重新解析
+      - name: cargo build --release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # 起一下编出来的程序：Linux / macOS 没有真机验证，至少保证包里的东西能启动、
+      # 报的版本号对、内嵌的前端页面能取到。临时配置目录，不碰 runner 的用户目录。
+      - name: 启动冒烟（Unix）
+        if: runner.os != 'Windows'
+        env:
+          CIRRUS_CONFIG_DIR: ${{ runner.temp }}/cirrus-config
+          CIRRUS_CACHE_DIR: ${{ runner.temp }}/cirrus-cache
+          CIRRUS_NO_TRAY: "1"
+        run: |
+          bin=target/${{ matrix.target }}/release/cirrus
+          "$bin" --hidden > "$RUNNER_TEMP/cirrus.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          info=""
+          for _ in $(seq 1 100); do
+            info=$(curl -fs http://127.0.0.1:13900/api/system/info) && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+          done
+          echo "$info"
+          if [ -z "$info" ]; then cat "$RUNNER_TEMP/cirrus.log"; echo "::error::服务没有起来"; exit 1; fi
+          echo "$info" | grep -q "\"version\":\"${{ needs.version.outputs.version }}\"" \
+            || { echo "::error::版本号不对"; exit 1; }
+          curl -fs http://127.0.0.1:13900/ -o /dev/null
+      - name: 启动冒烟（Windows）
+        if: runner.os == 'Windows'
+        env:
+          CIRRUS_CONFIG_DIR: ${{ runner.temp }}\\cirrus-config
+          CIRRUS_CACHE_DIR: ${{ runner.temp }}\\cirrus-cache
+          CIRRUS_NO_TRAY: "1"
+        run: |
+          $p = Start-Process -FilePath "target\\${{ matrix.target }}\\release\\cirrus.exe" -ArgumentList "--hidden" -PassThru
+          try {
+            $info = $null
+            foreach ($i in 1..100) {
+              $info = curl.exe -fs http://127.0.0.1:13900/api/system/info
+              if ($LASTEXITCODE -eq 0) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            $info
+            if (-not $info) { throw "服务没有起来" }
+            if (-not ($info -match '"version":"${{ needs.version.outputs.version }}"')) { throw "版本号不对" }
+            curl.exe -fs http://127.0.0.1:13900/ -o NUL
+            if ($LASTEXITCODE -ne 0) { throw "首页取不到" }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      # gnu 包在 Ubuntu 24.04 上编，记下它实际要求的 glibc 版本（README 据此写最低版本）
+      - name: glibc 版本门槛
+        if: matrix.name == 'linux-gnu-x64'
+        run: echo "glibc $(objdump -T target/${{ matrix.target }}/release/cirrus | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)"
+
+      - name: 打包（Windows）
+        if: runner.os == 'Windows'
+        env:
+          ASSET: dist/cirrus-${{ needs.version.outputs.version }}-${{ matrix.name }}.zip
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path target/${{ matrix.target }}/release/cirrus.exe -DestinationPath $env:ASSET
+          Get-ChildItem dist
+      - name: 打包（Unix）
+        if: runner.os != 'Windows'
+        env:
+          ASSET: dist/cirrus-${{ needs.version.outputs.version }}-${{ matrix.name }}.tar.gz
+        run: |
+          mkdir dist
+          bin=target/${{ matrix.target }}/release/cirrus
+          tar -C target/${{ matrix.target }}/release -czf "$ASSET" cirrus
+          file "$bin"
+          # macOS：记下二进制声明的最低系统版本（= 部署目标）
+          [ "$(uname)" != Darwin ] || otool -l "$bin" | grep -E '^ *(minos|sdk) '
+          ls -la dist
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cirrus-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: 发布
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: cirrus-*
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3.0.6
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          name: v${{ needs.version.outputs.version }}
+          # tag 指向触发这次发布的提交（编译的就是它），而不是发布那一刻的 main
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
