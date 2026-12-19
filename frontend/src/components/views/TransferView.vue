@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import { watch } from 'vue'
 import { ArrowLeftRight, CloudDownload, CloudUpload, Eraser, FolderSync, X } from 'lucide-vue-next'
 import { transferProgress, useTransferStore } from '../../stores/transfer'
 import type { TransferTaskView } from '../../stores/transfer'
+import { useUiStore } from '../../stores/ui'
 import { formatBytes, formatSpeed } from '../../utils/format'
 
 const transfer = useTransferStore()
+const ui = useUiStore()
+
+/** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：重新拉一遍任务列表（重放不算实时，不弹提示） */
+watch(
+  () => ui.viewRefresh,
+  () => void transfer.fetchInitial(),
+)
 
 /** 终态且无字节信息的任务不画进度条，避免显示成 0% */
 function prog(t: TransferTaskView) {
@@ -38,8 +47,8 @@ function subText(t: TransferTaskView) {
     <!-- 页头（横幅第 2 行）：图标 + 标题 + 进行中数量 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2">
-        <ArrowLeftRight :size="16" class="shrink-0 text-primary" />
-        <h2 class="text-sm font-semibold">传输任务</h2>
+        <ArrowLeftRight :size="13" class="shrink-0 opacity-60" />
+        <h2 class="text-[13px] font-medium">传输任务</h2>
         <span
           v-if="transfer.activeCount"
           class="rounded-full bg-primary/12 px-2 py-0.5 text-xs text-primary tabular-nums"

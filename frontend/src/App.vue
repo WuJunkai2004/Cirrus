@@ -18,6 +18,7 @@ import FilesWorkspace from './components/explorer/FilesWorkspace.vue'
 import SideBar from './components/sidebar/SideBar.vue'
 import TitleBar from './components/titlebar/TitleBar.vue'
 import HeaderRow from './components/titlebar/HeaderRow.vue'
+import NavButtons from './components/titlebar/NavButtons.vue'
 import CommandRow from './components/titlebar/CommandRow.vue'
 import TransferDock from './components/transfer/TransferDock.vue'
 import GalleryView from './components/views/GalleryView.vue'
@@ -88,9 +89,21 @@ onMounted(() => {
       <!-- 文件页：地址行 + 命令栏作用于当前标签页的聚焦窗格（chrome 未登记的瞬间两行都是空骨架） -->
       <FilesChrome v-if="isFiles" />
       <template v-else>
-        <!-- 功能页的页头内容经 Teleport 放进这里（各页自己拥有标题、数量与动作） -->
+        <!-- 功能页的地址行：导航按钮组（后退 / 前进走标签页的页面轨迹，上级恒不可用，刷新给当前页面发信号）
+             + 与文件页同一个地址框（crumb-bar，同一个位置、同一个宽度），里面放本页的图标 + 名字 + 数量，
+             各页经 Teleport 送进 data-view-header-slot -->
         <HeaderRow>
-          <div data-view-header-slot class="flex min-w-0 flex-1 items-center gap-2" />
+          <template #nav>
+            <NavButtons
+              :can-back="tabs.pageCanBack"
+              :can-forward="tabs.pageCanForward"
+              :can-up="false"
+              @back="tabs.pageBack()"
+              @forward="tabs.pageForward()"
+              @refresh="ui.refreshView()"
+            />
+          </template>
+          <div data-view-header-slot class="crumb-bar gap-2 overflow-hidden px-2" />
         </HeaderRow>
         <!-- 功能页把动作按钮 Teleport 进 [data-view-command-slot] -->
         <CommandRow>

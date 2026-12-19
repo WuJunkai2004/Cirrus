@@ -45,6 +45,13 @@ export interface Tab {
   kind: TabKind
   /** 文件浏览状态：切到功能页时保留，切回 files 原样恢复 */
   pane: PaneTree
+  /**
+   * 页面轨迹：这个标签页依次待过哪些页面（切换页面时记一笔；同一页面里的目录浏览另算），
+   * 「后退 / 前进」跨页面用。不进会话记录，重开后从当前页面重新开始
+   */
+  trail: TabKind[]
+  /** 当前位置在 trail 里的下标 */
+  trailIndex: number
 }
 
 const RECENT_KEY = 'cirrus.recent_dirs'
@@ -132,6 +139,15 @@ export const useTabsStore = defineStore('tabs', {
     activeKind(state): TabKind | null {
       return state.tabs.find((t) => t.id === state.activeTabId)?.kind ?? null
     },
+    /** 当前标签页能否跨页面后退 / 前进（页面轨迹上还有没有别的页面） */
+    pageCanBack(state): boolean {
+      const t = state.tabs.find((x) => x.id === state.activeTabId)
+      return !!t && t.trailIndex > 0
+    },
+    pageCanForward(state): boolean {
+      const t = state.tabs.find((x) => x.id === state.activeTabId)
+      return !!t && t.trailIndex < t.trail.length - 1
+    },
   },
   actions: {
     tabTitle(tab: Tab): string {
@@ -149,7 +165,7 @@ export const useTabsStore = defineStore('tabs', {
         if (typeof raw === 'string' && raw.startsWith('/')) path = raw
         kind = 'files'
       }
-      const tab: Tab = { id: uid(), kind, pane: makeLeaf(path) }
+      const tab: Tab = { id: uid(), kind, pane: makeLeaf(path), trail: [kind], trailIndex: 0 }
       this.tabs.push(tab)
       this.activeTabId = tab.id
       this.focusedPane[tab.id] = firstLeafView(tab.pane).id
@@ -168,7 +184,13 @@ export const useTabsStore = defineStore('tabs', {
         kind = 'files'
       }
       const tab = this.activeTab ?? this.addTab(kind)
-      tab.kind = kind
+      // 换了页面才在轨迹上记一笔（同一个页面再点一次侧栏不算）
+      if (tab.kind !== kind) {
+        tab.trail.length = tab.trailIndex + 1
+        tab.trail.push(kind)
+        tab.trailIndex = tab.trail.length - 1
+        tab.kind = kind
+      }
       if (kind === 'files' && path) {
         const paneId = this.focusedPane[tab.id] ?? firstLeafView(tab.pane).id
         if (paneId) this.navigate(paneId, path)
@@ -268,6 +290,9 @@ export const useTabsStore = defineStore('tabs', {
       const target = path || '/'
       if (target === v.path) return
       v.path = target
+      // 新的目录浏览会丢掉页面轨迹上的「前进」分支（同浏览器：去了新地方就回不到原来的前进目标）
+      const tab = this.findTabOfPane(paneId)
+      if (tab && tab.trail.length > tab.trailIndex + 1) tab.trail.length = tab.trailIndex + 1
       v.history = v.history.slice(0, v.hIndex + 1)
       v.history.push(target)
       if (v.history.length > HISTORY_CAP) v.history.shift()
@@ -293,6 +318,21 @@ export const useTabsStore = defineStore('tabs', {
       v.path = v.history[v.hIndex] ?? '/'
       v.selection = []
       v.search = ''
+      this.scheduleSaveSession()
+    },
+    /** 跨页面后退 / 前进：只换当前标签页的页面种类，文件页的浏览状态（目录、分屏）原样保留 */
+    pageBack() {
+      const tab = this.activeTab
+      if (!tab || tab.trailIndex <= 0) return
+      tab.trailIndex -= 1
+      tab.kind = tab.trail[tab.trailIndex]
+      this.scheduleSaveSession()
+    },
+    pageForward() {
+      const tab = this.activeTab
+      if (!tab || tab.trailIndex >= tab.trail.length - 1) return
+      tab.trailIndex += 1
+      tab.kind = tab.trail[tab.trailIndex]
       this.scheduleSaveSession()
     },
     goUp(paneId: string) {

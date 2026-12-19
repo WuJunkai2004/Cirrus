@@ -106,11 +106,11 @@ defineExpose({ startEdit })
 
 <template>
   <div class="flex h-full min-w-0 flex-1 items-center">
-    <!-- 地址框：面包屑模式（浅底圆角条，点击空白处转编辑） -->
+    <!-- 地址框：面包屑模式（crumb-bar 浅底圆角条，功能页的页头用的是同一个框；点击空白处转编辑） -->
     <div
       v-if="!editing"
       ref="scroller"
-      class="no-scrollbar flex h-7 min-w-0 flex-1 items-center overflow-x-auto rounded-[0.625rem] bg-base-content/3 px-1"
+      class="crumb-bar no-scrollbar overflow-x-auto px-1"
       @click="onBoxClick"
     >
       <template v-for="(seg, i) in segments" :key="seg.path">

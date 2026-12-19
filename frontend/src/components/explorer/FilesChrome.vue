@@ -24,9 +24,8 @@ const solo = computed(() => tabs.activeTab?.pane.type === 'leaf')
        动作全在 FileView 里（PaneChrome），这里只取用；chrome 可能为 undefined，
        事件回调里用可选链兜底（按钮存在 ⇔ chrome 存在，仅在卸载竞态下才会落空）。
        两行恒渲染（横幅在所有页面恒三行、每行 44px），chrome 未登记的瞬间只剩空骨架 -->
-  <HeaderRow>
-    <AddressBar v-if="chrome" :chrome="chrome" />
-  </HeaderRow>
+  <AddressBar v-if="chrome" :chrome="chrome" />
+  <HeaderRow v-else />
   <CommandBar
     v-if="chrome"
     :sel-count="chrome.state.selection.length"

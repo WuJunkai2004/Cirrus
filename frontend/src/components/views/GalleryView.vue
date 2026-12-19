@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Download, Eye, FolderDown, FolderSearch, Images, Play, RefreshCw } from 'lucide-vue-next'
+import { Download, Eye, FolderDown, FolderSearch, Images, Play } from 'lucide-vue-next'
 import { ApiError } from '../../api/client'
 import { pickLocalFolder } from '../../api/dialog'
 import { downloadsApi } from '../../api/downloads'
@@ -11,6 +11,7 @@ import { useGalleryStore, type GalleryFilter } from '../../stores/gallery'
 import { useTabsStore } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
+import { useUiStore } from '../../stores/ui'
 import { menuDivider, menuItem } from '../../utils/menu'
 import { isRemoteSession } from '../../utils/remote'
 import ThumbImg from '../explorer/ThumbImg.vue'
@@ -21,6 +22,7 @@ const ctx = useContextMenuStore()
 const tabs = useTabsStore()
 const toast = useToastStore()
 const transfer = useTransferStore()
+const ui = useUiStore()
 
 /** 页头分段筛选选项 */
 const FILTERS: Array<{ value: GalleryFilter; label: string }> = [
@@ -36,6 +38,12 @@ onMounted(() => {
 function reload() {
   void gallery.load(true)
 }
+
+/** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：每按一次重新拉一遍 */
+watch(
+  () => ui.viewRefresh,
+  () => reload(),
+)
 
 // ---------- 月份槽位（卡片顶部的固定行，滚动区外面） ----------
 const scroller = ref<HTMLElement | null>(null)
@@ -177,8 +185,8 @@ function focusPaneRoot(paneId: string) {
     <!-- 页头（横幅第 2 行）：图标 + 标题 + 数量胶囊 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-        <Images :size="17" class="shrink-0 text-primary" />
-        <h2 class="shrink-0 whitespace-nowrap text-sm font-semibold">图片</h2>
+        <Images :size="13" class="shrink-0 opacity-60" />
+        <h2 class="shrink-0 whitespace-nowrap text-[13px] font-medium">图片</h2>
         <span
           v-if="gallery.filtered.length"
           class="whitespace-nowrap rounded-full bg-base-content/5 px-2 py-0.5 text-xs text-dim tabular-nums"
@@ -189,7 +197,7 @@ function focusPaneRoot(paneId: string) {
       </div>
     </Teleport>
 
-    <!-- 命令栏（横幅第 3 行）：分段筛选 + 刷新 -->
+    <!-- 命令栏（横幅第 3 行）：分段筛选（刷新在横幅第 2 行的导航按钮里，所有页面同一组） -->
     <Teleport to="[data-view-command-slot]">
       <div class="gallery-seg">
         <button
@@ -203,11 +211,6 @@ function focusPaneRoot(paneId: string) {
           {{ f.label }}
         </button>
       </div>
-      <div class="cb-sep" />
-      <button class="cb-btn" title="刷新" @click="reload">
-        <RefreshCw :size="15" :class="{ 'gallery-spinning': gallery.loading }" />
-        <span class="cb-label">刷新</span>
-      </button>
     </Teleport>
 
     <!-- 月份槽位：卡片顶部固定行，显示当前滚到最上面的那个月（替代旧的吸顶标题，没有自己的底色） -->
@@ -468,14 +471,5 @@ function focusPaneRoot(paneId: string) {
   width: 56px;
   height: 56px;
   border-radius: 999px;
-}
-
-.gallery-spinning {
-  animation: gallery-spin 1s linear infinite;
-}
-@keyframes gallery-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 </style>

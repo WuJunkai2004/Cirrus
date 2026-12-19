@@ -174,12 +174,29 @@ const selSize = computed(() => {
 
 const canBack = computed(() => props.state.hIndex > 0)
 const canForward = computed(() => props.state.hIndex < props.state.history.length - 1)
+/** 所属标签页的页面轨迹上还有没有别的页面（本窗格只在激活的标签页里挂载，问 store 的当前标签页即可） */
+const pageCanBack = computed(() => tabs.pageCanBack)
+const pageCanForward = computed(() => tabs.pageCanForward)
 
 function navigate(path: string) {
   tabs.navigate(props.state.id, path)
 }
 function focusPane() {
   tabs.focusPane(props.tabId, props.state.id)
+}
+
+/**
+ * 后退 / 前进合起来是一条线：页面轨迹（文件页 ↔ 功能页）与窗格内的目录历史接在一起。
+ * 后退先退到上一个页面（如从图片页退回文件页），已在轨迹起点时退目录历史；
+ * 前进先走目录历史里更近的那一步，走完了再前进到轨迹上的下一个页面。横幅按钮与 Alt+方向键共用。
+ */
+function back() {
+  if (pageCanBack.value) tabs.pageBack()
+  else tabs.goBack(props.state.id)
+}
+function forward() {
+  if (canForward.value) tabs.goForward(props.state.id)
+  else if (pageCanForward.value) tabs.pageForward()
 }
 
 // ---------- 选择 ----------
@@ -866,14 +883,14 @@ function onKeydown(e: KeyboardEvent) {
   // 弹窗栈非空时底下窗格快捷键一律不动作（含 Esc 的清选区分支：Esc 只归最上层弹窗）
   if (hasOpenModal()) return
   if (inEditable()) return
-  // Alt+←/→/↑：后退 / 前进 / 上级
+  // Alt+←/→/↑：后退 / 前进 / 上级（后退 / 前进与横幅按钮走同一条线）
   if (e.altKey) {
     if (e.key === 'ArrowLeft') {
       e.preventDefault()
-      tabs.goBack(props.state.id)
+      back()
     } else if (e.key === 'ArrowRight') {
       e.preventDefault()
-      tabs.goForward(props.state.id)
+      forward()
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       tabs.goUp(props.state.id)
@@ -951,10 +968,10 @@ const chrome: PaneChrome = {
     return props.tabId
   },
   get canBack() {
-    return canBack.value
+    return pageCanBack.value || canBack.value
   },
   get canForward() {
-    return canForward.value
+    return canForward.value || pageCanForward.value
   },
   get canPaste() {
     return canPaste.value
@@ -962,8 +979,8 @@ const chrome: PaneChrome = {
   refresh: () => void load(),
   navigate,
   dropTo: onBreadcrumbDrop,
-  back: () => tabs.goBack(props.state.id),
-  forward: () => tabs.goForward(props.state.id),
+  back,
+  forward,
   up: () => tabs.goUp(props.state.id),
   setSearch: (q) => tabs.setSearch(props.state.id, q),
   newFolder,

@@ -122,6 +122,18 @@
   color: color-mix(in srgb, var(--color-base-content) 40%, transparent);
 }
 
+/* 地址框（横幅第 2 行那个浅底圆角条）：文件页的面包屑与功能页的页头共用——所有页面同一个位置、
+   同一个宽度、同一个高度，里面装的东西不同而已 */
+@utility crumb-bar {
+  display: flex;
+  height: 1.75rem;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--color-base-content) 3%, transparent);
+}
+
 /* ============ 组件类 ============ */
 @layer components {
   /* 玻璃卡面：不用 @utility（曾与 daisyUI 的 .glass 同名互相覆盖，多段名也不会生成） */

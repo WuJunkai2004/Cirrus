@@ -8,5 +8,15 @@ export const useUiStore = defineStore('ui', {
   state: () => ({
     /** 全屏「已退出」：退出程序后置位，界面不再与后端交互 */
     exited: false,
+    /**
+     * 功能页的「刷新」信号：横幅上的刷新按钮每按一次 +1，各功能页盯着它重新拉数据
+     * （文件页的刷新走窗格自己的 PaneChrome::refresh，不经过这里）
+     */
+    viewRefresh: 0,
   }),
+  actions: {
+    refreshView() {
+      this.viewRefresh += 1
+    },
+  },
 })

@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RefreshCw, Trash2, Undo2 } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Trash2, Undo2 } from 'lucide-vue-next'
 import { recycleApi } from '../../api/recycle'
 import type { RecycleItem } from '../../api/types'
 import { useContextMenuStore } from '../../stores/context'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useTabsStore } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
+import { useUiStore } from '../../stores/ui'
 import { formatBytes, formatShortTime } from '../../utils/format'
 import { menuItem } from '../../utils/menu'
 import { hasOpenModal } from '../common/modalStack'
@@ -16,6 +17,7 @@ const ctx = useContextMenuStore()
 const dialogs = useDialogsStore()
 const tabs = useTabsStore()
 const toast = useToastStore()
+const ui = useUiStore()
 
 const items = ref<RecycleItem[]>([])
 /** 下一页游标；null = 没有更多页 */
@@ -70,6 +72,12 @@ async function load() {
 function reload() {
   void load()
 }
+
+/** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：每按一次重新拉一遍 */
+watch(
+  () => ui.viewRefresh,
+  () => void load(),
+)
 
 /** 追加下一页 */
 async function loadMore() {
@@ -227,8 +235,8 @@ function onKeydown(e: KeyboardEvent) {
     <!-- 页头（横幅第 2 行）：图标 + 标题 + 数量胶囊 + 已选数量 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-        <Trash2 :size="17" class="shrink-0 text-primary" />
-        <h2 class="shrink-0 whitespace-nowrap text-sm font-semibold">回收站</h2>
+        <Trash2 :size="13" class="shrink-0 opacity-60" />
+        <h2 class="shrink-0 whitespace-nowrap text-[13px] font-medium">回收站</h2>
         <span
           v-if="items.length"
           class="whitespace-nowrap rounded-full bg-base-content/5 px-2 py-0.5 text-xs text-dim tabular-nums"
@@ -244,7 +252,7 @@ function onKeydown(e: KeyboardEvent) {
       </div>
     </Teleport>
 
-    <!-- 命令栏（横幅第 3 行）：还原 / 彻底删除 / 刷新 -->
+    <!-- 命令栏（横幅第 3 行）：还原 / 彻底删除（刷新在横幅第 2 行的导航按钮里，所有页面同一组） -->
     <Teleport to="[data-view-command-slot]">
       <button class="cb-btn" title="还原" :disabled="!selection.length" @click="restoreSelection">
         <Undo2 :size="15" />
@@ -253,11 +261,6 @@ function onKeydown(e: KeyboardEvent) {
       <button class="cb-btn" title="彻底删除" :disabled="!selection.length" @click="confirmDeleteSelection">
         <Trash2 :size="15" />
         <span class="cb-label">彻底删除</span>
-      </button>
-      <div class="cb-sep" />
-      <button class="cb-btn" title="刷新" @click="reload">
-        <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
-        <span class="cb-label">刷新</span>
       </button>
     </Teleport>
 
@@ -362,15 +365,6 @@ function onKeydown(e: KeyboardEvent) {
 </template>
 
 <style scoped>
-.recycle-spinning {
-  animation: recycle-spin 1s linear infinite;
-}
-@keyframes recycle-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* 表格列模板：列头 / 行 / 骨架共用同一套，保证四列左右边缘对齐。
    列间距 16px：「大小」右对齐、「删除时间」左对齐，两个列头之间才不至于挤成一句 */
 .recycle-grid {

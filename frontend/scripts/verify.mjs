@@ -323,6 +323,51 @@ results.sidebarDragRestored = Math.abs(a2.w - 220) <= 0.5
 results.sidebarDragPersistBack =
   (await page.evaluate(() => localStorage.getItem('cirrus.sidebarWidth'))) === '220'
 
+// 8.3 护栏：导航按钮（后退 / 前进 / 上级 / 刷新）在所有页面同一组、同一位置。
+// 功能页上：上级恒禁用；后退回到来之前的文件页（目录原样）；前进再回去；刷新让当前页重新拉数据
+const navState = () =>
+  page.evaluate(() => {
+    const btns = ['后退', '前进', '上级目录', '刷新'].map((t) =>
+      document.querySelector(`[data-header-row] button[title="${t}"]`),
+    )
+    return {
+      all: btns.every((b) => !!b),
+      state: btns.map((b) => (b ? (b.disabled ? '禁用' : '可用') : '缺失')).join(' '),
+      // 第一个按钮的左缘：功能页与文件页必须落在同一位置
+      x: btns[0] ? Math.round(btns[0].getBoundingClientRect().x) : null,
+    }
+  })
+const clickNav = (title) =>
+  page.evaluate((t) => document.querySelector(`[data-header-row] button[title="${t}"]`)?.click(), title)
+const filesNav = await navState()
+await page.evaluate(() => document.querySelector('aside nav button[title="图片"]')?.click())
+await new Promise((r) => setTimeout(r, 900))
+const gNav = await navState()
+let galleryHits = 0
+const countGallery = (r) => {
+  if (r.url().includes('/api/gallery')) galleryHits += 1
+}
+page.on('request', countGallery)
+await clickNav('刷新')
+await new Promise((r) => setTimeout(r, 900))
+page.off('request', countGallery)
+await clickNav('后退')
+await new Promise((r) => setTimeout(r, 900))
+const backOk = (await bannerRowsOf()) === 3 && (await crumbsOf()) === '根目录'
+await clickNav('前进')
+await new Promise((r) => setTimeout(r, 900))
+const fwdOk = await page.evaluate(() => !!document.querySelector('[data-view-command-slot] .gallery-seg-item'))
+results.navButtons = {
+  group: filesNav.all && gNav.all && gNav.state === '可用 禁用 禁用 可用' && gNav.x !== null && gNav.x === filesNav.x,
+  refresh: galleryHits >= 1,
+  back: backOk,
+  forward: fwdOk,
+}
+await page.evaluate(() => {
+  document.querySelector('aside nav button[title="个人云"]')?.click()
+})
+await new Promise((r) => setTimeout(r, 600))
+
 // 9–17. 回归九节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
 // 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 账号管理 + 远程访问设置 +
 // 远程会话隐藏本机入口（未设 CIRRUS_VERIFY_REMOTE_BASE 时该节跳过、零计数）
@@ -386,6 +431,10 @@ const failed =
   !results.sidebarDragPersist ||
   !results.sidebarDragRestored ||
   !results.sidebarDragPersistBack ||
+  !results.navButtons?.group ||
+  !results.navButtons?.refresh ||
+  !results.navButtons?.back ||
+  !results.navButtons?.forward ||
   results.pickerChecks.failed > 0 ||
   results.pinsChecks.failed > 0 ||
   results.transferChecks.failed > 0 ||

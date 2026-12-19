@@ -11,6 +11,7 @@ import {
   Settings as SettingsIcon,
   UserRound,
 } from 'lucide-vue-next'
+import { useUiStore } from '../../stores/ui'
 import GeneralPanel from '../settings/GeneralPanel.vue'
 import AppearancePanel from '../settings/AppearancePanel.vue'
 import AccountPanel from '../settings/AccountPanel.vue'
@@ -40,6 +41,7 @@ const PANELS_RIGHT: PanelLink[] = [
 ]
 
 const scroller = ref<HTMLElement | null>(null)
+const ui = useUiStore()
 
 /** 把对应面板平滑滚到滚动区顶部（面板上方 8px 由 scroll-margin-top 留出） */
 function scrollToGroup(group: string) {
@@ -53,8 +55,8 @@ function scrollToGroup(group: string) {
   <!-- 页头（横幅第 2 行）：图标 + 标题（目标先于本组件挂载、已存在） -->
   <Teleport to="[data-view-header-slot]">
     <div class="flex min-w-0 flex-1 items-center gap-2">
-      <SettingsIcon :size="16" class="shrink-0 text-primary" />
-      <span class="text-sm font-semibold">设置</span>
+      <SettingsIcon :size="13" class="shrink-0 opacity-60" />
+      <span class="text-[13px] font-medium">设置</span>
     </div>
   </Teleport>
 
@@ -86,7 +88,8 @@ function scrollToGroup(group: string) {
   <!-- 两列面板，整个区域一起滚动（页头在横幅里不动）；内容区窄于 56rem 折成一列 -->
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <div ref="scroller" class="@container min-h-0 flex-1 overflow-y-auto">
-      <div class="grid grid-cols-1 items-start gap-2 p-2 @3xl:grid-cols-2">
+      <!-- 横幅第 2 行的刷新按钮：给网格换 key，七个面板整体重新挂载、重新拉数据（滚动区不动） -->
+      <div :key="ui.viewRefresh" class="grid grid-cols-1 items-start gap-2 p-2 @3xl:grid-cols-2">
         <div class="flex flex-col gap-2">
           <GeneralPanel />
           <AppearancePanel />

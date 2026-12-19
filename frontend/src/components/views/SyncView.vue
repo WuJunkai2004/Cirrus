@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { FolderSync, Play, Plus } from 'lucide-vue-next'
 import type { SyncPlan, SyncTaskView } from '../../api/types'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useSyncTasksStore } from '../../stores/syncTasks'
 import { useToastStore } from '../../stores/toast'
+import { useUiStore } from '../../stores/ui'
 import GlassModal from '../common/GlassModal.vue'
 import SyncPlanPreview from '../sync/SyncPlanPreview.vue'
 import SyncTaskCard from '../sync/SyncTaskCard.vue'
@@ -13,6 +14,13 @@ import SyncTaskEditor from '../sync/SyncTaskEditor.vue'
 const store = useSyncTasksStore()
 const dialogs = useDialogsStore()
 const toast = useToastStore()
+const ui = useUiStore()
+
+/** 横幅第 2 行的刷新按钮（所有页面同一组导航按钮）：每按一次重新拉一遍任务列表 */
+watch(
+  () => ui.viewRefresh,
+  () => void store.load(),
+)
 
 /** null = 新建 */
 const editing = ref<SyncTaskView | null>(null)
@@ -87,8 +95,8 @@ async function executePreview() {
     <!-- 页头（横幅第 2 行）：图标 + 标题 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2">
-        <FolderSync :size="16" class="shrink-0 text-primary" />
-        <h2 class="text-sm font-semibold">同步任务</h2>
+        <FolderSync :size="13" class="shrink-0 opacity-60" />
+        <h2 class="text-[13px] font-medium">同步任务</h2>
       </div>
     </Teleport>
 
