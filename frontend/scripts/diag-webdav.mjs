@@ -16,12 +16,15 @@
 // 前置：调试服务运行在 CIRRUS_API（默认 http://127.0.0.1:13900）且已登录 139；WebDAV 地址
 // 是 <API>/dav。结束时把 enabled 恢复成开始时的值，并删除临时账号。限速段会把 127.0.0.1 对
 // WebDAV 认证封 10 分钟，因此刻意排在所有需要正确密码的用例之后。
-import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import { networkInterfaces } from 'node:os'
+import { join } from 'node:path'
 
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
 const BASE = `${API}/dav`
+// 用户实例的配置文件（「密码没有明文落盘」检查用）：目录与后端一致——CIRRUS_CONFIG_DIR，没设则 %APPDATA%\cirrus
+const CONFIG_TOML = join(process.env.CIRRUS_CONFIG_DIR ?? join(process.env.APPDATA, 'cirrus'), 'config.toml')
 const mainPort = Number(new URL(API).port)
 const TS = Date.now().toString(36)
 // 云端临时目录：专用测试目录 /cirrus-test/ 下的一个目录，当临时账号的根目录（云盘路径）
@@ -239,7 +242,7 @@ try {
 
   const r4 = await update({ enabled: true })
   check('开启成功', r4.status === 200 && r4.json?.enabled === true, `${r4.status} ${JSON.stringify(r4.json)}`)
-  check('密码没有明文落盘', !/password\s*=/.test(execSync(`type "%APPDATA%\\cirrus\\config.toml"`, { encoding: 'utf8' }).replace(/password_hash/g, '')))
+  check('密码没有明文落盘', !/password\s*=/.test(readFileSync(CONFIG_TOML, 'utf8').replace(/password_hash/g, '')))
 
   // ---------- B. 认证 ----------
   console.log('\n[B 认证]')
