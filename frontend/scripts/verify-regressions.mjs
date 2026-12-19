@@ -2791,22 +2791,27 @@ async function remoteSection(browser, check, errors) {
     const fake = installFakeRemote(page)
 
     // 「网络」面板（data-settings-group="network"）快照。
-    // 白名单读两个标签输入框（data-tag-input）里的胶囊（data-tag 原文）；错误框按
-    // .text-error 找（TagInput 的 hover:text-error 是完整 token，不会被误匹配）。
+    // 白名单读新编辑器（data-whitelist）里的表行（data-type / data-value）；错误框按
+    // .text-error 找（编辑器里 hover:text-error 是完整 token，不会被误匹配）。
     const panelOf = () =>
       page.evaluate(() => {
         const net = document.querySelector('[data-settings-group="network"]')
         if (!net) return null
-        const tags = (name) =>
-          [...net.querySelectorAll(`[data-tag-input="${name}"] [data-tag]`)].map((el) =>
-            el.getAttribute('data-tag'),
-          )
+        const wl = net.querySelector('[data-whitelist]')
         return {
           enabled: net.querySelector('input[type="checkbox"]')?.checked ?? null,
+          busy: net.querySelector('input[type="checkbox"]')?.disabled ?? null,
           radios: net.querySelectorAll('input[type="radio"]').length,
-          tagInputs: net.querySelectorAll('[data-tag-input]').length,
-          ips: tags('ips'),
-          hosts: tags('hosts'),
+          hasWhitelist: !!wl,
+          rows: wl
+            ? [...wl.querySelectorAll('[data-whitelist-row]')].map((el) => ({
+                type: el.getAttribute('data-type'),
+                value: el.getAttribute('data-value'),
+              }))
+            : null,
+          addDisabled: wl?.querySelector('[data-whitelist-add]')?.disabled ?? null,
+          hasClear: !!wl?.querySelector('[data-whitelist-clear]'),
+          inputValue: wl?.querySelector('[data-whitelist-input]')?.value ?? null,
           check: !!net.querySelector('div.relative > svg'),
           errorText: net.querySelector('.text-error')?.textContent.trim() ?? '',
           saveBtns: [...document.querySelectorAll('button')].filter(
@@ -2826,44 +2831,39 @@ async function remoteSection(browser, check, errors) {
       })
     }
 
-    // 设置面板内控件：标签框先点掉所有 × 清空，再走组件的真实交互添加条目（传空串就是只清空）。
-    // 注意 input.value 赋值会被浏览器消毒剥掉换行，多行文本必须走 paste 路径（组件在
-    // paste 事件里拦住拆分）；不含分隔符的值走键入路径（派发 input，尾随逗号触发提交）。
-    // 点掉 × 之后等一拍再输入：emit 的更新要等 Vue 刷一轮才变回 props，同一拍里组件看到的
-    // 还是旧列表，会把刚删掉的条目又拼回去。
-    // 密码框派发 change（新版按失焦 / 回车提交，change 才触发 PUT）。
-    async function fillCard({ ips = null, hosts = null, password = null }) {
-      await page.evaluate(async (f) => {
-        const net = document.querySelector('[data-settings-group="network"]')
-        const fill = async (name, val) => {
-          const box = net.querySelector(`[data-tag-input="${name}"]`)
-          if (!box) return
-          for (const btn of [...box.querySelectorAll('[data-tag-remove]')]) btn.click()
-          await new Promise((r) => setTimeout(r, 0))
-          if (val === '') return
-          const add = box.querySelector('[data-tag-add]')
-          if (/[,;\s]/.test(val)) {
-            // 多行 / 逗号分隔：模拟一次真实粘贴（组件在 paste 里整批拆分提交）
-            const dt = new DataTransfer()
-            dt.setData('text/plain', val)
-            add.dispatchEvent(
-              new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
-            )
-          } else {
-            // 单条：等价于键入文本后敲一个分隔符
-            add.value = `${val},`
-            add.dispatchEvent(new Event('input', { bubbles: true }))
-          }
-        }
-        if (f.ips !== null) await fill('ips', f.ips)
-        if (f.hosts !== null) await fill('hosts', f.hosts)
-        if (f.password !== null) {
-          const el = net.querySelector('input[type="password"]')
-          el.value = f.password
-          el.dispatchEvent(new Event('input', { bubbles: true }))
-          el.dispatchEvent(new Event('change', { bubbles: true }))
-        }
-      }, { ips, hosts, password })
+    // 等在途 PUT 结束：保存期间整卡禁用（开关与白名单编辑器共用同一个 saving 状态）
+    const waitIdle = () => waitFor(panelOf, (c) => c.busy === false, '保存完成（开关恢复可点）')
+
+    // 白名单添加栏：点入焦点后真实键入；commit=false 只键入不提交（测清除 × / 「添加」按钮）
+    async function whitelistType(text, { commit = true } = {}) {
+      await waitIdle()
+      await page.click('[data-whitelist-input]')
+      await page.keyboard.type(text)
+      if (commit) await page.keyboard.press('Enter')
+    }
+
+    // 多行 / 逗号分隔文本：模拟一次真实粘贴（编辑器在 paste 事件里拦住整批拆分）。
+    // 注意 input.value 赋值会被浏览器剥掉换行，多行文本必须走 paste 路径。
+    async function whitelistPaste(text) {
+      await waitIdle()
+      await page.evaluate((t) => {
+        const input = document.querySelector('[data-whitelist-input]')
+        const dt = new DataTransfer()
+        dt.setData('text/plain', t)
+        input.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+        )
+      }, text)
+    }
+
+    // 点指定表行的删除 ×（走编辑器的真实交互）
+    async function removeRow(value) {
+      await waitIdle()
+      await page.evaluate((v) => {
+        const row = document.querySelector(`[data-whitelist] [data-whitelist-row][data-value="${v}"]`)
+        if (!row) throw new Error(`找不到表行：${v}`)
+        row.querySelector('[data-whitelist-remove]').click()
+      }, value)
     }
 
     // 等面板里出现指定文案（错误框 / 提醒条）
@@ -2916,12 +2916,13 @@ async function remoteSection(browser, check, errors) {
       await openSettings('网络面板出现')
       const c1 = await panelOf()
       hit(
-        'R1 网络面板初始形态：开关关、两个标签输入框（初始两条列表为空）、密码框无对勾、无明文提醒、无保存按钮、没有监听单选',
+        'R1 网络面板初始形态：开关关、白名单一块表（没有 [data-whitelist-row]）、空输入「添加」禁用且无清除 ×、密码框无对勾、无明文提醒、无保存按钮、没有监听单选',
         c1.enabled === false &&
           c1.radios === 0 &&
-          c1.tagInputs === 2 &&
-          c1.ips.length === 0 &&
-          c1.hosts.length === 0 &&
+          c1.hasWhitelist === true &&
+          c1.rows.length === 0 &&
+          c1.addDisabled === true &&
+          c1.hasClear === false &&
           !c1.check &&
           !c1.plainWarn &&
           !c1.proxyHint &&
@@ -2959,18 +2960,21 @@ async function remoteSection(browser, check, errors) {
         JSON.stringify({ st: st3, put: fake.puts[1] }),
       )
 
-      // 填白名单域名：即存成功，后端与胶囊一致
-      await fillCard({ hosts: 'cirrus.example.com' })
+      // 白名单添加栏键入域名 + 回车提交（输入 + 回车添加）：即存成功，host 行出现
+      await whitelistType('cirrus.example.com')
       await waitLastPut((p) => p.allowed_hosts.join() === 'cirrus.example.com', '域名的即存 PUT 到达')
-      await waitFor(panelOf, (c) => c.hosts.join() === 'cirrus.example.com', '域名胶囊出现')
+      const r4 = await waitFor(panelOf, (c) => c.rows.length === 1, '域名行出现')
       const st4 = await backendState()
       hit(
-        'R4 白名单域名即存：后端 allowed_hosts 与胶囊一致、请求体是数组、到此恰好三笔 PUT',
-        st4.allowed_hosts.join() === 'cirrus.example.com' &&
-          st4.enabled === false &&
+        'R4 输入 + 回车添加域名（自动判型进 allowed_hosts）：行 data-type=host、后端与行一致、请求体是数组、到此恰好三笔 PUT',
+        r4.rows.length === 1 &&
+          r4.rows[0].type === 'host' &&
+          r4.rows[0].value === 'cirrus.example.com' &&
+          st4.allowed_hosts.join() === 'cirrus.example.com' &&
+          st4.allowed_ips.length === 0 &&
           fake.puts.length === 3 &&
           Array.isArray(fake.puts[2].allowed_hosts),
-        JSON.stringify({ st: st4, put: fake.puts[2] }),
+        JSON.stringify({ st: st4, put: fake.puts[2], ui: r4.rows }),
       )
 
       // 勾「允许远程连接」即存：开启成功，明文 HTTP 提醒出现
@@ -2983,43 +2987,53 @@ async function remoteSection(browser, check, errors) {
         JSON.stringify({ st: st5 }),
       )
 
-      // 白名单 IP 填非法值：被拒，错误显示、胶囊回弹（重新 GET 后服务端状态覆盖本地）
-      await fillCard({ ips: '999.1.1.1' })
+      // 白名单键入非法 IP：形状像 IP（四段数字）→ 判型归 IP、进 allowed_ips，被假后端拒绝
+      await whitelistType('999.1.1.1')
       await waitPanelText('白名单 IP 含无效项')
-      const b6 = await waitFor(panelOf, (c) => c.ips.length === 0, '非法 IP 胶囊回弹')
+      const b6 = await waitFor(panelOf, (c) => c.rows.length === 1, '非法 IP 行回弹')
       const st6 = await backendState()
       hit(
-        'R6 非法 IP 被拒：错误显示在面板里、胶囊回弹为空、后端白名单 IP 仍为空',
-        b6.ips.length === 0 &&
+        'R6 非法 IP 被拒（999.1.1.1 判型归 IP）：错误显示在面板里、行回弹只剩域名行、后端白名单 IP 仍为空',
+        b6.rows.length === 1 &&
+          b6.rows[0].type === 'host' &&
           b6.errorText.includes('白名单 IP 含无效项') &&
           st6.allowed_ips.length === 0,
         JSON.stringify({ st: st6, ui: b6 }),
       )
 
-      // 清空白名单（保持启用）：域名清空被拒（需要至少一项），错误显示在面板里
-      await fillCard({ ips: '', hosts: '' })
+      // 删除 × 删掉唯一的域名行（保持启用）：空白名单被拒，行回弹、后端不变
+      await removeRow('cirrus.example.com')
       await waitPanelText('允许远程连接需要至少一项 IP 或域名白名单')
       const st7 = await backendState()
+      const r7 = await waitFor(panelOf, (c) => c.rows.length === 1, '域名行回弹')
       hit(
-        'R7 空白名单启用被拒：错误显示在面板里、后端 enabled 与域名白名单不变',
-        st7.enabled === true && st7.allowed_hosts.join() === 'cirrus.example.com',
-        JSON.stringify(st7),
+        'R7 删除 × 删唯一域名（启用中被拒）：错误显示在面板里、行回弹、后端域名白名单不变',
+        r7.rows.length === 1 &&
+          r7.rows[0].value === 'cirrus.example.com' &&
+          st7.enabled === true &&
+          st7.allowed_hosts.join() === 'cirrus.example.com',
+        JSON.stringify({ st: st7, ui: r7.rows }),
       )
 
-      // 填一条合法 IP：即存成功；重进设置页后白名单回显成胶囊
-      await fillCard({ ips: '203.0.113.7' })
-      await waitLastPut((p) => p.allowed_ips.join() === '203.0.113.7', 'IP 的即存 PUT 到达')
-      await waitFor(panelOf, (c) => c.ips.join() === '203.0.113.7', 'IP 胶囊出现')
+      // 「添加」按钮提交：键入合法 IP 不回车（清除 × 出现、按钮可点）→ 点按钮即存
+      await whitelistType('203.0.113.7', { commit: false })
+      const r8pre = await panelOf()
+      await page.click('[data-whitelist-add]')
+      await waitLastPut((p) => p.allowed_ips.join() === '203.0.113.7', '「添加」按钮的即存 PUT 到达')
+      const r8 = await waitFor(
+        panelOf,
+        (c) => c.rows.some((r) => r.type === 'ip' && r.value === '203.0.113.7'),
+        'IP 行出现',
+      )
       const st8 = await backendState()
-      await reopenSettings()
-      const c8 = await panelOf()
       hit(
-        'R8 合法 IP 即存成功：IP 入白名单、明文 HTTP 提醒仍在、重进设置页后回显成胶囊',
-        st8.allowed_ips.join() === '203.0.113.7' &&
-          st8.enabled === true &&
-          c8.plainWarn &&
-          c8.ips.join() === '203.0.113.7',
-        JSON.stringify({ st: st8, ips: c8.ips }),
+        'R8 「添加」按钮提交合法 IP：键入期间清除 × 出现、按钮可点；提交后行（data-type=ip）与请求体一致，域名行保留',
+        r8pre.hasClear === true &&
+          r8pre.addDisabled === false &&
+          st8.allowed_ips.join() === '203.0.113.7' &&
+          r8.rows.some((r) => r.type === 'ip' && r.value === '203.0.113.7') &&
+          r8.rows.some((r) => r.type === 'host' && r.value === 'cirrus.example.com'),
+        JSON.stringify({ st: st8, put: fake.puts[fake.puts.length - 1], ui: r8.rows, pre: r8pre }),
       )
 
       // 取消启用：即存成功，明文提醒消失；重进设置页开关保持关闭
@@ -3034,111 +3048,114 @@ async function remoteSection(browser, check, errors) {
         JSON.stringify({ st: st9, after: { enabled: c9.enabled } }),
       )
 
-      // —— 标签输入框的行为（此时 enabled=false，即存的 PUT 不吃密码 / 白名单校验）——
+      // —— 白名单编辑器的行为（此时 enabled=false，即存的 PUT 不吃密码 / 白名单校验）——
 
-      // 粘贴多行 / 逗号分隔文本：一次加三条（一次 update:modelValue = 一次 PUT；
-      // 清空旧条目与粘贴是两次 PUT，串行后最后一次的体就是三条）
-      await fillCard({ ips: '203.0.113.7\n198.51.100.0/24, 10.0.0.1' })
+      // 清除 ×：键入不提交 → 点清除 → 输入框清空、「添加」回到禁用、清除 × 消失、没有发出请求
+      const putsBefore10 = fake.puts.length
+      await whitelistType('198.51.100.9', { commit: false })
+      const r10pre = await panelOf()
+      await page.click('[data-whitelist-clear]')
+      await waitIdle()
+      const r10 = await panelOf()
+      hit(
+        'R10 清除 ×：键入后出现、点了清空输入框并保持「添加」禁用、不发请求、表行不变',
+        r10pre.hasClear === true &&
+          r10pre.addDisabled === false &&
+          r10.inputValue === '' &&
+          r10.addDisabled === true &&
+          r10.hasClear === false &&
+          r10.rows.length === 2 &&
+          fake.puts.length === putsBefore10,
+        JSON.stringify({ pre: { clear: r10pre.hasClear }, after: r10, puts: fake.puts.length }),
+      )
+
+      // 多行 / 逗号分隔一次粘四条（IP 与域名混在一起）：自动判型分入两张表，对应一次 PUT
+      await whitelistPaste('desk\n203.0.113.52, 10.0.0.0/8\desk.example.com')
       await waitLastPut(
         (p) =>
-          Array.isArray(p.allowed_ips) &&
-          p.allowed_ips.join() === '203.0.113.7,198.51.100.0/24,10.0.0.1',
-        '三条的即存 PUT 到达',
+          p.allowed_ips.join() === '203.0.113.7,203.0.113.52,10.0.0.0/8' &&
+          p.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
+        '四条的即存 PUT 到达',
       )
-      const t10 = await waitFor(panelOf, (c) => c.ips.length === 3, '三条胶囊出现')
-      const put10 = fake.puts[fake.puts.length - 1]
+      const r11 = await waitFor(panelOf, (c) => c.rows.length === 6, '六行出现')
+      const expectedRows = [
+        { type: 'ip', value: '203.0.113.7' },
+        { type: 'ip', value: '203.0.113.52' },
+        { type: 'ip', value: '10.0.0.0/8' },
+        { type: 'host', value: 'cirrus.example.com' },
+        { type: 'host', value: 'desk' },
+        { type: 'host', value: 'desk.example.com' },
+      ]
+      const put11 = fake.puts[fake.puts.length - 1]
       hit(
-        'R10 标签输入框收多行 / 逗号分隔文本：一次加三条，顺序与原文一致，对应一次 PUT',
-        t10.ips.join() === '203.0.113.7,198.51.100.0/24,10.0.0.1' &&
-          Array.isArray(put10.allowed_ips) &&
-          put10.allowed_ips.join() === '203.0.113.7,198.51.100.0/24,10.0.0.1',
-        JSON.stringify({ ui: t10.ips, put: put10.allowed_ips }),
+        'R11 多行粘贴一次加四条 + 类型自动判定：一条 PUT、先全部 IP 再全部域名、顺序与原文一致',
+        JSON.stringify(r11.rows) === JSON.stringify(expectedRows) &&
+          Array.isArray(put11.allowed_ips) &&
+          Array.isArray(put11.allowed_hosts) &&
+          put11.allowed_ips.join() === '203.0.113.7,203.0.113.52,10.0.0.0/8' &&
+          put11.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
+        JSON.stringify({ ui: r11.rows, put: put11 }),
       )
 
-      // 重复条目只留一条（域名大小写不同也算重复）；即存回读后按服务端小写化显示
-      await fillCard({ hosts: 'Loop.example.com, loop.EXAMPLE.com\napps.example.com, apps.example.com' })
-      const t11 = await waitFor(
-        panelOf,
-        (c) => c.hosts.length === 2 && c.hosts.join() === 'loop.example.com,apps.example.com',
-        '域名去重回读',
-      )
+      // 去重：粘贴的条目与已有条目完全重复 / 只差大小写 → 一条都不加、不发请求
+      const putsBefore12 = fake.puts.length
+      await whitelistPaste('WUDESKTOP, 203.0.113.7\n10.0.0.0/8')
+      await waitIdle()
+      const r12 = await panelOf()
       hit(
-        'R11 标签输入框去重：完全重复与大小写不同都只留一条，回读按服务端小写化显示',
-        t11.hosts.join() === 'loop.example.com,apps.example.com' && t11.ips.length === 3,
-        JSON.stringify(t11),
+        'R12 去重：完全重复与大小写不同都不再加、不发请求、表保持六行',
+        r12.rows.length === 6 && fake.puts.length === putsBefore12 && r12.inputValue === '',
+        JSON.stringify({ ui: r12.rows, puts: fake.puts.length }),
       )
 
-      // 添加框为空时退格删最后一条（真实键盘事件）
-      await page.focus('[data-tag-input="ips"] [data-tag-add]')
-      await page.keyboard.press('Backspace')
-      const t12 = await waitFor(panelOf, (c) => c.ips.length === 2, '退格删一条')
+      // 行 × 删除（成功路径）：删 203.0.113.7 → 其余五行保留，后端与表行一致
+      await removeRow('203.0.113.7')
+      await waitLastPut((p) => p.allowed_ips.join() === '203.0.113.52,10.0.0.0/8', '删除的即存 PUT 到达')
+      const r13 = await waitFor(panelOf, (c) => c.rows.length === 5, '行数减一')
+      const st13 = await backendState()
       hit(
-        'R12 添加框为空按退格：删掉最后一条（10.0.0.1）',
-        t12.ips.join() === '203.0.113.7,198.51.100.0/24',
-        JSON.stringify(t12),
+        'R13 点行尾删除 ×：只删那一条（203.0.113.7），其余保留',
+        r13.rows.length === 5 &&
+          !r13.rows.some((r) => r.value === '203.0.113.7') &&
+          st13.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
+          st13.allowed_hosts.length === 3,
+        JSON.stringify({ st: st13, ui: r13.rows }),
       )
 
-      // × 删指定的一条（其余不动）
-      await page.evaluate(() => {
-        const capsule = [...document.querySelectorAll('[data-tag-input="ips"] [data-tag]')].find(
-          (el) => el.getAttribute('data-tag') === '203.0.113.7',
-        )
-        if (!capsule) throw new Error('找不到胶囊 203.0.113.7')
-        capsule.querySelector('[data-tag-remove]').click()
-      })
-      const t13 = await waitFor(panelOf, (c) => c.ips.length === 1, '× 删一条')
-      hit(
-        'R13 点胶囊上的 ×：只删那一条（203.0.113.7），其余保留',
-        t13.ips.join() === '198.51.100.0/24',
-        JSON.stringify(t13),
-      )
-
-      // 最后一次即存 PUT：请求体里 allowed_ips / allowed_hosts 必须是数组，内容与胶囊一致、enabled 跟随开关
+      // 最后一次即存 PUT：请求体里 allowed_ips / allowed_hosts 必须是数组，内容与表行一致、enabled 跟随开关
       await waitLastPut(
         (p) =>
           p.enabled === false &&
-          p.allowed_ips.join() === '198.51.100.0/24' &&
-          p.allowed_hosts.join() === 'loop.example.com,apps.example.com',
+          p.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
+          p.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
         '最后一次即存 PUT 到达',
       )
       const lastPut = fake.puts[fake.puts.length - 1]
       hit(
-        'R14 即存请求体：allowed_ips / allowed_hosts 是数组、enabled=false、内容与胶囊一致',
+        'R14 即存请求体：allowed_ips / allowed_hosts 是数组、enabled=false、内容与表行一致',
         Array.isArray(lastPut.allowed_ips) &&
           Array.isArray(lastPut.allowed_hosts) &&
           lastPut.enabled === false &&
-          lastPut.allowed_ips.join() === '198.51.100.0/24' &&
-          lastPut.allowed_hosts.join() === 'loop.example.com,apps.example.com',
+          lastPut.allowed_ips.join() === '203.0.113.52,10.0.0.0/8' &&
+          lastPut.allowed_hosts.join() === 'cirrus.example.com,desk,desk.example.com',
         JSON.stringify(lastPut),
       )
 
-      // 切走再切回设置页：已有条目回显成胶囊，与后端状态一致
+      // 切走再切回设置页：表行回显（先 IP 后域名）与后端状态一致
       await reopenSettings()
       const t15 = await panelOf()
       hit(
-        'R15 保存后切走再切回设置页：已有条目回显成胶囊，与后端状态一致',
-        t15.tagInputs === 2 &&
-          t15.ips.join() === '198.51.100.0/24' &&
-          t15.hosts.join() === 'loop.example.com,apps.example.com',
+        'R15 保存后切走再切回设置页：表行回显与后端状态一致',
+        t15.hasWhitelist &&
+          JSON.stringify(t15.rows) ===
+            JSON.stringify([
+              { type: 'ip', value: '203.0.113.52' },
+              { type: 'ip', value: '10.0.0.0/8' },
+              { type: 'host', value: 'cirrus.example.com' },
+              { type: 'host', value: 'desk' },
+              { type: 'host', value: 'desk.example.com' },
+            ]),
         JSON.stringify(t15),
-      )
-
-      // 「添加」按钮提交：输入框设值（不带尾随分隔符）+ input 事件 → 点 data-tag-commit
-      await page.evaluate(() => {
-        const box = document.querySelector('[data-tag-input="ips"]')
-        const add = box?.querySelector('[data-tag-add]')
-        const commit = box?.querySelector('[data-tag-commit]')
-        if (!add || !commit) throw new Error('找不到标签输入框的「添加」按钮')
-        add.value = '10.0.0.5'
-        add.dispatchEvent(new Event('input', { bubbles: true }))
-        commit.click()
-      })
-      await waitLastPut((p) => p.allowed_ips.join() === '198.51.100.0/24,10.0.0.5', '「添加」按钮的即存 PUT 到达')
-      const t16 = await waitFor(panelOf, (c) => c.ips.join() === '198.51.100.0/24,10.0.0.5', '「添加」按钮提交的胶囊出现')
-      hit(
-        'R16 白名单「添加」按钮提交：设值 + 点按钮即存，胶囊与 PUT 请求体一致',
-        t16.ips.join() === '198.51.100.0/24,10.0.0.5',
-        JSON.stringify(t16.ips),
       )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))

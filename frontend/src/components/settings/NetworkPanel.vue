@@ -5,11 +5,11 @@ import { systemApi } from '../../api/system'
 import type { RemoteSetRequest, RemoteStatus } from '../../api/types'
 import SettingsPanel from './SettingsPanel.vue'
 import SettingsRow from './SettingsRow.vue'
-import TagInput from '../common/TagInput.vue'
+import WhitelistEditor from './WhitelistEditor.vue'
 
 const remote = ref<RemoteStatus | null>(null)
 const loading = ref(true)
-/** 有请求在途：只用于禁用「允许远程连接」开关（换绑请求慢，避免重入） */
+/** 有请求在途：禁用「允许远程连接」开关与白名单编辑器（避免重入） */
 const saving = ref(false)
 const enabled = ref(false)
 const ips = ref<string[]>([])
@@ -21,7 +21,7 @@ const error = ref('')
 function adopt(r: RemoteStatus) {
   remote.value = r
   enabled.value = r.enabled
-  // 拷贝一份：TagInput 按不可变约定发新数组，不与后端返回共享引用
+  // 拷贝一份：白名单编辑器按不可变约定发新数组，不与后端返回共享引用
   ips.value = [...(r.allowed_ips ?? [])]
   hosts.value = [...(r.allowed_hosts ?? [])]
   password.value = ''
@@ -87,13 +87,10 @@ function setEnabled(v: boolean) {
   pushRemote()
 }
 
-function setIps(v: string[]) {
-  ips.value = v
-  pushRemote()
-}
-
-function setHosts(v: string[]) {
-  hosts.value = v
+/** 白名单一次增删同时改出两张新表：一次 pushRemote，只发一笔 PUT */
+function setWhitelist(v: { ips: string[]; hosts: string[] }) {
+  ips.value = v.ips
+  hosts.value = v.hosts
   pushRemote()
 }
 
@@ -135,21 +132,8 @@ function submitPasswordOnEnter(e: KeyboardEvent) {
           </div>
         </template>
       </SettingsRow>
-      <SettingsRow label="白名单 IP">
-        <TagInput
-          :model-value="ips"
-          data-tag-input="ips"
-          class="w-full max-w-md"
-          @update:model-value="setIps"
-        />
-      </SettingsRow>
-      <SettingsRow label="白名单域名">
-        <TagInput
-          :model-value="hosts"
-          data-tag-input="hosts"
-          class="w-full max-w-md"
-          @update:model-value="setHosts"
-        />
+      <SettingsRow label="白名单" stack>
+        <WhitelistEditor :ips="ips" :hosts="hosts" :disabled="saving" @change="setWhitelist" />
       </SettingsRow>
       <SettingsRow label="访问密码">
         <div class="relative w-56 max-w-full">
