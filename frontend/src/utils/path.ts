@@ -20,12 +20,15 @@ export function basename(p: string): string {
 
 /**
  * path 是否落在 root 之内（含 root 本身）。按 `/` 切段比较：`/相册` 不算包含 `/相册2`，
- * 尾斜杠不影响；root 为 `/`（或空）时恒真。云端路径保持绝对形态，不改写成相对路径。
+ * 尾斜杠不影响；root 为 `/`（或空）时除点段外恒真。云端路径保持绝对形态，不改写成相对路径。
+ * 任一段是 `.` / `..` 一律算出界（与后端 remote.rs::path_in_root 对齐）。
  */
 export function isInRoot(root: string, path: string): boolean {
   const r = (root || '/').split('/').filter(Boolean)
-  if (!r.length) return true
   const p = (path || '/').split('/').filter(Boolean)
+  if (r.some((s) => s === '.' || s === '..')) return false
+  if (p.some((s) => s === '.' || s === '..')) return false
+  if (!r.length) return true
   if (p.length < r.length) return false
   return r.every((seg, i) => p[i] === seg)
 }
