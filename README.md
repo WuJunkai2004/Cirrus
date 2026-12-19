@@ -1,11 +1,11 @@
 # Cirrus — 第三方中国移动云盘（139）Web 客户端
 
-本地运行的 139 云盘网页客户端：**Rust 后端**（[Cnotech/cloud139](https://github.com/Cnotech/cloud139)）+ **PWA 前端**（Win11 资源管理器交互 × zashboard 玻璃拟态视觉）。
+本地运行的 139 云盘网页客户端：**Rust 后端**（[Cnotech/cloud139](https://github.com/Cnotech/cloud139) 的 vendored 补丁版）+ **PWA 前端**（Win11 资源管理器交互 × zashboard 玻璃拟态视觉）。
 
-- 仅监听 `127.0.0.1`（安全上下文，浏览器剪贴板粘贴上传可用），数据不出本机
 - 单 exe 交付（前端产物经 rust-embed 嵌入）
+- 默认只监听 `127.0.0.1`；可在设置里开启「允许远程连接」（白名单 IP / 域名 + 独立访问密码）
 - 多标签页 + 任意递归分屏（左右/上下对开）、拖拽重排
-- 完整 PWA：`display_override: ["window-controls-overlay"]`（安装后标题栏与窗口控件融合，同 Win11 Explorer）、离线回退、可安装
+- 完整 PWA：`display_override: ["window-controls-overlay"]`（安装后标题栏与窗口控件融合，同 Win11 Explorer）、离线回退、可安装、自更新
 
 ## 快速开始
 
@@ -20,7 +20,7 @@
 ### 构建与运行
 
 ```bash
-# 前置：rustc ≥ 1.88（edition 2024）、Node ≥ 18
+# 前置：rustc ≥ 1.88（edition 2024）、Node ≥ 20.19（Vite 8 要求）
 npm --prefix frontend install
 npm --prefix frontend run build     # 产物 frontend/dist
 cargo build --release               # 单 exe：target/release/cirrus.exe
@@ -40,21 +40,39 @@ npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 
 | 模块 | 能力 |
 |---|---|
-| 文件 | 浏览（网格/列表、排序、过滤）、新建文件夹、重命名、移动、复制、删除（入回收站）、面包屑/历史导航 |
+| 文件 | 浏览（网格/列表、排序、过滤）、新建文件夹、重命名、移动、复制、删除（入回收站）、面包屑/历史导航、固定文件夹、颜色标签 |
 | 上传 | OS 拖拽（含整个文件夹递归）、Ctrl+V 粘贴文件、粘贴本地路径直读、按钮选择文件/目录；秒传与分片续传由库内置 |
-| 下载 | 任务式（单文件直下、目录自动打包 zip）、传输中心进度/取消 |
+| 下载 | 任务式（单文件直下、目录自动打包 zip）、传输中心进度/取消、下载到本机文件夹 |
 | 预览 | 图片（含缩略图缓存 ≤512px）、视频/音频（Range 流式可拖动）、文本 |
-| 同步 | 本地 ↔ 云端计划预览（dry-run）、执行与进度 |
-| 设置 | 明暗主题（跟随系统）、模糊强度、缩略图开关、缓存清理、账号登出 |
+| 图片 | 跨目录聚合的时间线视图，按修改时间倒序分月 |
+| 回收站 | 列出（游标翻页）/ 还原到原位置 / 彻底删除 |
+| 同步 | 本地 ↔ 云端计划预览（dry-run）、定时 / 文件夹监控、执行与进度 |
+| WebDAV | 把云盘暴露成 WebDAV（挂在主服务 `/dav`，没有独立端口），按账号认证与限定根文件夹 |
+| 账号 / 远程 | 全局账号（名字 + 密码 + 根文件夹 + 一组权限）、「允许远程连接」（IP / 域名白名单 + 访问密码），远程会话按权限与根受限 |
+| 设置 | 明暗主题（跟随系统）、模糊强度、缩略图开关、缓存清理、开机自启、账号登出 |
+| 桌面集成 | 系统托盘、单实例、开机自启、PWA 安装与自更新 |
 
-> cloud139 库当前仅支持**个人云**；搜索/分享/相册/家庭云/回收站还原等协议能力库未实现，故本客户端暂不提供。
+> cloud139 库当前仅支持**个人云**；搜索/分享/家庭云等协议能力上游未提供，本客户端不做。回收站能力来自 `vendor/cloud139` 的本地补丁（上游未实现，见 `vendor/cloud139/README.md`）。
+
+## 安全边界
+
+- 主服务默认只监听 `127.0.0.1`；对外暴露只有一条显式开启的路——「允许远程连接」= 白名单 IP（地址 / CIDR）+ 白名单域名 + 独立访问密码（argon2id）
+- 白名单外的来源在连接层直接重置，不回任何 HTTP 字节
+- 远程请求一律先过 Basic 认证出身份：**主人**（访问密码）全权限；**账号**（账号名 + 密码）只能访问自己的根文件夹，没有的权限对应接口一律 403，管理类接口（设置 / 同步 / 账号管理）不可用
+- WebDAV 挂在主服务 `/dav`，与网页同一道闸门，只认带 WebDAV 权限账号的凭据
+- 139 token 不写日志、不进响应；对外暴露是明文 HTTP + Basic，请自行评估（设置页有提醒）
 
 ## 架构
 
 ```
-crates/cirrus     axum 后端：REST API + SSE 进度 + 凭据自动续期 + 缓存
+crates/cirrus     axum 后端：REST API + SSE 进度 + WebDAV + 远程访问闸门 + 桌面集成
 frontend          Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa
+vendor/cloud139   139 客户端库的 vendored 补丁版（回收站接口 / 时区解析 / 测试构造）
 DESIGN.md         总体设计与 API 契约
 ```
 
 进度链路：`Cloud139::with_progress` 工厂 → 任务注册表 → broadcast → SSE `/api/events`（≥250ms 节流）。所有 cloud139 调用经 `spawn_blocking + block_on` 桥接（规避 rustc #102472 Send 泛化问题）。
+
+## 许可证
+
+[MIT](LICENSE)。`vendor/cloud139` 基于 [Cnotech/cloud139](https://github.com/Cnotech/cloud139)（MIT）打补丁。

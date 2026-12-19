@@ -1,57 +1,45 @@
 # Cirrus Frontend
 
-第三方中国移动云盘（139）Web 客户端前端：Vue 3 + TypeScript + Vite + Tailwind CSS v4 + daisyUI 5 + PWA。
+Vue 3 + TypeScript + Vite + Tailwind CSS v4 + daisyUI 5 + vite-plugin-pwa 的 PWA 前端，构建产物 `dist/` 由后端 rust-embed 嵌入单 exe。项目与代码约定见根目录 `AGENTS.md`。
 
-## 启动
+## 常用命令
 
 ```bash
 npm install
 
-# 开发（代理 /api → 127.0.0.1:13900 真实后端）
-npm run dev
-
-# 开发（连 mock 后端，无真实后端时使用）
-npm run mock            # 窗口 1：mock API @ 127.0.0.1:13901
-# 窗口 2（Git Bash）：
-CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
-
-# 生产构建（vue-tsc 类型检查 + vite build，产物 dist/ 由 rust-embed 嵌入 exe）
-npm run build
-
-# 无头浏览器验证（需 mock + dev server 已启动，自动截图 verify-*.png）
-npm run verify
-
-# 重新生成 PWA 图标（手写 PNG 编码，无第三方图像依赖）
-npm run icons
+npm run dev          # Vite dev server（5173），/api 代理到 127.0.0.1:13900
+npm run build        # vue-tsc 类型检查 + vite build → dist/
+npm run mock         # 无真实后端时用：mock API @ 127.0.0.1:13901
+#   窗口 2（Git Bash）：
+#   CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
+npm run verify       # 无头浏览器冒烟（需 mock + dev 已启动）
+npm run icons        # 重新渲染 PWA / 托盘的全部图标（改 logo 只改 scripts/render-icons.mjs）
 ```
+
+冒烟需要 mock（13901）和指向它的 dev（5173）同时在线；「远程会话」「账号会话」两节另需各自独立的 mock + dev（用 `CIRRUS_VITE_HOST` 分开依赖缓存），起法见 `scripts/verify-regressions-remote.mjs` 文件头；地址用 `CIRRUS_VERIFY_BASE` / `CIRRUS_VERIFY_REMOTE_BASE` / `CIRRUS_VERIFY_ACCOUNT_BASE` 指定，不设则对应节跳过。
+
+`scripts/diag-*.mjs` 是针对真实后端的一次性诊断脚本，不是回归测试；对接真实账号的脚本会写云盘（只落在自建的 `/cirrus-test/`），跑之前先看根 `AGENTS.md`「验证与测试」一节。
 
 ## 结构
 
 ```
 src/
-├── api/            # REST 封装（client/auth/files/downloads/uploads/transfers/sync/system/media/sse）
-├── stores/         # pinia：tabs(标签+PaneTree 分屏树)、transfer(SSE)、auth、settings、dialogs、context、toast、ui
-├── composables/    # useTitlebarArea（window-controls-overlay 几何）
-├── utils/          # path/format/dnd(拖拽递归)/menu(右键菜单项)/
+├── api/              # REST 封装 + SSE（统一走 client.ts 的 http）
+├── stores/           # pinia：tabs（标签页 + 分屏树）、transfer、session、auth、settings、
+│   │                 #   dirs、gallery、syncTasks、dialogs、context、labels、pins、clip、toast、ui
+├── composables/      # useTitlebarArea（窗口控件几何）、useAppUpdate（PWA 自更新）等
+├── utils/            # path / format / dnd（拖拽递归）/ menu（右键菜单项）/ remote 等
 ├── components/
-│   ├── titlebar/   # 自绘标题栏 = 标签条（WCO 拖拽区、中键关闭、拖拽重排）
-│   ├── sidebar/    # 快捷栏（可折叠 220↔56px，底部登录状态卡）
-│   ├── explorer/   # FileView/网格/列表/面包屑/分屏树/懒加载缩略图
-│   ├── transfer/   # 右下角玻璃 dock（胶囊条 + 任务列表）
-│   ├── dialogs/    # 重命名/确认/目录选择器/预览/本地上传确认 + DialogHost
-│   ├── views/      # 主页/设置/同步/传输 整页视图
-│   └── common/     # 玻璃模态/右键菜单/下拉/Toast
-└── assets/styles/  # 玻璃拟态 token（daisyUI light/dark 主题 + blur 全局可调）
+│   ├── titlebar/     # 标签条（WCO 标题栏、多标签、拖拽重排）
+│   ├── sidebar/      # 导航窗格（页面入口 + 固定文件夹）
+│   ├── explorer/     # FileView / 网格 / 列表 / 面包屑 / 分屏树 / 懒加载缩略图
+│   ├── transfer/     # 右下角玻璃 dock（任务列表 + 进度）
+│   ├── dialogs/      # 弹窗（栈式，见 stores/dialogs.ts）+ DialogHost
+│   ├── views/        # 文件 / 图片 / 传输 / 同步 / 回收站 / 设置 整页视图
+│   ├── sync/         # 同步任务卡片 / 编辑器 / 计划预览
+│   ├── settings/     # 设置页面板（网络 / WebDAV / 账号…）
+│   └── common/       # 玻璃模态 / 右键菜单 / 下拉 / Toast
+└── assets/styles/    # daisyUI 自定义主题 + Tailwind v4 @theme / 玻璃拟态 token（main.css）
 ```
 
-## 玻璃 token
-
-- `--app-blur`：全局模糊强度（设置页 0~39px 滑杆，存 localStorage，默认 10px）
-- `.glass`：`bg-base-100/80 + blur(var(--app-blur))`；`.glass-strong`：`blur(20px) saturate(180%)`（dock/右键菜单/模态）
-- 高光阴影 `--glass-shadow`（暗色下 inset 白光减半）；缓动 `cubic-bezier(0.32,0.72,0,1)`
-- 主题：`data-theme` + 跟随系统 `prefers-color-scheme`（auto 默认），同步 meta theme-color
-
-## PWA
-
-- `vite-plugin-pwa`，autoUpdate；manifest 含 `display_override: ["window-controls-overlay"]`、192/512 + maskable 图标（`scripts/gen-icons.mjs` 生成）
-- workbox `navigateFallback: index.html`；离线时 API 失败有全局 toast 提示
+外壳布局、弹窗栈、会话身份与权限显隐、样式类（`.cirrus-glass*`，不要用 `.glass`）等约定见根 `AGENTS.md`「前端约定」一节。
