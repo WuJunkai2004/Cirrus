@@ -17,6 +17,15 @@
 // 必须用环境变量 CIRRUS_VITE_HOST 而不是 `--host`：vite.config.ts 据此把依赖缓存分到
 // node_modules/.vite-127.0.0.2，两个服务器共用 node_modules/.vite 时预优化会互相覆盖。
 //
+// 账号会话回归一节（本文件末尾的 accountSessionSection）：针对一套
+// CIRRUS_MOCK_SESSION=account 的 mock + dev，验证受限账号的界面形态（默认权限
+// web,web-upload、根文件夹 /相册）。环境这样起（主机名不能是回环名，否则前端不进远程
+// 形态；CIRRUS_VITE_HOST 必须与另外两个 dev 不同，依赖缓存才分得开）：
+//   CIRRUS_MOCK_PORT=13912 CIRRUS_MOCK_SESSION=account node scripts/mock-server.mjs
+//   CIRRUS_API_TARGET=http://127.0.0.1:13912 CIRRUS_VITE_HOST=127.0.0.3 npx vite --port 5175 --strictPort
+//   CIRRUS_VERIFY_ACCOUNT_BASE=http://127.0.0.3:5175 npm run verify
+// 未设 CIRRUS_VERIFY_ACCOUNT_BASE 时该节跳过、零计数。
+//
 // 与 verify-regressions.mjs 同一套隔离约定（勿破坏）：
 // - 每个场景各开一个独立的隐身上下文（createBrowserContext），节末随上下文销毁；
 // - 本模块新产生的截图一律落在临时目录，不进 frontend/verify-*.png。
@@ -29,6 +38,8 @@ const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace
 // 远程模拟地址：主机名不能是本机回环名（utils/remote.ts 按 localhost / ::1 /
 // 127.0.0.1 / *.localhost 判本机），否则前端不会进入远程形态
 const REMOTE_BASE = (process.env.CIRRUS_VERIFY_REMOTE_BASE ?? '').replace(/\/+$/, '')
+// 账号会话地址：一套 CIRRUS_MOCK_SESSION=account 的 mock + dev（见文件头注释）
+const ACCOUNT_BASE = (process.env.CIRRUS_VERIFY_ACCOUNT_BASE ?? '').replace(/\/+$/, '')
 
 // 临时截图目录：只在排查失败时看，不进仓库（系统临时目录，不依赖用户名）
 const TMP_SHOT_DIR = join(tmpdir(), 'cirrus-verify')
@@ -48,8 +59,10 @@ async function withFreshContext(browser, run) {
   }
 }
 
-// 运行时错误并入 errors（参与主脚本退出码）；同时本地留一份，供「无控制台报错」断言
-function wireErrors(page, tag, errors) {
+// 运行时错误并入 errors（参与主脚本退出码）；同时本地留一份，供「无控制台报错」断言。
+// opts.ignore4xx：账号会话里后端对越权请求的 4xx 是预期行为，浏览器会把非 2xx 响应
+// 当资源错误打进 console——这类已知噪音不计入全局失败。
+function wireErrors(page, tag, errors, opts = {}) {
   const local = []
   page.on('pageerror', (err) => {
     errors.push(`[pageerror][${tag}] ${String(err.message ?? err).slice(0, 200)}`)
@@ -57,6 +70,7 @@ function wireErrors(page, tag, errors) {
   })
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
+      if (opts.ignore4xx && /Failed to load resource.*status of 4\d\d/.test(msg.text())) return
       errors.push(`[console.error][${tag}] ${msg.text()}`)
       local.push(msg.text().slice(0, 120))
     }
@@ -242,6 +256,142 @@ export async function remoteSection({ browser, check, errors }) {
   }
   await entriesScenario(browser, hit, errors, '远程', REMOTE_BASE, 'hidden')
   await entriesScenario(browser, hit, errors, '本机', BASE, 'shown')
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
+// ---------- 账号会话回归：受限账号的界面形态 ----------
+// 针对「账号登录」的远程形态（mock 侧 CIRRUS_MOCK_SESSION=account，默认权限
+// web,web-upload、根文件夹 /相册）断言：
+// - 侧栏没有「同步」「设置」「回收站」（账号没有 web-manage，这些页面进不去）；
+// - 侧栏固定项只显示根文件夹之内的；
+// - 命令栏没有「新建」（新建文件夹要 web-manage）；右键菜单没有「重命名」「删除」「粘贴」
+//   这类管理项，但「上传文件」保留（账号有 web-upload）；
+// - 面包屑首段是根文件夹名「相册」而不是「根目录」，横幅「上级目录」在根处禁用；
+// - 后端拒绝可观测：fetch /api/files/list?path=/ → 403 out_of_scope，path=/相册 → 200。
+async function accountScenario(browser, hit, errors) {
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    const consoleErrors = wireErrors(page, '账号会话', errors, { ignore4xx: true })
+    // 预置两个固定项：根文件夹内的 /相册 应显示，根外的 /手机图片 不应显示
+    await page.evaluateOnNewDocument(() => {
+      localStorage.setItem('cirrus.pins', JSON.stringify(['/手机图片', '/相册']))
+      localStorage.removeItem('cirrus.session_tabs')
+    })
+
+    // 右键菜单渲染在 [data-menu-panel] 浮层里
+    const menuTexts = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('[data-menu-panel] .menu-item')].map((el) =>
+          el.textContent.replace(/\s+/g, ' ').trim(),
+        ),
+      )
+    const menuOpen = () => page.evaluate(() => document.querySelectorAll('[data-menu-panel]').length > 0)
+
+    try {
+      await page.goto(`${ACCOUNT_BASE}/`, { waitUntil: 'networkidle2', timeout: 90000 })
+      await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, {
+        timeout: 30000,
+      })
+
+      // —— 侧栏与固定项 ——
+      const side = await page.evaluate(() => ({
+        sync: !!document.querySelector('aside nav button[title="同步"]'),
+        settings: !!document.querySelector('aside nav button[title="设置"]'),
+        recycle: !!document.querySelector('aside nav button[title="回收站"]'),
+        pinOutside: !!document.querySelector('aside button.nav-item[title="/手机图片"]'),
+        pinRoot: !!document.querySelector('aside button.nav-item[title="/相册"]'),
+      }))
+      hit(
+        'A1 账号会话：侧栏没有「同步」「设置」「回收站」',
+        !side.sync && !side.settings && !side.recycle,
+        JSON.stringify(side),
+      )
+      hit(
+        'A2 账号会话：固定项只显示根文件夹之内的（/相册 在、/手机图片 不在）',
+        side.pinRoot && !side.pinOutside,
+        JSON.stringify(side),
+      )
+
+      // —— 命令栏：没有「新建」（要 web-manage）——
+      const cmdNew = await page.evaluate(() => !!document.querySelector('button[title="新建"]'))
+      hit('A3 账号会话：命令栏没有「新建」', !cmdNew, String(cmdNew))
+
+      // —— 横幅：上级目录在根处禁用 ——
+      const upDisabled = await page.evaluate(
+        () => document.querySelector('[data-header-row] button[title="上级目录"]')?.disabled ?? null,
+      )
+      hit('A4 账号会话：根处「上级目录」禁用', upDisabled === true, String(upDisabled))
+
+      // —— 面包屑首段是根文件夹名「相册」而不是「根目录」——
+      // 地址栏的按钮 = 第 2 行（data-header-row）里排除导航按钮（固定的四个 title）后的全部按钮
+      const crumbs = await page.evaluate(() => {
+        const nav = ['后退', '前进', '上级目录', '刷新']
+        return [...document.querySelectorAll('[data-header-row] button')]
+          .map((b) => b.textContent.replace(/\s+/g, ' ').trim())
+          .filter((t) => t && !nav.includes(t))
+      })
+      hit(
+        'A5 账号会话：面包屑首段是根文件夹名「相册」而不是「根目录」',
+        crumbs[0] === '相册' && !crumbs.includes('根目录'),
+        JSON.stringify(crumbs),
+      )
+      await page.screenshot({ path: tmpShot('account-session-files.png') })
+
+      // —— 右键菜单：管理项没有，「上传文件」保留 ——
+      await page.click('[data-file-item="账号样本.txt"]', { button: 'right' })
+      await waitFor(menuOpen, (o) => o, '右键菜单打开')
+      const fileMenu = await menuTexts()
+      hit(
+        'A6 账号会话：右键菜单没有「重命名」「删除」「粘贴」',
+        !hasExact(fileMenu, '重命名') && !hasExact(fileMenu, '删除') && !hasExact(fileMenu, '粘贴'),
+        fileMenu.join(' | '),
+      )
+      hit('A7 账号会话：右键菜单有「上传文件」', hasExact(fileMenu, '上传文件'), fileMenu.join(' | '))
+      await page.screenshot({ path: tmpShot('account-session-menu.png') })
+      await page.keyboard.press('Escape')
+      await waitFor(menuOpen, (o) => !o, '右键菜单关闭')
+
+      // —— 后端拒绝可观测（页面内 fetch，经 vite 代理打到 mock）——
+      const scope = await page.evaluate(async () => {
+        const out = {}
+        const r1 = await fetch('/api/files/list?path=/')
+        out.outside = { status: r1.status, code: (await r1.json().catch(() => ({})))?.code ?? null }
+        const r2 = await fetch(`/api/files/list?path=${encodeURIComponent('/相册')}`)
+        out.inside = { status: r2.status }
+        return out
+      })
+      hit(
+        'A8 账号会话：fetch /api/files/list?path=/ → 403 且 code=out_of_scope',
+        scope.outside.status === 403 && scope.outside.code === 'out_of_scope',
+        JSON.stringify(scope.outside),
+      )
+      hit('A9 账号会话：fetch /api/files/list?path=/相册 → 200', scope.inside.status === 200, JSON.stringify(scope.inside))
+
+      hit('页面没有非 4xx 的控制台报错', consoleErrors.length === 0, consoleErrors.join(' | '))
+    } catch (e) {
+      hit('账号会话：脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('account-session-error.png') }).catch(() => {})
+    }
+  })
+}
+
+// 入口：只设了 CIRRUS_VERIFY_ACCOUNT_BASE 才跑，否则跳过、零计数——主脚本照常接线。
+export async function accountSessionSection({ browser, check, errors }) {
+  if (!ACCOUNT_BASE) {
+    console.log('—— 回归：账号会话受限形态 —— 跳过（未设置 CIRRUS_VERIFY_ACCOUNT_BASE）')
+    return { total: 0, failed: 0 }
+  }
+  console.log('—— 回归：账号会话受限形态 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+  await accountScenario(browser, hit, errors)
   console.log(`小计 ${total} 项，失败 ${failed} 项`)
   return { total, failed }
 }

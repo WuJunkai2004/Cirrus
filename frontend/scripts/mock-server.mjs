@@ -2,6 +2,13 @@
 // 用法：node scripts/mock-server.mjs
 // 可用环境变量 CIRRUS_MOCK_PORT 换端口（默认 13901 不变）
 // 配合 vite dev：CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
+//
+// 账号会话模拟（用于验证受限的远程形态）：设 CIRRUS_MOCK_SESSION=account 后，
+// /api/auth/status 的 session 变成账号形态（名字 / 根文件夹 / 权限可用
+// CIRRUS_MOCK_SESSION_NAME / CIRRUS_MOCK_SESSION_ROOT / CIRRUS_MOCK_SESSION_PERMS
+// 覆盖），并且模拟后端对该账号的拒绝：管理 / 回收站要 web-manage、上传要
+// web-upload、系统 / 同步 / 登录接口一律拒绝、根文件夹之外的路径一律 403。
+// 不设这些变量时行为与从前完全一样。
 import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
 import { isIPv4, isIPv6 } from 'node:net'
@@ -118,33 +125,30 @@ if (process.env.CIRRUS_MOCK_RICH === '1') {
 let loggedIn = true
 const account = 'mock_user@139.com'
 
-// ---------- WebDAV（内存状态） ----------
-// 所有登录账号都是同一种东西：名字 + 密码 + 根文件夹 + 只读；根文件夹为 / 的就是全盘账号
-const webdav = {
-  enabled: false,
-  users: [],
-}
-/** 服务开启时的访问地址：恒有回环一项；mock 里远程访问开启时再追加一个局域网地址 */
-function webdavUrls() {
-  if (!webdav.enabled) return []
-  const urls = [`http://127.0.0.1:${PORT}/dav/`]
-  if (remote.enabled) urls.push(`http://192.168.1.10:${PORT}/dav/`)
-  return urls
-}
-function webdavStatus() {
-  return {
-    enabled: webdav.enabled,
-    users: webdav.users.map(webdavUserView),
-    urls: webdavUrls(),
-  }
-}
+// ---------- 账号（内存状态）：全局的「名字 + 密码 + 根文件夹 + 一组权限」 ----------
+// 权限五种（按此顺序输出）；dav-write 隐含 dav-read，web-upload / web-manage 隐含 web
+const PERMISSION_ORDER = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-manage']
+const IMPLIED_PERMISSIONS = { 'dav-write': 'dav-read', 'web-upload': 'web', 'web-manage': 'web' }
+const MAX_ACCOUNTS = 64
+const accounts = []
+// 种子账号（与开发环境的常用配置等价）：名字 / 根 / 五种权限全有
+accounts.push({
+  id: 'seedui01',
+  name: 'demoUser',
+  password_set: true,
+  root: '/共享目录/demoUser',
+  permissions: [...PERMISSION_ORDER],
+})
 
-// ---------- WebDAV 账号（校验规则照 crates/cirrus/src/api/webdav.rs 抄） ----------
-const MAX_WEBDAV_USERS = 64
+const webdav = { enabled: false }
+function webdavStatus() {
+  return { enabled: webdav.enabled }
+}
+const hasDavAccount = () => accounts.some((a) => a.permissions.includes('dav-read'))
 
 /** 账号响应体：不回传密码，只给 password_set */
-function webdavUserView(u) {
-  return { id: u.id, name: u.name, root: u.root, read_only: u.read_only, password_set: u.password_set }
+function accountView(a) {
+  return { id: a.id, name: a.name, root: a.root, permissions: a.permissions, password_set: a.password_set }
 }
 
 /** 登录名：trim 后非空、不含冒号、全部账号之间大小写不敏感地唯一 */
@@ -153,7 +157,7 @@ function validateUserName(raw, excludeId) {
   if (!name) return { error: '用户名不能为空' }
   if (name.includes(':')) return { error: '用户名不能包含冒号' }
   const lower = name.toLowerCase()
-  if (webdav.users.some((u) => u.id !== excludeId && u.name.toLowerCase() === lower)) {
+  if (accounts.some((a) => a.id !== excludeId && a.name.toLowerCase() === lower)) {
     return { error: '用户名已存在' }
   }
   return { name }
@@ -172,14 +176,96 @@ function normalizeRoot(raw) {
   return { root: segments.length ? `/${segments.join('/')}` : '/' }
 }
 
+/** 权限：去重、补齐隐含项、按固定顺序输出；空集合与不认识的名字都是错误 */
+function normalizePermissions(raw) {
+  if (!Array.isArray(raw)) return { error: '权限无效' }
+  const set = new Set()
+  for (const item of raw) {
+    if (!PERMISSION_ORDER.includes(item)) return { error: '包含未知权限' }
+    set.add(item)
+  }
+  if (!set.size) return { error: '至少选择一项权限' }
+  for (;;) {
+    let grew = false
+    for (const [perm, implied] of Object.entries(IMPLIED_PERMISSIONS)) {
+      if (set.has(perm) && !set.has(implied)) {
+        set.add(implied)
+        grew = true
+      }
+    }
+    if (!grew) break
+  }
+  return { permissions: PERMISSION_ORDER.filter((p) => set.has(p)) }
+}
+
 /** 与现有账号不冲突的 8 位小写字母数字 id */
-function freshUserId() {
+function freshAccountId() {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
   for (;;) {
     let id = ''
     for (let i = 0; i < 8; i++) id += alphabet[Math.floor(Math.random() * alphabet.length)]
-    if (webdav.users.every((u) => u.id !== id)) return id
+    if (accounts.every((a) => a.id !== id)) return id
   }
+}
+
+// ---------- 账号会话模拟（默认关闭，见文件头注释） ----------
+const SESSION_MODE = process.env.CIRRUS_MOCK_SESSION === 'account'
+const SESSION_NAME = process.env.CIRRUS_MOCK_SESSION_NAME || 'demo'
+const SESSION_ROOT = (() => {
+  const raw = process.env.CIRRUS_MOCK_SESSION_ROOT || '/相册'
+  const segments = []
+  for (const seg of raw.split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') segments.pop()
+    else segments.push(seg)
+  }
+  return segments.length ? `/${segments.join('/')}` : '/'
+})()
+const SESSION_PERMS = (process.env.CIRRUS_MOCK_SESSION_PERMS ?? 'web,web-upload')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+
+// 账号会话的根目录要真实存在、里面有可见条目（页面与探针都要用）；不设账号会话时种子树不变
+if (SESSION_MODE) {
+  ensureDir(SESSION_ROOT)
+  if (SESSION_ROOT !== '/') {
+    ensureDir(parentOf(SESSION_ROOT)).set(baseName(SESSION_ROOT), dir(baseName(SESSION_ROOT), 1))
+  }
+  addFile(`${SESSION_ROOT}/账号样本.txt`, 4096, 0.2)
+  addFile(`${SESSION_ROOT}/账号照片.jpg`, 3 * 1024 * 1024, 1.5)
+  addDir(`${SESSION_ROOT}/账号子目录`, 2)
+}
+
+const isLoopbackHost = (host) => {
+  const h = String(host ?? '').toLowerCase()
+  const name = h.startsWith('[') ? h.slice(0, h.indexOf(']') + 1) : h.replace(/:\d+$/, '')
+  return name === '127.0.0.1' || name === 'localhost' || name === '::1' || name === '[::1]' || name.endsWith('.localhost')
+}
+
+/** 按请求的 Host 组装 session：账号模式恒为账号；否则本机回环名 = local、其余 = owner */
+function sessionFor(req) {
+  if (SESSION_MODE) {
+    return { kind: 'account', name: SESSION_NAME, root: SESSION_ROOT, permissions: [...SESSION_PERMS] }
+  }
+  const kind = isLoopbackHost(req.headers.host) ? 'local' : 'owner'
+  return { kind, name: null, root: '/', permissions: [...PERMISSION_ORDER] }
+}
+
+/** 规范化任意云端路径：合并多余 /、解析 . 与 .. 段 */
+function resolvePathScope(raw) {
+  const segments = []
+  for (const seg of String(raw ?? '').split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') segments.pop()
+    else segments.push(seg)
+  }
+  return `/${segments.join('/')}`
+}
+const inSessionRoot = (raw) => {
+  if (SESSION_ROOT === '/') return true
+  const norm = resolvePathScope(raw)
+  return norm === SESSION_ROOT || norm.startsWith(`${SESSION_ROOT}/`)
 }
 
 // ---------- 远程访问（内存状态，默认全部关闭） ----------
@@ -286,9 +372,20 @@ function sseSend(obj) {
 const transfers = new Map() // id -> task
 let taskSeq = 0
 
-function makeTask(name, total, kind) {
+function makeTask(name, total, kind, owner = SESSION_MODE ? 'account' : 'local') {
   const id = `mock-${kind}-${++taskSeq}`
-  const task = { id, kind, name, total, processed: 0, confirmed: false, status: 'running', error: null }
+  // owner 用来给账号会话过滤任务列表：账号只看得到自己发起的任务
+  const task = {
+    id,
+    kind,
+    name,
+    total,
+    processed: 0,
+    confirmed: false,
+    status: 'running',
+    error: null,
+    owner,
+  }
   transfers.set(id, task)
   // 模拟进度：~2s 完成
   const steps = 10
@@ -308,9 +405,9 @@ function makeTask(name, total, kind) {
   return task
 }
 
-// 演示任务（启动 2s 后推送一次完整进度演示）
+// 演示任务（启动 2s 后推送一次完整进度演示；恒是本机任务，账号会话看不到它）
 setTimeout(() => {
-  makeTask('演示_云端备份.mp4', 88 * 1024 * 1024, 'upload')
+  makeTask('演示_云端备份.mp4', 88 * 1024 * 1024, 'upload', 'local')
 }, 2000)
 
 // ---------- 1x1 PNG（thumb/preview 用） ----------
@@ -432,6 +529,71 @@ const server = createServer(async (req, res) => {
   const p = url.pathname
   const q = url.searchParams
 
+  // 请求体在入口就开始缓存：账号会话的守卫与各分支可能都要读，而流只能读一次
+  const bodyReady = new Promise((resolveBody) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => resolveBody(Buffer.concat(chunks)))
+    req.on('error', () => resolveBody(Buffer.concat(chunks)))
+  })
+  const readBody = () => bodyReady
+  const readJson = () =>
+    bodyReady.then((buf) => {
+      try {
+        return JSON.parse(buf.toString('utf8') || '{}')
+      } catch {
+        return {}
+      }
+    })
+
+  /** 账号会话的模拟拒绝：返回 null 放行，否则按 { status, code, message } 应答 */
+  async function accountDeny() {
+    const perms = SESSION_PERMS
+    const isPost = req.method === 'POST'
+    // 权限：新建 / 改名 / 移动 / 复制 / 删除要 web-manage；回收站要 web-manage 且根为全盘；上传要 web-upload
+    if (
+      isPost &&
+      ['/api/files/mkdir', '/api/files/rename', '/api/files/move', '/api/files/copy', '/api/files/delete'].includes(p) &&
+      !perms.includes('web-manage')
+    ) {
+      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    }
+    if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('web-manage'))) {
+      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    }
+    if (isPost && p === '/api/upload' && !perms.includes('web-upload')) {
+      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    }
+    // 系统 / 同步 / 登录登出：账号会话一律拒绝
+    if (
+      p.startsWith('/api/system/') ||
+      p.startsWith('/api/sync/') ||
+      p.startsWith('/api/sync-tasks') ||
+      (isPost && (p === '/api/auth/login' || p === '/api/auth/logout'))
+    ) {
+      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    }
+    // 根范围：请求里的路径落在根文件夹之外一律拒绝（gallery 忽略传入 path，恒用根）
+    if (SESSION_ROOT !== '/' && p !== '/api/gallery') {
+      const candidates = []
+      const qp = q.get('path')
+      if (qp) candidates.push(qp)
+      if (isPost && !p.startsWith('/api/upload')) {
+        const body = await readJson()
+        for (const key of ['path', 'source', 'target_dir', 'remote_path']) {
+          if (typeof body[key] === 'string' && body[key]) candidates.push(body[key])
+        }
+        if (Array.isArray(body.sources)) {
+          candidates.push(...body.sources.filter((s) => typeof s === 'string' && s))
+        }
+      }
+      for (const raw of candidates) {
+        if (!inSessionRoot(raw)) return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
+      }
+    }
+    return null
+  }
+
   // CORS（便于任意端口前端调试）
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS')
@@ -442,17 +604,34 @@ const server = createServer(async (req, res) => {
   }
 
   try {
+    // ---------- 账号会话（设了 CIRRUS_MOCK_SESSION=account 才生效） ----------
+    if (SESSION_MODE) {
+      const deny = await accountDeny()
+      if (deny) return bad(res, deny.status, deny.message, deny.code)
+    }
+
     // ---------- auth ----------
     if (p === '/api/auth/status') {
+      const session = sessionFor(req)
+      if (session.kind === 'account') {
+        return ok(res, {
+          logged_in: loggedIn,
+          account: null,
+          token_expire_time: null,
+          refresh_due: new Date(now + 3600e3).toISOString(),
+          session,
+        })
+      }
       return ok(res, {
         logged_in: loggedIn,
         account: loggedIn ? account : null,
         token_expire_time: new Date(now + 20 * 3600e3).toISOString(),
         refresh_due: new Date(now + 3600e3).toISOString(),
+        session,
       })
     }
     if (p === '/api/auth/login' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const token = String(body.token ?? '')
       if (!token.trim()) return bad(res, 400, 'token 不能为空')
       if (token.length < 10) return bad(res, 400, 'token 看起来无效（过短）')
@@ -474,7 +653,7 @@ const server = createServer(async (req, res) => {
       return ok(res, result)
     }
     if (p === '/api/files/mkdir' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const path = String(body.path ?? '').replace(/\/+$/, '') || '/'
       if (!path.startsWith('/')) return bad(res, 400, '路径必须以 / 开头')
       // mkdir_all 语义
@@ -487,7 +666,7 @@ const server = createServer(async (req, res) => {
       return ok(res)
     }
     if (p === '/api/files/rename' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const source = String(body.source ?? '')
       const targetName = String(body.target_name ?? '').trim()
       if (!targetName) return bad(res, 400, 'target_name 不能为空')
@@ -514,7 +693,7 @@ const server = createServer(async (req, res) => {
       return ok(res)
     }
     if ((p === '/api/files/move' || p === '/api/files/copy') && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const sources = Array.isArray(body.sources) ? body.sources : []
       const targetDir = String(body.target_dir ?? '')
       if (!dirs.has(targetDir)) return bad(res, 404, `目标目录不存在：${targetDir}`)
@@ -551,7 +730,7 @@ const server = createServer(async (req, res) => {
       return ok(res)
     }
     if (p === '/api/files/delete' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const path = String(body.path ?? '')
       if (dirs.has(path)) {
         if (!body.recursive) return bad(res, 400, '目录需 recursive')
@@ -565,7 +744,7 @@ const server = createServer(async (req, res) => {
 
     // ---------- downloads ----------
     if (p === '/api/downloads' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const remotePath = String(body.remote_path ?? '')
       if (!exists(remotePath)) return bad(res, 404, `不存在：${remotePath}`)
       const task = makeTask(baseName(remotePath), 20 * 1024 * 1024, 'download')
@@ -583,8 +762,9 @@ const server = createServer(async (req, res) => {
 
     // ---------- transfers ----------
     if (p === '/api/transfers') {
-      // 与真实后端一致：按创建时间升序的快照数组
-      return ok(res, [...transfers.values()])
+      // 与真实后端一致：按创建时间升序的快照数组；账号会话只看得到自己发起的任务
+      const list = [...transfers.values()]
+      return ok(res, SESSION_MODE ? list.filter((t) => t.owner === 'account') : list)
     }
     if (p.startsWith('/api/transfers/') && req.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/api/transfers/'.length))
@@ -615,7 +795,7 @@ const server = createServer(async (req, res) => {
 
     // ---------- upload ----------
     if (p === '/api/upload' && req.method === 'POST') {
-      const body = await readBody(req)
+      const body = await readBody()
       // 粗略解析 multipart 中的 filename 只为取任务名；与真实后端一致：每个请求一个任务
       const text = body.toString('latin1')
       const names = [...text.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
@@ -626,7 +806,7 @@ const server = createServer(async (req, res) => {
       return ok(res, { task_id: task.id })
     }
     if (p === '/api/upload/local' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const localPath = String(body.local_path ?? '')
       if (!localPath.trim()) return bad(res, 400, 'local_path 不能为空')
       const task = makeTask(localPath.split(/[\\/]/).pop() || 'local.bin', 12 * 1024 * 1024, 'upload')
@@ -635,7 +815,7 @@ const server = createServer(async (req, res) => {
 
     // ---------- sync ----------
     if (p === '/api/sync/plan' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const src = `${body.source?.type ?? 'cloud'}:${body.source?.path ?? ''}`
       const upload = body.source?.type === 'local'
       const actions = [
@@ -647,7 +827,7 @@ const server = createServer(async (req, res) => {
       return ok(res, { plan_id: `plan-${++taskSeq}`, actions })
     }
     if (p === '/api/sync/execute' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const planId = String(body.plan_id ?? '')
       if (!planId) return bad(res, 400, 'plan_id 不能为空')
       // kind=sync 的 SSE 进度事件（id=plan_id）
@@ -686,7 +866,7 @@ const server = createServer(async (req, res) => {
     if (p === '/api/system/clear-cache' && req.method === 'POST') return ok(res)
     if (p === '/api/system/settings' && req.method === 'GET') return ok(res, appSettings)
     if (p === '/api/system/settings' && req.method === 'PUT') {
-      const body = await readJson(req)
+      const body = await readJson()
       appSettings.auto_open = Boolean(body.auto_open)
       appSettings.autostart = Boolean(body.autostart)
       return ok(res, { ...appSettings })
@@ -697,7 +877,7 @@ const server = createServer(async (req, res) => {
     // ---------- 本机选择器 / 下载到本机（mock 没有桌面，一律当作取消） ----------
     if (p === '/api/dialog/pick' && req.method === 'POST') return ok(res, { paths: [] })
     if (p === '/api/downloads/local' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const first = String(body.paths?.[0] ?? '')
       makeTask(baseName(first) || 'download', 8 * 1024 * 1024, 'download')
       return ok(res)
@@ -705,7 +885,8 @@ const server = createServer(async (req, res) => {
 
     // ---------- 图片时间线 ----------
     if (p === '/api/gallery') {
-      const root = q.get('path') || '/'
+      // 账号会话忽略传入的 path，恒用它的根文件夹；其余照旧
+      const root = SESSION_MODE ? SESSION_ROOT : q.get('path') || '/'
       const mediaOf = (name) => (/\.(mp4|mov|mkv|webm)$/i.test(name) ? 'video' : /\.(jpe?g|png|gif|webp|heic|bmp|avif)$/i.test(name) ? 'image' : null)
       const items = []
       for (const [dir, list] of dirs) {
@@ -723,7 +904,7 @@ const server = createServer(async (req, res) => {
     // ---------- 同步任务（内存态，重启即清空） ----------
     if (p === '/api/sync/tasks' && req.method === 'GET') return ok(res, { tasks: syncTasks.map(syncTaskView) })
     if (p === '/api/sync/tasks' && req.method === 'POST') {
-      const body = normalizeTask(await readJson(req))
+      const body = normalizeTask(await readJson())
       if (body.error) return bad(res, 400, body.error)
       const task = { ...body, id: `st-${++taskSeq}`, created_at: new Date().toISOString() }
       syncTasks.push(task)
@@ -735,7 +916,7 @@ const server = createServer(async (req, res) => {
       if (!task) return bad(res, 404, '任务不存在')
       const action = taskMatch[3]
       if (!action && req.method === 'PUT') {
-        const body = normalizeTask(await readJson(req))
+        const body = normalizeTask(await readJson())
         if (body.error) return bad(res, 400, body.error)
         Object.assign(task, body)
         return ok(res, { task: syncTaskView(task) })
@@ -776,14 +957,14 @@ const server = createServer(async (req, res) => {
       return ok(res, { items, next_cursor: next })
     }
     if (p === '/api/recycle/restore' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
       if (!ids.length || ids.length > 100) return bad(res, 400, 'ids 必须为 1~100 个')
       removeRecycleByIds(ids)
       return ok(res, { ok: true, task_id: null })
     }
     if (p === '/api/recycle/delete' && req.method === 'POST') {
-      const body = await readJson(req)
+      const body = await readJson()
       const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
       if (!ids.length || ids.length > 100) return bad(res, 400, 'ids 必须为 1~100 个')
       removeRecycleByIds(ids)
@@ -791,72 +972,95 @@ const server = createServer(async (req, res) => {
     }
 
     // ---------- webdav ----------
+    // 设置接口只剩 enabled；开启的前提是至少一个账号带 WebDAV 权限（dav-read）
     if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())
     if (p === '/api/system/webdav' && req.method === 'PUT') {
-      const body = await readJson(req)
-      // 只认 enabled，多出来的旧字段（public / port）一律忽略；校验失败时不改动内存状态
+      const body = await readJson()
       const enabled = Boolean(body.enabled)
-      if (enabled && !webdav.users.length) return bad(res, 400, '开启服务需要先添加账号')
+      if (enabled && !hasDavAccount()) return bad(res, 400, '开启服务需要先添加 WebDAV 账号')
       webdav.enabled = enabled
       return ok(res, webdavStatus())
     }
-    // 账号：PUT /api/system/webdav 不感知 users（落盘原样保留），这里独立增删改
-    if (p === '/api/system/webdav/users' && req.method === 'POST') {
-      if (webdav.users.length >= MAX_WEBDAV_USERS) return bad(res, 400, `账号最多 ${MAX_WEBDAV_USERS} 个`)
-      const body = await readJson(req)
+    // ---------- 账号（校验规则照 crates/cirrus 的账号接口抄） ----------
+    if (p === '/api/system/accounts' && req.method === 'GET') {
+      return ok(res, { accounts: accounts.map(accountView) })
+    }
+    if (p === '/api/system/accounts' && req.method === 'POST') {
+      if (accounts.length >= MAX_ACCOUNTS) return bad(res, 400, `账号最多 ${MAX_ACCOUNTS} 个`)
+      const body = await readJson()
       if (!String(body.password ?? '')) return bad(res, 400, '密码不能为空')
       const v = validateUserName(body.name, null)
       if (v.error) return bad(res, 400, v.error)
       const r = normalizeRoot(body.root ?? '/')
       if (r.error) return bad(res, 400, r.error)
-      const user = {
-        id: freshUserId(),
+      const perms = normalizePermissions(body.permissions ?? ['dav-read'])
+      if (perms.error) return bad(res, 400, perms.error)
+      const made = {
+        id: freshAccountId(),
         name: v.name,
         password_set: true,
         root: r.root,
-        read_only: Boolean(body.read_only),
+        permissions: perms.permissions,
       }
-      webdav.users.push(user)
-      return ok(res, webdavUserView(user))
+      accounts.push(made)
+      return ok(res, accountView(made))
     }
-    const webdavUserMatch = p.match(/^\/api\/system\/webdav\/users\/([^/]+)$/)
-    if (webdavUserMatch) {
-      const user = webdav.users.find((u) => u.id === webdavUserMatch[1])
-      if (!user) return bad(res, 404, '账号不存在')
+    const accountMatch = p.match(/^\/api\/system\/accounts\/([^/]+)$/)
+    if (accountMatch) {
+      const made = accounts.find((a) => a.id === accountMatch[1])
+      if (!made) return bad(res, 404, '账号不存在')
       if (req.method === 'PUT') {
-        const body = await readJson(req)
-        let name = user.name
+        const body = await readJson()
+        let name = made.name
         if (body.name !== undefined && body.name !== null) {
-          const v = validateUserName(body.name, user.id)
+          const v = validateUserName(body.name, made.id)
           if (v.error) return bad(res, 400, v.error)
           name = v.name
         }
-        let root = user.root
+        let root = made.root
         if (body.root !== undefined && body.root !== null) {
           const r = normalizeRoot(body.root)
           if (r.error) return bad(res, 400, r.error)
           root = r.root
         }
-        user.name = name
-        user.root = root
-        if (typeof body.read_only === 'boolean') user.read_only = body.read_only
+        let permissions = made.permissions
+        if (body.permissions !== undefined && body.permissions !== null) {
+          const perms = normalizePermissions(body.permissions)
+          if (perms.error) return bad(res, 400, perms.error)
+          // 服务开启时，改完之后仍要至少一个 WebDAV 账号
+          if (
+            webdav.enabled &&
+            !perms.permissions.includes('dav-read') &&
+            !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
+          ) {
+            return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
+          }
+          permissions = perms.permissions
+        }
+        made.name = name
+        made.root = root
+        made.permissions = permissions
         // 省略 / 空串 = 不改密码
-        if (typeof body.password === 'string' && body.password) user.password_set = true
-        return ok(res, webdavUserView(user))
+        if (typeof body.password === 'string' && body.password) made.password_set = true
+        return ok(res, accountView(made))
       }
       if (req.method === 'DELETE') {
-        // 服务开启时至少保留一个账号；没开时允许删到 0 个
-        if (webdav.enabled && webdav.users.length <= 1) {
-          return bad(res, 400, 'WebDAV 开启时至少保留一个账号')
+        // 服务开启时至少保留一个 WebDAV 账号；没开时允许删到 0 个
+        if (
+          webdav.enabled &&
+          made.permissions.includes('dav-read') &&
+          !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
+        ) {
+          return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
         }
-        webdav.users.splice(webdav.users.indexOf(user), 1)
+        accounts.splice(accounts.indexOf(made), 1)
         return ok(res, { ok: true })
       }
     }
     // ---------- 远程访问（校验失败时不改动内存状态） ----------
     if (p === '/api/system/remote' && req.method === 'GET') return ok(res, remoteStatus())
     if (p === '/api/system/remote' && req.method === 'PUT') {
-      const body = await readJson(req)
+      const body = await readJson()
       if (!Array.isArray(body.allowed_ips)) return bad(res, 400, '白名单 IP 无效')
       if (body.allowed_ips.length > 64) return bad(res, 400, '白名单 IP 最多 64 项')
       const ips = body.allowed_ips.map(String).map((s) => s.trim()).filter(Boolean)

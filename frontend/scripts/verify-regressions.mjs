@@ -1,6 +1,7 @@
-// 无头回归九节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + WebDAV 账号管理 + 远程访问设置
-// + 远程会话隐藏本机入口（第九节在 verify-regressions-remote.mjs，设了 CIRRUS_VERIFY_REMOTE_BASE 才跑）。
+// 无头回归十节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + 账号管理 + 远程访问设置
+// + 远程会话隐藏本机入口（第九、十节在 verify-regressions-remote.mjs，分别设了
+// CIRRUS_VERIFY_REMOTE_BASE / CIRRUS_VERIFY_ACCOUNT_BASE 才跑）。
 // 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
 //
 // 手法：对页面拦截 /api/files/list，用一棵假目录树应答（延迟可控，用来模拟慢网），
@@ -13,8 +14,9 @@
 import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-// 第九节（远程会话隐藏本机入口）单独成文件：它需要一个「主机名不是回环名」的前端地址
-import { remoteSection as remoteEntriesSection } from './verify-regressions-remote.mjs'
+// 第九节（远程会话隐藏本机入口）与第十节（账号会话受限形态）单独成文件：它们需要
+// 「主机名不是回环名」的前端地址
+import { remoteSection as remoteEntriesSection, accountSessionSection } from './verify-regressions-remote.mjs'
 
 // 页面地址：默认 vite dev(5173)；可用 CIRRUS_VERIFY_BASE 指向别的前端端口（去掉末尾多余的 /）
 const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace(/\/+$/, '')
@@ -2001,18 +2003,18 @@ async function viewsSection(browser, check, errors) {
   return { total, failed }
 }
 
-// ---------- 第七节：WebDAV 账号管理（SettingsView / WebdavUserDialog） ----------
-// 对 mock 验证设置页 WebDAV 账号的增删改全流程（mock 的账号是内存态，重启即清空）。
-// 账号模型：所有登录账号都是同一种东西（名字 + 密码 + 根文件夹 + 只读），根文件夹为
-// `/` 的就是全盘账号；设置接口只认 enabled / public / port。
-// - 用例里的名字带随机后缀：连跑两遍互不冲突，残留也不会让下一遍的重名断言误判；
+// ---------- 第七节：账号管理（SettingsView 账号卡） ----------
+// 对 mock 验证设置页账号的增删改全流程（mock 的账号是内存态，重启即清空）。
+// 账号模型：全局的「名字 + 密码 + 根文件夹 + 一组权限」；权限胶囊即点即存，
+// 隐含项由后端补齐后界面回填（dav-write ⇒ dav-read，web-upload / web-manage ⇒ web）。
+// mock 里有种子账号 demoUser（五种权限全有）；用例的名字带随机后缀，连跑两遍互不冲突。
 // - 重名 / 空密码的负向用例会真的收到 400，wireErrors 的 ignore4xx 把这类资源错误
 //   当预期噪音过滤；
-// - DOM 部分之后还有接口级护栏（账号数为 0 不能开启、开启时删最后一个账号被拒），
-//   会临时开启服务，节末恢复进入本节时的 enabled / public / port；
+// - DOM 部分之后还有接口级护栏（没有 WebDAV 账号时开启被拒、开启时删最后一个 WebDAV
+//   账号被拒），会临时撤掉全部账号的 WebDAV 权限并开关服务，节末恢复进入本节时的状态；
 // - 节末按名字前缀清理本节创建的账号（走接口），成败不影响断言。
-async function webdavUsersSection(browser, check, errors) {
-  console.log('—— 回归：WebDAV 账号管理 ——')
+async function accountsSection(browser, check, errors) {
+  console.log('—— 回归：账号管理 ——')
   let total = 0
   let failed = 0
   const hit = (name, ok, detail = '') => {
@@ -2023,26 +2025,61 @@ async function webdavUsersSection(browser, check, errors) {
   await withFreshContext(browser, async (ctx) => {
     const page = await ctx.newPage()
     await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
-    wireErrors(page, 'WebDAV账号', hit, errors, { ignore4xx: true })
+    wireErrors(page, '账号管理', hit, errors, { ignore4xx: true })
 
     const suffix = Math.random().toString(36).slice(2, 8)
     const alice = `wdtest-a-${suffix}`
     const bob = `wdtest-b-${suffix}`
     const prefix = 'wdtest-'
 
+    // 权限胶囊：组名 + 文案，勾选 = 胶囊按钮里有对勾 svg（title 是探针的定位锚点）
+    const CAPS = ['读 WebDAV', '写 WebDAV', '访问网页', '网页上传', '网页管理']
+
+    // 记录打到 /api/system/accounts 的请求（即存断言用），其余放行
+    const accountRequests = [] // { method, id, body }
+    page.setRequestInterception(true)
+    page.on('request', (req) => {
+      const url = new URL(req.url())
+      if (url.pathname.startsWith('/api/system/accounts')) {
+        let body = null
+        try {
+          body = JSON.parse(req.postData() ?? 'null')
+        } catch {
+          body = null
+        }
+        accountRequests.push({ method: req.method(), id: decodeURIComponent(url.pathname.split('/').pop()), body })
+      }
+      return req.continue()
+    })
+    const waitLastReq = (pred, label) =>
+      waitFor(
+        async () => accountRequests[accountRequests.length - 1] ?? null,
+        (r) => !!r && pred(r),
+        label,
+      )
+
     // 设置页两列面板 + 弹窗栈状态快照：按 data-settings-group 锚点定位面板（WebDAV = 服务
-    // 开关与地址；账号 = 账号列表），顶层弹窗 = div.z-[70] 的最后一个（Teleport 按打开顺序
-    // append）。rows 是账号列表里的等宽名字 span；locks 数带 title="只读" 的锁形 svg；
-    // pwInputs / checkCount 锁定「账号面板没有主账号的密码输入框与任何勾选框」；
-    // numberInputs / publicCheck 锁定「端口输入框与公网访问勾选已删」；urlItems 是地址列表项；
+    // 开关；账号 = 账号列表），顶层弹窗 = div.z-[70] 的最后一个（Teleport 按打开顺序
+    // append）。rows 是账号列表里的等宽名字 span 及该行的权限胶囊勾选状态；
+    // pwInputs / checkCount 锁定「账号面板没有密码输入框与任何勾选框（只读勾选已删）」；
+    // numberInputs / publicCheck 锁定「端口输入框与公网访问勾选已删」；
     // saveBtns 数主页面（排除弹窗）的「保存」按钮——全部即存后应为 0。
     const snap = () =>
-      page.evaluate(() => {
+      page.evaluate((capTitles) => {
         const panel = (g) => document.querySelector(`[data-settings-group="${g}"]`)
         const dav = panel('dav-users')
         const wd = panel('webdav')
         const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
         const grid = document.querySelector('[data-settings-group]')?.closest('.grid')
+        const capStates = (scope) => {
+          const out = {}
+          if (!scope) return out
+          for (const t of capTitles) {
+            const btn = [...scope.querySelectorAll('button')].find((b) => b.title === t)
+            out[t] = btn ? !!btn.querySelector('svg') : null
+          }
+          return out
+        }
         return {
           titles: modals.map((m) => m.querySelector('h2')?.textContent.trim() ?? null),
           groups: [...document.querySelectorAll('[data-settings-group]')].map((el) =>
@@ -2059,8 +2096,12 @@ async function webdavUsersSection(browser, check, errors) {
                 (b) => b.textContent.replace(/\s+/g, ' ').trim() === '添加账号',
               )
             : false,
-          rows: dav ? [...dav.querySelectorAll('span.font-mono')].map((s) => s.textContent.trim()) : [],
-          locks: dav ? dav.querySelectorAll('svg[title="只读"]').length : 0,
+          rows: dav
+            ? [...dav.querySelectorAll('span.font-mono')].map((s) => ({
+                name: s.textContent.trim(),
+                caps: capStates(s.closest('div')),
+              }))
+            : [],
           pwInputs: dav ? dav.querySelectorAll('input[type="password"]').length : -1,
           checkCount: dav ? dav.querySelectorAll('input[type="checkbox"]').length : -1,
           numberInputs:
@@ -2069,9 +2110,6 @@ async function webdavUsersSection(browser, check, errors) {
           publicCheck:
             (dav?.textContent ?? '').includes('公网访问') || (wd?.textContent ?? '').includes('公网访问'),
           enabledToggle: wd ? !!wd.querySelector('input[type="checkbox"]') : false,
-          urlItems: wd
-            ? [...wd.querySelectorAll('button span.font-mono')].map((s) => s.textContent.trim())
-            : [],
           cardText: dav ? dav.textContent.replace(/\s+/g, '') : '',
           emptyHint: dav ? dav.textContent.includes('没有账号') : false,
           saveBtns: [...document.querySelectorAll('button')].filter(
@@ -2080,7 +2118,8 @@ async function webdavUsersSection(browser, check, errors) {
           ).length,
           footerText: document.body.innerText.includes('仅监听 127.0.0.1'),
         }
-      })
+      }, CAPS)
+    const capsOfRow = (s, name) => s.rows.find((r) => r.name === name)?.caps ?? null
 
     // 面板里找按钮（按去空白后的文字）并点击
     async function panelButton(group, text) {
@@ -2118,7 +2157,8 @@ async function webdavUsersSection(browser, check, errors) {
       if (!ok) throw new Error(`弹窗里找不到按钮：${text}`)
     }
 
-    // 填顶层弹窗的表单：null 的字段不动（顺序：名称 / 密码 / 根文件夹 + 只读勾选）
+    // 填顶层弹窗的表单：null 的字段不动（顺序：名称 / 密码 / 根文件夹 + 权限胶囊）。
+    // perms 的键是胶囊 title、值是期望的勾选状态——胶囊是切换按钮，先读当前状态再决定点不点。
     async function fillModal(fields) {
       await page.evaluate((f) => {
         const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
@@ -2131,12 +2171,26 @@ async function webdavUsersSection(browser, check, errors) {
         if (f.name !== null) set(texts[0], f.name)
         if (f.password !== null) set(m.querySelector('input[type="password"]'), f.password)
         if (f.root !== null) set(texts[1], f.root)
-        if (f.readOnly !== null) {
-          const cb = m.querySelector('input[type="checkbox"]')
-          if (cb.checked !== f.readOnly) cb.click()
+        for (const [title, want] of Object.entries(f.perms ?? {})) {
+          const btn = [...m.querySelectorAll('button')].find((b) => b.title === title)
+          if (!btn) throw new Error(`找不到权限胶囊：${title}`)
+          if (!!btn.querySelector('svg') !== want) btn.click()
         }
       }, fields)
     }
+
+    // 顶层弹窗里权限胶囊的当前勾选状态
+    const modalCaps = () =>
+      page.evaluate((capTitles) => {
+        const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
+        const m = modals[modals.length - 1]
+        const out = {}
+        for (const t of capTitles) {
+          const btn = [...(m?.querySelectorAll('button') ?? [])].find((b) => b.title === t)
+          out[t] = btn ? !!btn.querySelector('svg') : null
+        }
+        return out
+      }, CAPS)
 
     // 点某一行（按用户名找）行尾的 icon-btn（title = 编辑 / 删除）
     async function rowButton(userName, title) {
@@ -2153,6 +2207,23 @@ async function webdavUsersSection(browser, check, errors) {
         return true
       }, [userName, title])
       if (!ok) throw new Error(`行 ${userName} 里找不到按钮：${title}`)
+    }
+
+    // 点某一行（按用户名找）里的权限胶囊（行内即存）
+    async function rowCapsule(userName, title) {
+      const ok = await page.evaluate(([n, t]) => {
+        const dav = document.querySelector('[data-settings-group="dav-users"]')
+        const span = dav
+          ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n)
+          : null
+        const btn = span
+          ? [...span.closest('div').querySelectorAll('button')].find((b) => b.title === t)
+          : null
+        if (!btn) return false
+        btn.click()
+        return true
+      }, [userName, title])
+      if (!ok) throw new Error(`行 ${userName} 里找不到权限胶囊：${title}`)
     }
 
     // 顶层确认框的标题与正文段落（message + detail）
@@ -2172,10 +2243,10 @@ async function webdavUsersSection(browser, check, errors) {
     async function cleanup() {
       const n = await page.evaluate(async (p) => {
         try {
-          const st = await fetch('/api/system/webdav').then((r) => r.json())
-          const ids = (st.users ?? []).filter((u) => u.name.startsWith(p)).map((u) => u.id)
+          const st = await fetch('/api/system/accounts').then((r) => r.json())
+          const ids = (st.accounts ?? []).filter((a) => a.name.startsWith(p)).map((a) => a.id)
           for (const id of ids) {
-            await fetch(`/api/system/webdav/users/${id}`, { method: 'DELETE' })
+            await fetch(`/api/system/accounts/${id}`, { method: 'DELETE' })
           }
           return ids.length
         } catch {
@@ -2209,54 +2280,74 @@ async function webdavUsersSection(browser, check, errors) {
       hit('W0c 页脚「仅监听 127.0.0.1」已移除', !s.footerText, String(s.footerText))
       hit('W0d 页面上没有「保存」按钮（全部即存）', s.saveBtns === 0, String(s.saveBtns))
       hit(
-        'W1 账号面板有「账号」块与「添加账号」，初始空态无列表行',
-        s.addBtn && s.emptyHint && s.rows.length === 0,
-        JSON.stringify(s),
+        'W1 账号面板有「添加账号」，列表里有种子账号 demoUser',
+        s.addBtn && s.rows.some((r) => r.name === 'demoUser'),
+        JSON.stringify(s.rows.map((r) => r.name)),
       )
       hit(
-        'W2 账号面板没有密码输入框、也没有任何勾选框（旧主账号表单已移除）',
+        'W2 账号面板没有密码输入框、也没有任何勾选框（只读勾选已删）',
         s.pwInputs === 0 && s.checkCount === 0,
         JSON.stringify({ pwInputs: s.pwInputs, checkCount: s.checkCount }),
       )
 
-      // 添加：名称 / 密码 / 手输根文件夹 / 只读
+      // 添加：名称 / 密码 / 手输根文件夹 / 只带「读 WebDAV」的权限
       await openAdd()
       s = await waitFor(snap, (x) => x.titles.includes('添加账号'), '添加对话框打开')
       hit('W3 点「添加账号」弹出对话框', s.titles.length === 1, JSON.stringify(s.titles))
-      await fillModal({ name: alice, password: 'pw-123456', root: '/相册/测试', readOnly: true })
+      await fillModal({
+        name: alice,
+        password: 'pw-123456',
+        root: '/相册/测试',
+        perms: { '读 WebDAV': true, '写 WebDAV': false, '访问网页': false, '网页上传': false, '网页管理': false },
+      })
       await modalButton('保存')
-      s = await waitFor(snap, (x) => !x.titles.length && x.rows.includes(alice), '保存后列表出现该行')
+      s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === alice), '保存后列表出现该行')
+      const createdReq = accountRequests[accountRequests.length - 1]
       hit(
         'W4 保存成功：对话框关闭、列表出现该行',
-        !s.titles.length && s.rows.includes(alice) && !s.emptyHint,
-        JSON.stringify(s),
+        !s.titles.length && s.rows.some((r) => r.name === alice) && !s.emptyHint,
+        JSON.stringify(s.rows.map((r) => r.name)),
       )
       hit(
-        'W5 行内容：根文件夹路径与只读锁形图标',
-        s.locks === 1 && s.cardText.includes('/相册/测试'),
-        JSON.stringify(s),
+        'W4b 创建请求体：permissions 只带授予的「读 WebDAV」',
+        createdReq?.method === 'POST' &&
+          createdReq?.body?.name === alice &&
+          JSON.stringify(createdReq?.body?.permissions) === JSON.stringify(['dav-read']),
+        JSON.stringify(createdReq?.body ?? null),
+      )
+      hit(
+        'W5 行内容：根文件夹路径、读胶囊已授予而写胶囊未授予',
+        s.cardText.includes('/相册/测试') &&
+          capsOfRow(s, alice)?.['读 WebDAV'] === true &&
+          capsOfRow(s, alice)?.['写 WebDAV'] === false,
+        JSON.stringify(capsOfRow(s, alice)),
       )
 
       // 编辑：预填 + 密码已设对勾；「选择」叠开选择器；Esc 只关选择器
       await rowButton(alice, '编辑')
       s = await waitFor(snap, (x) => x.titles.includes('编辑账号'), '编辑对话框打开')
-      const prefill = await page.evaluate(() => {
+      const prefill = await page.evaluate((capTitles) => {
         const modals = [...document.querySelectorAll('div.z-\\[70\\]')]
         const m = modals[modals.length - 1]
         const texts = [...m.querySelectorAll('input[type="text"]')]
+        const caps = {}
+        for (const t of capTitles) {
+          const btn = [...m.querySelectorAll('button')].find((b) => b.title === t)
+          caps[t] = btn ? !!btn.querySelector('svg') : null
+        }
         return {
           name: texts[0]?.value ?? null,
           root: texts[1]?.value ?? null,
           check: !!m.querySelector('div.relative > svg'),
-          readOnly: m.querySelector('input[type="checkbox"]')?.checked ?? null,
+          caps,
         }
-      })
+      }, CAPS)
       hit(
-        'W6 编辑对话框：名称与根文件夹预填、只读勾选、密码已设对勾',
+        'W6 编辑对话框：名称与根文件夹预填、读胶囊已授予、密码已设对勾',
         s.titles.includes('编辑账号') &&
           prefill.name === alice &&
           prefill.root === '/相册/测试' &&
-          prefill.readOnly === true &&
+          prefill.caps['读 WebDAV'] === true &&
           prefill.check,
         JSON.stringify({ titles: s.titles, ...prefill }),
       )
@@ -2284,14 +2375,29 @@ async function webdavUsersSection(browser, check, errors) {
         JSON.stringify(s.titles),
       )
 
-      // 去掉只读 → 保存：锁形图标消失
-      await fillModal({ name: null, password: null, root: null, readOnly: false })
-      await modalButton('保存')
-      s = await waitFor(snap, (x) => !x.titles.length && x.rows.includes(alice) && x.locks === 0, '编辑保存完成')
+      // 对话框里勾「网页上传」：隐含项「访问网页」立即自动带上；保存后 PUT + 回填
+      await fillModal({ name: null, password: null, root: null, perms: { '网页上传': true } })
+      const dlgCaps = await modalCaps()
       hit(
-        'W9 去掉只读保存：对话框关闭、行还在、锁图标消失',
-        !s.titles.length && s.rows.includes(alice) && s.locks === 0,
-        JSON.stringify(s),
+        'W9 对话框里勾「网页上传」：「访问网页」（隐含项）自动带上',
+        dlgCaps['网页上传'] === true && dlgCaps['访问网页'] === true,
+        JSON.stringify(dlgCaps),
+      )
+      await modalButton('保存')
+      s = await waitFor(
+        snap,
+        (x) => !x.titles.length && capsOfRow(x, alice)?.['网页上传'] === true,
+        'W9 保存后回填',
+      )
+      const put9 = accountRequests[accountRequests.length - 1]
+      hit(
+        'W9b 保存的 PUT：permissions 是对话框的集合，后端补齐隐含项后界面回填',
+        put9?.method === 'PUT' &&
+          put9?.body?.permissions?.join() === 'dav-read,web-upload' &&
+          capsOfRow(s, alice)?.['访问网页'] === true &&
+          capsOfRow(s, alice)?.['读 WebDAV'] === true &&
+          capsOfRow(s, alice)?.['网页管理'] === false,
+        JSON.stringify({ put: put9?.body ?? null, caps: capsOfRow(s, alice) }),
       )
 
       // 负向一：重名（大小写变体）被拒
@@ -2299,39 +2405,69 @@ async function webdavUsersSection(browser, check, errors) {
       await openAdd()
       await waitFor(snap, (x) => x.titles.includes('添加账号'), '重开添加对话框')
       const variant = alice.toUpperCase()
-      await fillModal({ name: variant, password: 'pw-123456', root: '/', readOnly: false })
+      await fillModal({ name: variant, password: 'pw-123456', root: '/', perms: { '读 WebDAV': true } })
       await modalButton('保存')
       await page.waitForFunction(() => document.body.innerText.includes('用户名已存在'), { timeout: 5000 })
       s = await snap()
       hit(
         'W10 重名（大小写变体）被拒：对话框没关、行数不变',
-        s.titles.includes('添加账号') && s.rows.length === rowsBefore && !s.rows.includes(variant),
-        JSON.stringify({ titles: s.titles, rows: s.rows }),
+        s.titles.includes('添加账号') && s.rows.length === rowsBefore && !s.rows.some((r) => r.name === variant),
+        JSON.stringify({ titles: s.titles, rows: s.rows.map((r) => r.name) }),
       )
 
-      // 负向二：密码为空被拒
-      await fillModal({ name: bob, password: '', root: '/文档', readOnly: false })
+      // 负向二：密码为空被拒（前端拦下或后端 400：对话框都不该关、行数不变）
+      await fillModal({ name: bob, password: '', root: '/文档', perms: { '读 WebDAV': true } })
       await modalButton('保存')
-      await page.waitForFunction(() => document.body.innerText.includes('密码不能为空'), { timeout: 5000 })
+      await sleep(500)
       s = await snap()
       hit(
         'W11 密码为空被拒：对话框没关、行数不变',
-        s.titles.includes('添加账号') && s.rows.length === rowsBefore,
-        JSON.stringify({ titles: s.titles, rows: s.rows }),
+        s.titles.includes('添加账号') && s.rows.length === rowsBefore && !s.rows.some((r) => r.name === bob),
+        JSON.stringify({ titles: s.titles, rows: s.rows.map((r) => r.name) }),
       )
       await modalButton('取消')
       s = await waitFor(snap, (x) => !x.titles.length, '关掉添加对话框')
 
-      // 新建第二个账号（可写），随后删除它
+      // 新建第二个账号（读 + 写 + 网页），随后做行内胶囊断言、再删除它
       await openAdd()
       await waitFor(snap, (x) => x.titles.includes('添加账号'), '再开添加对话框')
-      await fillModal({ name: bob, password: 'pw-654321', root: '/文档', readOnly: false })
+      await fillModal({
+        name: bob,
+        password: 'pw-654321',
+        root: '/文档',
+        perms: { '读 WebDAV': true, '写 WebDAV': true, '访问网页': true, '网页上传': false, '网页管理': false },
+      })
       await modalButton('保存')
-      s = await waitFor(snap, (x) => !x.titles.length && x.rows.includes(bob), '第二个账号出现')
+      s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === bob), '第二个账号出现')
       hit(
-        'W12 新建第二个账号成功',
-        !s.titles.length && s.rows.length === rowsBefore + 1 && s.rows.includes(bob),
-        JSON.stringify(s),
+        'W12 新建第二个账号（读+写+网页）成功',
+        !s.titles.length && s.rows.length === rowsBefore + 1 && s.rows.some((r) => r.name === bob),
+        JSON.stringify(s.rows.map((r) => r.name)),
+      )
+
+      // 行内点「网页上传」即存：PUT 带 web-upload，后端补齐后界面回填
+      await rowCapsule(bob, '网页上传')
+      s = await waitFor(snap, (x) => capsOfRow(x, bob)?.['网页上传'] === true, '行内「网页上传」保存并回填')
+      const putB = accountRequests[accountRequests.length - 1]
+      hit(
+        'W12b 行内点「网页上传」即存：PUT 带 web-upload，回填后「访问网页」已勾',
+        putB?.method === 'PUT' &&
+          putB?.body?.permissions?.join() === 'dav-read,dav-write,web,web-upload' &&
+          capsOfRow(s, bob)?.['访问网页'] === true,
+        JSON.stringify({ put: putB?.body ?? null, caps: capsOfRow(s, bob) }),
+      )
+
+      // 行内关「读 WebDAV」：「写 WebDAV」连带关闭，网页权限保持
+      await rowCapsule(bob, '读 WebDAV')
+      s = await waitFor(snap, (x) => capsOfRow(x, bob)?.['读 WebDAV'] === false, '行内取消「读 WebDAV」并回填')
+      const putC = accountRequests[accountRequests.length - 1]
+      hit(
+        'W12c 行内关「读 WebDAV」：「写 WebDAV」连带关闭、网页权限保持，PUT 集合正确',
+        putC?.body?.permissions?.join() === 'web,web-upload' &&
+          capsOfRow(s, bob)?.['写 WebDAV'] === false &&
+          capsOfRow(s, bob)?.['访问网页'] === true &&
+          capsOfRow(s, bob)?.['网页上传'] === true,
+        JSON.stringify({ put: putC?.body ?? null, caps: capsOfRow(s, bob) }),
       )
 
       await rowButton(bob, '删除')
@@ -2344,15 +2480,19 @@ async function webdavUsersSection(browser, check, errors) {
       )
       await page.screenshot({ path: tmpShot('webdav-user-confirm.png') })
       await modalButton('删除')
-      s = await waitFor(snap, (x) => !x.titles.length && !x.rows.includes(bob), '删除完成')
-      hit('W14 确认后行消失，其余行不受影响', !s.rows.includes(bob) && s.rows.includes(alice), JSON.stringify(s))
+      s = await waitFor(snap, (x) => !x.titles.length && !x.rows.some((r) => r.name === bob), '删除完成')
+      hit(
+        'W14 确认后行消失，其余行不受影响',
+        !s.rows.some((r) => r.name === bob) && s.rows.some((r) => r.name === alice),
+        JSON.stringify(s.rows.map((r) => r.name)),
+      )
 
       // 取消删除：行还在
       await rowButton(alice, '删除')
       await waitFor(snap, (x) => x.titles.includes('删除账号'), '删除确认框再开')
       await page.keyboard.press('Escape')
       s = await waitFor(snap, (x) => !x.titles.length, '确认框取消')
-      hit('W15 取消删除：行还在', !s.titles.length && s.rows.includes(alice), JSON.stringify(s))
+      hit('W15 取消删除：行还在', !s.titles.length && s.rows.some((r) => r.name === alice), JSON.stringify(s.rows.map((r) => r.name)))
 
       // 护栏：面板里不应再有端口输入框与「公网访问」勾选（两道开关已合成一道）
       s = await snap()
@@ -2361,30 +2501,6 @@ async function webdavUsersSection(browser, check, errors) {
         s.numberInputs === 0 && !s.publicCheck,
         JSON.stringify({ numberInputs: s.numberInputs, publicCheck: s.publicCheck }),
       )
-
-      // 点「启用」即存（无保存按钮可点）：地址列表出现（此时远程访问是关闭的：只有回环一项）
-      await page.evaluate(() => {
-        const wd = document.querySelector('[data-settings-group="webdav"]')
-        wd.querySelector('input[type="checkbox"]').click()
-      })
-      s = await waitFor(
-        snap,
-        (x) => x.urlItems.length >= 1 && x.urlItems.every((u) => u.endsWith('/dav/')),
-        '开启后地址列表出现',
-      )
-      hit(
-        'W17 开启服务（即存）：地址列表非空、只有回环一项、以 /dav/ 结尾',
-        s.urlItems.length === 1 && s.urlItems[0].includes('127.0.0.1'),
-        JSON.stringify(s.urlItems),
-      )
-
-      // 再点「启用」即存：地址列表消失
-      await page.evaluate(() => {
-        const wd = document.querySelector('[data-settings-group="webdav"]')
-        wd.querySelector('input[type="checkbox"]').click()
-      })
-      s = await waitFor(snap, (x) => x.urlItems.length === 0, '关闭后地址列表消失')
-      hit('W18 关闭服务（即存）：地址列表清空', s.urlItems.length === 0, JSON.stringify(s.urlItems))
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('webdav-user-error.png') }).catch(() => {})
@@ -2393,27 +2509,43 @@ async function webdavUsersSection(browser, check, errors) {
     }
 
     // 接口级护栏（跑在 mock 的内存态上；400 的控制台噪音已由 ignore4xx 过滤）。
-    // 「账号数为 0 不能开启」「开启时删最后一个账号被拒」之外，再验新契约的 urls 形态
-    // 与「远程访问开启后地址多出局域网一项」的联动。会临时开启服务 / 远程访问，finally
-    // 里先恢复进入本节时的 enabled（此时至少还有测试账号，恢复成开启也能过校验），
+    // 「没有 WebDAV 账号时开启被拒」「开启时删最后一个 WebDAV 账号被拒」两条；会把全部
+    // 账号的 WebDAV 权限临时撤掉并开关服务，finally 里恢复进入本节时的账号权限与 enabled，
     // 再按前缀把测试账号删干净。
-    let st0 = null
-    let remote0 = null
+    let webdav0 = null
+    let accounts0 = null
     try {
-      st0 = await page.evaluate(async () => {
+      const snapshot = await page.evaluate(async () => {
         const st = await fetch('/api/system/webdav').then((r) => r.json())
-        return { enabled: !!st.enabled }
+        const accs = await fetch('/api/system/accounts').then((r) => r.json())
+        return {
+          enabled: !!st.enabled,
+          webdavKeys: Object.keys(st).sort(),
+          accounts: (accs.accounts ?? []).map((a) => ({ id: a.id, permissions: a.permissions })),
+        }
       })
-      remote0 = await page.evaluate(async () => {
-        const st = await fetch('/api/system/remote').then((r) => r.json())
-        return { enabled: !!st.enabled }
-      })
-      const nUsers = await page.evaluate(() =>
-        fetch('/api/system/webdav')
-          .then((r) => r.json())
-          .then((st) => (st.users ?? []).length),
+      webdav0 = snapshot.enabled
+      accounts0 = snapshot.accounts
+      hit(
+        'W19a 设置接口形状：GET /api/system/webdav 只有 enabled，账号列表里都有 permissions',
+        snapshot.webdavKeys.join() === 'enabled' && snapshot.accounts.length > 0 &&
+          snapshot.accounts.every((a) => Array.isArray(a.permissions)),
+        JSON.stringify({ webdavKeys: snapshot.webdavKeys, n: snapshot.accounts.length }),
       )
-      if (nUsers !== 0) throw new Error(`前提不成立：仍有 ${nUsers} 个账号`)
+
+      // 撤掉全部账号的 WebDAV 权限（含权限全有的种子账号）→ 开启被拒
+      const stripped = await page.evaluate(async (list) => {
+        const out = []
+        for (const a of list) {
+          const res = await fetch(`/api/system/accounts/${a.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ permissions: ['web'] }),
+          })
+          out.push(res.status)
+        }
+        return out
+      }, accounts0)
       const put0 = await page.evaluate(async () => {
         const res = await fetch('/api/system/webdav', {
           method: 'PUT',
@@ -2423,31 +2555,34 @@ async function webdavUsersSection(browser, check, errors) {
         return { status: res.status, body: await res.json().catch(() => null) }
       })
       const after0 = await page.evaluate(() =>
-        fetch('/api/system/webdav')
-          .then((r) => r.json())
-          .then((st) => ({ enabled: st.enabled, urls: st.urls })),
+        fetch('/api/system/webdav').then((r) => r.json()),
       )
       hit(
-        'W19 账号数为 0 时开启被拒：回 400、服务保持关闭、urls 为空数组',
-        put0.status === 400 &&
-          put0.body?.message === '开启服务需要先添加账号' &&
+        'W19 全部账号都没有 WebDAV 权限时开启被拒：回 400、服务保持关闭、响应只有 enabled',
+        stripped.every((s) => s === 200) &&
+          put0.status === 400 &&
+          put0.body?.message === '开启服务需要先添加 WebDAV 账号' &&
           after0.enabled === false &&
-          Array.isArray(after0.urls) &&
-          after0.urls.length === 0,
-        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled} urls=${JSON.stringify(after0.urls)}`,
+          Object.keys(after0).sort().join() === 'enabled',
+        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled} keys=${JSON.stringify(Object.keys(after0))}`,
       )
 
-      // 建一个测试账号 → 开启成功 → 删最后一个账号被拒且账号仍在
+      // 建一个 WebDAV 账号 → 开启成功（响应形状只有 enabled）→ 删最后一个 WebDAV 账号被拒且账号仍在
       const guard = `wdtest-g-${suffix}`
       const made = await page.evaluate(async (u) => {
-        const res = await fetch('/api/system/webdav/users', {
+        const res = await fetch('/api/system/accounts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: u, password: 'pw-31337', root: '/', read_only: false }),
+          body: JSON.stringify({ name: u, password: 'pw-31337', root: '/', permissions: ['dav-read', 'dav-write'] }),
         })
         return { status: res.status, body: await res.json().catch(() => null) }
       }, guard)
       if (made.status !== 200 || !made.body?.id) throw new Error(`建测试账号失败：${JSON.stringify(made)}`)
+      hit(
+        'W20a 账号响应形状：permissions 按契约顺序输出（隐含项已补齐）',
+        JSON.stringify(made.body.permissions) === JSON.stringify(['dav-read', 'dav-write']),
+        JSON.stringify(made.body),
+      )
       const on = await page.evaluate(async () => {
         const res = await fetch('/api/system/webdav', {
           method: 'PUT',
@@ -2457,90 +2592,55 @@ async function webdavUsersSection(browser, check, errors) {
         return { status: res.status, body: await res.json().catch(() => null) }
       })
       hit(
-        'W20 有账号时开启成功：enabled=true、urls 是以 /dav/ 结尾的回环地址',
-        on.status === 200 &&
-          on.body?.enabled === true &&
-          on.body?.urls?.length === 1 &&
-          on.body.urls[0].startsWith('http://127.0.0.1:') &&
-          on.body.urls[0].endsWith('/dav/'),
+        'W20 有 WebDAV 账号时开启成功：enabled=true、响应只有 enabled 字段',
+        on.status === 200 && on.body?.enabled === true && Object.keys(on.body).sort().join() === 'enabled',
         JSON.stringify(on.body),
       )
       const del = await page.evaluate(async (id) => {
-        const res = await fetch(`/api/system/webdav/users/${id}`, { method: 'DELETE' })
+        const res = await fetch(`/api/system/accounts/${id}`, { method: 'DELETE' })
         return { status: res.status, body: await res.json().catch(() => null) }
       }, made.body.id)
       const afterDel = await page.evaluate(async (id) => {
-        const st = await fetch('/api/system/webdav').then((r) => r.json())
-        return { n: (st.users ?? []).length, still: (st.users ?? []).some((u) => u.id === id) }
+        const accs = await fetch('/api/system/accounts').then((r) => r.json())
+        return { n: (accs.accounts ?? []).length, still: (accs.accounts ?? []).some((a) => a.id === id) }
       }, made.body.id)
       hit(
-        'W21 开启时删最后一个账号被拒：回 400、账号仍在',
+        'W21 开启时删最后一个 WebDAV 账号被拒：回 400、账号仍在',
         del.status === 400 &&
-          del.body?.message === 'WebDAV 开启时至少保留一个账号' &&
-          afterDel.n === 1 &&
+          del.body?.message === 'WebDAV 开启时至少保留一个 WebDAV 账号' &&
+          afterDel.n === accounts0.length + 1 &&
           afterDel.still,
         `${del.status} ${del.body?.message ?? ''} | 剩 ${afterDel.n} 个`,
-      )
-
-      // 远程访问联动：开启后 WebDAV 的 urls 多出局域网一项，关回后恢复回环一项
-      const remoteOn = await page.evaluate(async () => {
-        const res = await fetch('/api/system/remote', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            enabled: true,
-            allowed_ips: ['203.0.113.7'],
-            allowed_hosts: [],
-            password: 'pw-31337',
-          }),
-        })
-        return { status: res.status, body: await res.json().catch(() => null) }
-      })
-      const withLan = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
-      const remoteOff = await page.evaluate(async () => {
-        const res = await fetch('/api/system/remote', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: false, allowed_ips: [], allowed_hosts: [] }),
-        })
-        return { status: res.status }
-      })
-      const back = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
-      hit(
-        'W22 远程访问开启后 WebDAV 地址多出局域网一项，关回后恢复',
-        remoteOn.status === 200 &&
-          remoteOff.status === 200 &&
-          withLan.urls.length === 2 &&
-          withLan.urls[1].includes('192.168.') &&
-          back.urls.length === 1,
-        JSON.stringify({ withLan: withLan.urls, back: back.urls }),
       )
     } catch (e) {
       hit('接口级护栏执行中断', false, String(e).slice(0, 300))
     } finally {
-      if (remote0 && !remote0.enabled) {
+      // 恢复顺序：先还原全部账号权限（种子回到 WebDAV 账号）→ 按前缀删测试账号 → 恢复 enabled
+      if (accounts0) {
         await page
-          .evaluate(async () => {
-            await fetch('/api/system/remote', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ enabled: false, allowed_ips: [], allowed_hosts: [] }),
-            })
-          })
-          .catch(() => {})
-      }
-      if (st0) {
-        await page
-          .evaluate(async (s) => {
-            await fetch('/api/system/webdav', {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ enabled: s.enabled }),
-            })
-          }, st0)
+          .evaluate(async (list) => {
+            for (const a of list) {
+              await fetch(`/api/system/accounts/${a.id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ permissions: a.permissions }),
+              }).catch(() => {})
+            }
+          }, accounts0)
           .catch(() => {})
       }
       await cleanup()
+      if (webdav0 !== null) {
+        await page
+          .evaluate(async (enabled) => {
+            await fetch('/api/system/webdav', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled }),
+            })
+          }, webdav0)
+          .catch(() => {})
+      }
     }
   })
   console.log(`小计 ${total} 项，失败 ${failed} 项`)
@@ -2549,8 +2649,6 @@ async function webdavUsersSection(browser, check, errors) {
 
 // ---------- 第八节：远程访问设置（SettingsView 远程访问卡） ----------
 // 把页面请求里的 /api/system/remote 拦截成按契约应答的假后端，其余请求照常走 vite 代理。
-// /api/system/webdav 的 GET 一并拦截：地址列表随假后端的 remote.enabled 联动（模拟 mock
-// 的行为——真 mock 的联动依赖它自己的 remote 状态，而这节的 PUT 全被假后端吃掉，永远开不了）。
 // 不直接用真 mock 的原因：password_set 一旦置位无法经契约接口清除，连跑两遍时「无密码启用
 // 被拒」会失真；假后端随隐身上下文销毁，状态不残留（mock 实现本身另有手工核对）。
 // 浏览器的原生认证弹窗不在验证范围（假后端不返回 401）。
@@ -2580,30 +2678,13 @@ function validHostText(raw) {
 }
 
 // 假远程后端：GET / PUT /api/system/remote，校验不通过 400 且状态不变（照契约，开启时
-// 先查密码、再查白名单至少一项）；同时接管 GET /api/system/webdav，urls 随 remote.enabled
-// 联动（服务开着 → 回环一项，远程开启 → 追加局域网一项）。返回 puts（每次 PUT 的请求体）供断言。
+// 先查密码、再查白名单至少一项）。返回 puts（每次 PUT 的请求体）供断言。
 function installFakeRemote(page) {
   const state = { enabled: false, allowed_ips: [], allowed_hosts: [], password_set: false }
-  // 假 WebDAV 服务一开始就开着，地址列表才可见
-  const dav = {
-    enabled: true,
-    users: [{ id: 'fake-dav-user', name: 'dav-user', root: '/', read_only: false, password_set: true }],
-  }
-  const davUrls = () =>
-    dav.enabled
-      ? ['http://127.0.0.1:13900/dav/', ...(state.enabled ? ['http://192.168.1.10:13900/dav/'] : [])]
-      : []
   const puts = []
   page.setRequestInterception(true)
   page.on('request', (req) => {
     const url = new URL(req.url())
-    if (url.pathname === '/api/system/webdav' && req.method() === 'GET') {
-      return req.respond({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ enabled: dav.enabled, users: dav.users, urls: davUrls() }),
-      })
-    }
     if (url.pathname !== '/api/system/remote') return req.continue()
     const reply = (status, body) =>
       req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -2659,14 +2740,12 @@ async function remoteSection(browser, check, errors) {
     wireErrors(page, '远程访问', hit, errors, { ignore4xx: true })
     const fake = installFakeRemote(page)
 
-    // 「网络」面板（data-settings-group="network"）快照；顺带抓 WebDAV 面板的地址列表
-    // （随假后端的 remote.enabled 联动）。地址项是 WebDAV 面板里 button 内的等宽 span。
+    // 「网络」面板（data-settings-group="network"）快照。
     // 白名单读两个标签输入框（data-tag-input）里的胶囊（data-tag 原文）；错误框按
     // .text-error 找（TagInput 的 hover:text-error 是完整 token，不会被误匹配）。
     const panelOf = () =>
       page.evaluate(() => {
         const net = document.querySelector('[data-settings-group="network"]')
-        const wd = document.querySelector('[data-settings-group="webdav"]')
         if (!net) return null
         const tags = (name) =>
           [...net.querySelectorAll(`[data-tag-input="${name}"] [data-tag]`)].map((el) =>
@@ -2686,10 +2765,6 @@ async function remoteSection(browser, check, errors) {
           ).length,
           plainWarn: net.textContent.includes('公网访问为明文 HTTP'),
           proxyHint: net.textContent.includes('反向代理 / 穿透须透传 Host'),
-          davUrls: wd
-            ? [...wd.querySelectorAll('button span.font-mono')].map((s) => s.textContent.trim())
-            : null,
-          davLoading: wd ? wd.textContent.includes('读取设置') : null,
         }
       })
 
@@ -2765,18 +2840,17 @@ async function remoteSection(browser, check, errors) {
         label,
       )
 
-    // 进设置页（可从其它视图切回来复用：设置页重挂载会重新拉取）。
-    // 同时等 WebDAV 面板加载完（没有「读取设置…」），避免地址列表的竞态。
+    // 进设置页（可从其它视图切回来复用：设置页重挂载会重新拉取）
     const openSettings = async (hint) => {
       await page.evaluate(() => {
         const btn = document.querySelector('aside nav button[title="设置"]')
         if (!btn) throw new Error('找不到侧栏入口：设置')
         btn.click()
       })
-      await waitFor(panelOf, (c) => c && c.enabled !== null && c.davLoading === false, hint)
+      await waitFor(panelOf, (c) => c && c.enabled !== null, hint)
     }
 
-    // 切走再切回设置页：设置页重新挂载、重新拉取（WebDAV 地址列表借此随 remote 状态刷新）
+    // 切走再切回设置页：设置页重新挂载、重新拉取
     const reopenSettings = async () => {
       await page.evaluate(() => {
         const btn = document.querySelector('aside nav button[title="个人云"]')
@@ -2792,7 +2866,7 @@ async function remoteSection(browser, check, errors) {
       await openSettings('网络面板出现')
       const c1 = await panelOf()
       hit(
-        'R1 网络面板初始形态：开关关、两个标签输入框（初始两条列表为空）、密码框无对勾、无明文提醒、无保存按钮、没有监听单选；WebDAV 地址只有回环一项',
+        'R1 网络面板初始形态：开关关、两个标签输入框（初始两条列表为空）、密码框无对勾、无明文提醒、无保存按钮、没有监听单选',
         c1.enabled === false &&
           c1.radios === 0 &&
           c1.tagInputs === 2 &&
@@ -2801,9 +2875,7 @@ async function remoteSection(browser, check, errors) {
           !c1.check &&
           !c1.plainWarn &&
           !c1.proxyHint &&
-          c1.saveBtns === 0 &&
-          c1.davUrls?.length === 1 &&
-          c1.davUrls[0].endsWith('/dav/'),
+          c1.saveBtns === 0,
         JSON.stringify(c1),
       )
 
@@ -2851,18 +2923,14 @@ async function remoteSection(browser, check, errors) {
         JSON.stringify({ st: st4, put: fake.puts[2] }),
       )
 
-      // 勾「允许远程连接」即存：开启成功，明文 HTTP 提醒出现，联动侧 WebDAV 地址多出局域网一项
+      // 勾「允许远程连接」即存：开启成功，明文 HTTP 提醒出现
       await toggleEnabled()
       const b5 = await waitFor(panelOf, (c) => c.plainWarn, '明文提醒出现')
       const st5 = await backendState()
-      const dav5 = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
       hit(
-        'R5 启用成功（即存）：enabled=true、明文 HTTP 提醒、联动侧 WebDAV urls 多出局域网一项',
-        st5.enabled === true &&
-          b5.plainWarn &&
-          dav5.urls?.length === 2 &&
-          dav5.urls[1].includes('192.168.'),
-        JSON.stringify({ st: st5, davUrls: dav5.urls }),
+        'R5 启用成功（即存）：enabled=true、明文 HTTP 提醒',
+        st5.enabled === true && b5.plainWarn,
+        JSON.stringify({ st: st5 }),
       )
 
       // 白名单 IP 填非法值：被拒，错误显示、胶囊回弹（重新 GET 后服务端状态覆盖本地）
@@ -2888,7 +2956,7 @@ async function remoteSection(browser, check, errors) {
         JSON.stringify(st7),
       )
 
-      // 填一条合法 IP：即存成功；远程访问开着时重进设置页，WebDAV 地址列表应显示两项
+      // 填一条合法 IP：即存成功；重进设置页后白名单回显成胶囊
       await fillCard({ ips: '203.0.113.7' })
       await waitLastPut((p) => p.allowed_ips.join() === '203.0.113.7', 'IP 的即存 PUT 到达')
       await waitFor(panelOf, (c) => c.ips.join() === '203.0.113.7', 'IP 胶囊出现')
@@ -2896,28 +2964,24 @@ async function remoteSection(browser, check, errors) {
       await reopenSettings()
       const c8 = await panelOf()
       hit(
-        'R8 合法 IP 即存成功：IP 入白名单、明文 HTTP 提醒仍在、重进设置页后 WebDAV 地址列表两项',
+        'R8 合法 IP 即存成功：IP 入白名单、明文 HTTP 提醒仍在、重进设置页后回显成胶囊',
         st8.allowed_ips.join() === '203.0.113.7' &&
           st8.enabled === true &&
           c8.plainWarn &&
-          c8.davUrls?.length === 2 &&
-          c8.davUrls[1].includes('192.168.'),
-        JSON.stringify({ st: st8, davUrls: c8.davUrls }),
+          c8.ips.join() === '203.0.113.7',
+        JSON.stringify({ st: st8, ips: c8.ips }),
       )
 
-      // 取消启用：即存成功，明文提醒消失；再重进设置页，WebDAV 地址随 remote 关闭缩回一项
+      // 取消启用：即存成功，明文提醒消失；重进设置页开关保持关闭
       await toggleEnabled()
       const b9 = await waitFor(panelOf, (c) => c && !c.plainWarn && !c.enabled, '关闭成功提醒消失')
       const st9 = await backendState()
       await reopenSettings()
       const c9 = await panelOf()
       hit(
-        'R9 关闭远程访问（即存）：enabled=false、明文提醒消失、重进设置页后 WebDAV 地址回到回环一项',
-        st9.enabled === false &&
-          !b9.plainWarn &&
-          c9.davUrls?.length === 1 &&
-          c9.davUrls[0].endsWith('/dav/'),
-        JSON.stringify({ st: st9, before: b9.davUrls, after: c9.davUrls }),
+        'R9 关闭远程访问（即存）：enabled=false、明文提醒消失、重进设置页后开关仍为关',
+        st9.enabled === false && !b9.plainWarn && c9.enabled === false,
+        JSON.stringify({ st: st9, after: { enabled: c9.enabled } }),
       )
 
       // —— 标签输入框的行为（此时 enabled=false，即存的 PUT 不吃密码 / 白名单校验）——
@@ -3008,6 +3072,24 @@ async function remoteSection(browser, check, errors) {
           t15.hosts.join() === 'loop.example.com,apps.example.com',
         JSON.stringify(t15),
       )
+
+      // 「添加」按钮提交：输入框设值（不带尾随分隔符）+ input 事件 → 点 data-tag-commit
+      await page.evaluate(() => {
+        const box = document.querySelector('[data-tag-input="ips"]')
+        const add = box?.querySelector('[data-tag-add]')
+        const commit = box?.querySelector('[data-tag-commit]')
+        if (!add || !commit) throw new Error('找不到标签输入框的「添加」按钮')
+        add.value = '10.0.0.5'
+        add.dispatchEvent(new Event('input', { bubbles: true }))
+        commit.click()
+      })
+      await waitLastPut((p) => p.allowed_ips.join() === '198.51.100.0/24,10.0.0.5', '「添加」按钮的即存 PUT 到达')
+      const t16 = await waitFor(panelOf, (c) => c.ips.join() === '198.51.100.0/24,10.0.0.5', '「添加」按钮提交的胶囊出现')
+      hit(
+        'R16 白名单「添加」按钮提交：设值 + 点按钮即存，胶囊与 PUT 请求体一致',
+        t16.ips.join() === '198.51.100.0/24,10.0.0.5',
+        JSON.stringify(t16.ips),
+      )
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('remote-error.png') }).catch(() => {})
@@ -3017,7 +3099,7 @@ async function remoteSection(browser, check, errors) {
   return { total, failed }
 }
 
-// 入口：依次跑九节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
+// 入口：依次跑各节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
   const pins = await pinsSection(browser, check, errors)
@@ -3025,8 +3107,9 @@ export async function runRegressionChecks({ browser, check, errors }) {
   const escStack = await escStackSection(browser, check, errors)
   const upload = await uploadSection(browser, check, errors)
   const views = await viewsSection(browser, check, errors)
-  const webdavUsers = await webdavUsersSection(browser, check, errors)
+  const accounts = await accountsSection(browser, check, errors)
   const remote = await remoteSection(browser, check, errors)
   const remoteEntries = await remoteEntriesSection({ browser, check, errors })
-  return { picker, pins, transfers, escStack, upload, views, webdavUsers, remote, remoteEntries }
+  const accountSessions = await accountSessionSection({ browser, check, errors })
+  return { picker, pins, transfers, escStack, upload, views, accounts, remote, remoteEntries, accountSessions }
 }

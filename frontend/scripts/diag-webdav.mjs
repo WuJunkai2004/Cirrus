@@ -18,6 +18,7 @@
 // WebDAV 认证封 10 分钟，因此刻意排在所有需要正确密码的用例之后。
 import { execSync } from 'node:child_process'
 import net from 'node:net'
+import { networkInterfaces } from 'node:os'
 
 const API = process.env.CIRRUS_API ?? 'http://127.0.0.1:13900'
 const BASE = `${API}/dav`
@@ -113,9 +114,10 @@ const listCloud = async (dirPath) =>
   (await api('GET', `/api/files/list?path=${encodeURIComponent(dirPath)}&page=1&page_size=500`)).json?.items ?? []
 const getWebdav = () => api('GET', '/api/system/webdav')
 const setWebdav = (body) => api('PUT', '/api/system/webdav', body)
-const postUser = (body) => api('POST', '/api/system/webdav/users', body)
-const patchUser = (id, body) => api('PUT', `/api/system/webdav/users/${id}`, body)
-const deleteUser = (id) => api('DELETE', `/api/system/webdav/users/${id}`)
+const getAccounts = () => api('GET', '/api/system/accounts')
+const postAccount = (body) => api('POST', '/api/system/accounts', body)
+const patchAccount = (id, body) => api('PUT', `/api/system/accounts/${id}`, body)
+const deleteAccount = (id) => api('DELETE', `/api/system/accounts/${id}`)
 /**
  * 裸 socket 原样发一段 HTTP/1.1 请求文本，读回全部字节。HTTP 客户端（fetch）会把
  * `/dav/..` 这样的路径先规范化掉，「爬出前缀」「非回环闸门」这两类检查必须原样发出。
@@ -154,16 +156,23 @@ const update = async (patch) => {
 }
 
 let userId = null
-let init = null // 开始时的 WebDAV 设置（只记 enabled）与账号列表
+let init = null // 开始时的 WebDAV 设置（只有 enabled）与账号列表
 try {
   // ---------- 0. 准备：记录初始状态、建临时目录与临时账号 ----------
   console.log('\n[0 准备]')
   init = (await getWebdav()).json
-  if (!init || !Array.isArray(init.users)) {
-    throw new Error(`GET /api/system/webdav 形态不对：${JSON.stringify(init)}`)
+  const accounts0 = await getAccounts()
+  if (!init || typeof init.enabled !== 'boolean' || !Array.isArray(accounts0.json?.accounts)) {
+    throw new Error(
+      `设置 / 账号接口形态不对：webdav=${JSON.stringify(init)} accounts=${JSON.stringify(accounts0.json)?.slice(0, 120)}`,
+    )
   }
   cfg = { enabled: !!init.enabled }
-  check('记录初始设置与账号列表', true, `enabled=${cfg.enabled}，已有账号 ${init.users.length} 个`)
+  check(
+    '记录初始设置与账号列表',
+    true,
+    `enabled=${cfg.enabled}，已有账号 ${accounts0.json.accounts.length} 个`,
+  )
 
   // 专用测试目录没有就建（已存在时后端回 409、忽略）
   await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
@@ -171,65 +180,65 @@ try {
   check('云端临时目录已创建（账号根目录）', mk.status === 200, `${mk.status} ${mk.json?.message ?? mk.json?.raw ?? ''}`)
   if (mk.status !== 200) throw new Error('云端临时目录创建失败，无法继续')
 
-  const created = await postUser({ name: USER, password: PASS, root: TMP, read_only: false })
+  const created = await postAccount({ name: USER, password: PASS, root: TMP, permissions: ['dav-read', 'dav-write'] })
   userId = created.json?.id ?? null
   check('临时账号创建成功', created.status === 200 && !!userId, `${created.status} ${JSON.stringify(created.json)}`)
   if (created.status !== 200 || !userId) throw new Error('临时账号创建失败，无法继续')
   check(
     '账号响应的形状：只给 password_set、不回传密码',
-    ['id', 'name', 'root', 'read_only', 'password_set'].every((k) => k in created.json) &&
+    ['id', 'name', 'root', 'permissions', 'password_set'].every((k) => k in created.json) &&
       created.json.password === undefined,
     JSON.stringify(created.json),
   )
   check('账号根目录已记录为临时目录', created.json.root === TMP, created.json.root)
+  check('临时账号带读写权限（dav-write 隐含 dav-read，已由后端补齐）',
+    JSON.stringify(created.json.permissions) === JSON.stringify(['dav-read', 'dav-write']),
+    JSON.stringify(created.json.permissions))
 
   // ---------- A. 设置接口 ----------
   console.log('\n[A 设置接口]')
   const g0 = (await getWebdav()).json
   check(
-    'GET 返回契约形状：只有 enabled / users / urls',
-    ['enabled', 'users', 'urls'].every((k) => k in g0) &&
-      ['public', 'port', 'running', 'error', 'username', 'read_only', 'password_set'].every((k) => !(k in g0)),
-    JSON.stringify({ ...g0, users: `${g0.users?.length} 个账号`, urls: g0.urls?.length ?? '?' }),
+    'GET /api/system/webdav 返回契约形状：只有 enabled',
+    ['enabled'].every((k) => k in g0) &&
+      ['public', 'port', 'users', 'urls', 'running', 'error', 'username', 'read_only', 'password_set'].every((k) => !(k in g0)),
+    JSON.stringify(g0),
   )
+  const accs0 = (await getAccounts()).json
   check(
-    '账号列表的形状',
-    (g0.users ?? []).every((u) => ['id', 'name', 'root', 'read_only', 'password_set'].every((k) => k in u)),
-    JSON.stringify(g0.users?.[0] ?? null),
+    '账号列表的形状（GET /api/system/accounts）',
+    (accs0.accounts ?? []).every((a) => ['id', 'name', 'root', 'permissions', 'password_set'].every((k) => k in a)),
+    JSON.stringify(accs0.accounts?.[0] ?? null),
   )
 
   // 「预期被拒」的请求只带无害载荷：就算校验回归、账号真被建出来，也只是一个根在临时目录里、
   // 只读、强密码的账号，并且当场删掉
-  const r1 = await postUser({ name: 'a:b', password: PASS, root: TMP, read_only: true })
+  const r1 = await postAccount({ name: 'a:b', password: PASS, root: TMP, permissions: ['dav-read'] })
   check('账号含冒号被拒绝', r1.status === 400, `${r1.status} ${r1.json.message ?? ''}`)
-  if (r1.status !== 400 && r1.json?.id) await deleteUser(r1.json.id)
-  // 新契约只认 enabled：请求里多出来的旧字段（独立监听时代的 public / port、
-  // 更早的主账号字段）必须被忽略；关闭态下 urls 是空数组
+  if (r1.status !== 400 && r1.json?.id) await deleteAccount(r1.json.id)
+  // 设置接口只认 enabled：请求里多出来的旧字段（独立监听时代的 public / port、
+  // 更早的主账号字段）必须被忽略
   const rExtra = await setWebdav({ enabled: false, public: false, port: 70000, username: 'ghost', password: 'x', read_only: true })
   check(
-    'PUT 忽略旧字段（public / port / 主账号字段）',
+    'PUT 忽略旧字段（public / port / 主账号字段），响应只有 enabled',
     rExtra.status === 200 &&
       rExtra.json.enabled === false &&
-      ['public', 'port', 'username', 'read_only', 'running', 'error'].every((k) => !(k in rExtra.json)) &&
-      Array.isArray(rExtra.json.urls) &&
-      rExtra.json.urls.length === 0,
-    JSON.stringify({ ...rExtra.json, users: `${rExtra.json.users?.length} 个` }),
+      ['public', 'port', 'username', 'read_only', 'running', 'error', 'users', 'urls'].every((k) => !(k in rExtra.json)),
+    JSON.stringify(rExtra.json),
   )
-  if ((init.users ?? []).length === 0) {
+  if ((accs0.accounts ?? []).filter((a) => a.permissions.includes('dav-read')).length === 0) {
     const r0 = await setWebdav({ enabled: true })
-    check('没有账号时开启被拒绝', r0.status === 400, `${r0.status} ${r0.json.message ?? ''}`)
+    check(
+      '没有 WebDAV 账号时开启被拒绝',
+      r0.status === 400 && r0.json.message === '开启服务需要先添加 WebDAV 账号',
+      `${r0.status} ${r0.json.message ?? ''}`,
+    )
   } else {
-    skip('没有账号时开启被拒绝', `开始时已有 ${init.users.length} 个账号，真机无法构造`)
+    skip('没有 WebDAV 账号时开启被拒绝', `开始时已有带 WebDAV 权限的账号，真机无法构造`)
   }
 
   const r4 = await update({ enabled: true })
-  const urls4 = r4.json?.urls ?? []
-  check('开启成功', r4.status === 200 && r4.json?.enabled === true, `${r4.status} ${JSON.stringify({ enabled: r4.json?.enabled, urls: urls4.length })}`)
-  check(
-    'urls 每项以 /dav/ 结尾且含回环一项',
-    urls4.length > 0 && urls4.every((u) => u.endsWith('/dav/')) && urls4.includes(`http://127.0.0.1:${mainPort}/dav/`),
-    urls4.join(' '),
-  )
+  check('开启成功', r4.status === 200 && r4.json?.enabled === true, `${r4.status} ${JSON.stringify(r4.json)}`)
   check('密码没有明文落盘', !/password\s*=/.test(execSync(`type "%APPDATA%\\cirrus\\config.toml"`, { encoding: 'utf8' }).replace(/password_hash/g, '')))
 
   // ---------- B. 认证 ----------
@@ -385,13 +394,17 @@ try {
 
   // ---------- E. 只读（经账号接口切换） ----------
   console.log('\n[E 只读]')
-  const ro = await patchUser(userId, { read_only: true })
-  check('账号切成只读', ro.status === 200 && ro.json.read_only === true, `${ro.status} ${JSON.stringify(ro.json)}`)
-  const roSt = (await getWebdav()).json
+  const ro = await patchAccount(userId, { permissions: ['dav-read'] })
   check(
-    'GET 里的账号只读标记同步',
-    (roSt.users ?? []).some((u) => u.id === userId && u.read_only === true),
-    JSON.stringify((roSt.users ?? []).find((u) => u.id === userId) ?? null),
+    '账号切成只读（permissions 只剩 dav-read）',
+    ro.status === 200 && JSON.stringify(ro.json.permissions) === JSON.stringify(['dav-read']),
+    `${ro.status} ${JSON.stringify(ro.json)}`,
+  )
+  const roSt = (await getAccounts()).json
+  check(
+    'GET /api/system/accounts 里的账号权限同步',
+    (roSt.accounts ?? []).some((a) => a.id === userId && JSON.stringify(a.permissions) === JSON.stringify(['dav-read'])),
+    JSON.stringify((roSt.accounts ?? []).find((a) => a.id === userId) ?? null),
   )
   const roPut = await dav('PUT', `/${IN}ro.txt`, { body: 'x' })
   check('只读时 PUT 被拒绝', roPut.status === 405, `${roPut.status}`)
@@ -400,8 +413,12 @@ try {
   check('只读时 GET 正常', (await dav('GET', f)).status === 200)
   const roLeak = (await listCloud(TMP)).some((i) => i.name === `${IN}ro.txt`)
   check('只读没有在云端留下文件', !roLeak)
-  const roBack = await patchUser(userId, { read_only: false })
-  check('切回可写', roBack.status === 200 && roBack.json.read_only === false, `${roBack.status}`)
+  const roBack = await patchAccount(userId, { permissions: ['dav-read', 'dav-write'] })
+  check(
+    '切回可写（permissions 补回 dav-write）',
+    roBack.status === 200 && JSON.stringify(roBack.json.permissions) === JSON.stringify(['dav-read', 'dav-write']),
+    `${roBack.status}`,
+  )
   if (roLeak) await dav('DELETE', `/${IN}ro.txt`)
 
   // ---------- 前缀转义与 Destination（/dav 特有） ----------
@@ -434,31 +451,34 @@ try {
   check('不带前缀的目标没有被创建', (await propfind(`/${npName}`, '0')).status === 404)
 
   // ---------- F. 远程白名单闸门对 /dav 生效（只读检查） ----------
-  // 只 GET /api/system/remote，绝不 PUT 它（那是用户的真实设置）。远程访问开启时 urls 里有
-  // 各网卡的非回环地址：从本机向它连，对端 IP 就是本机的非回环地址，不算本机直连。Host 用一个
-  // 确定不在域名白名单里的名字，结论就不依赖 IP 白名单的内容：IP 不合格的在 accept 后立刻
-  // 重置，IP 合格的在读完请求头后重置——两种都是一个 HTTP 字节都收不到，且错误是 ECONNRESET
-  // （不是「连不上」：连不上说明地址不通，不能算闸门生效）。
+  // 只 GET /api/system/remote，绝不 PUT 它（那是用户的真实设置）。远程访问开启时主服务绑
+  // 0.0.0.0（设置接口不再提供地址列表，改用本机网卡的非回环 IPv4）：从本机向它连，对端 IP
+  // 就是本机的非回环地址，不算本机直连。Host 用一个确定不在域名白名单里的名字，结论就不依赖
+  // IP 白名单的内容：IP 不合格的在 accept 后立刻重置，IP 合格的在读完请求头后重置——两种都是
+  // 一个 HTTP 字节都收不到，且错误是 ECONNRESET（不是「连不上」：连不上说明地址不通，不能算
+  // 闸门生效）。
   console.log('\n[F 远程白名单闸门对 /dav 生效（只读）]')
   const fName = '非回环来源打 /dav/ → 连接被重置、读不到任何 HTTP 字节'
   const F_HOST = 'cirrus-diag.invalid'
   const remoteNow = await api('GET', '/api/system/remote')
-  const lanUrls = ((await getWebdav()).json.urls ?? []).filter((u) => !u.includes('127.0.0.1'))
+  const lanAddrs = Object.values(networkInterfaces())
+    .flat()
+    .filter((n) => n && !n.internal && n.family === 'IPv4')
+    .map((n) => n.address)
   if (remoteNow.status !== 200 || remoteNow.json?.enabled !== true) {
     skip(fName, `远程访问未开启（enabled=${remoteNow.json?.enabled ?? '?'}），非回环地址本就连不上主服务`)
-  } else if (!lanUrls.length) {
-    skip(fName, 'urls 里没有非回环地址，无法构造')
+  } else if (!lanAddrs.length) {
+    skip(fName, '本机没有非回环 IPv4 地址，无法构造')
   } else if ((remoteNow.json.allowed_hosts ?? []).some((h) => h.toLowerCase() === F_HOST)) {
     skip(fName, `${F_HOST} 在域名白名单里，构造不出不合格的来源`)
   } else {
-    const target = new URL(lanUrls[0])
     const res = await rawTo(
-      target.hostname,
-      Number(target.port),
-      `PROPFIND /dav/ HTTP/1.1\r\nHost: ${F_HOST}:${target.port}\r\nAuthorization: ${auth()}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+      lanAddrs[0],
+      mainPort,
+      `PROPFIND /dav/ HTTP/1.1\r\nHost: ${F_HOST}:${mainPort}\r\nAuthorization: ${auth()}\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
     )
     check(
-      `非回环来源（${target.hostname}）+ 非白名单 Host 打 /dav/ → 连接被重置、读不到任何 HTTP 字节`,
+      `非回环来源（${lanAddrs[0]}）+ 非白名单 Host 打 /dav/ → 连接被重置、读不到任何 HTTP 字节`,
       res.error === 'ECONNRESET' && res.text.length === 0,
       `error=${res.error ?? '-'} 收到字节=${res.text.length}`,
     )
@@ -485,32 +505,27 @@ try {
 } finally {
   // 收尾（每步尽力而为、互不影响）：恢复设置 → 删临时账号 → 清云端临时目录与回收站残留
   console.log('\n[收尾]')
-  // 1. 设置恢复成开始时的值（临时账号此时还在，即使恢复成开启也能过「至少一个账号」校验）
+  // 1. 设置恢复成开始时的值（临时账号此时还在，即使恢复成开启也能过「至少一个 WebDAV 账号」校验）
   try {
     const want = { enabled: !!init?.enabled }
     const r = await setWebdav(want)
     const now = (await getWebdav()).json
-    check('设置已恢复', r.status === 200 && now.enabled === want.enabled, `${r.status} enabled=${now.enabled}`)
-    if (want.enabled) {
-      check(
-        '恢复后 urls 至少含回环',
-        (now.urls ?? []).includes(`http://127.0.0.1:${mainPort}/dav/`),
-        JSON.stringify(now.urls),
-      )
-    } else {
-      check('恢复后 urls 为空数组', Array.isArray(now.urls) && now.urls.length === 0, JSON.stringify(now.urls))
-    }
+    check(
+      '设置已恢复',
+      r.status === 200 && now.enabled === want.enabled && Object.keys(now).sort().join() === 'enabled',
+      `${r.status} enabled=${now.enabled} keys=${JSON.stringify(Object.keys(now))}`,
+    )
   } catch (e) {
     check('恢复设置', false, String(e))
   }
-  // 2. 删临时账号（只删自己建的那个；服务已关或开始时就有别的账号，这里都删得掉）
+  // 2. 删临时账号（只删自己建的那个；服务已关或开始时就有别的 WebDAV 账号，这里都删得掉）
   try {
     if (userId) {
-      const r = await deleteUser(userId)
-      const users = (await getWebdav()).json.users ?? []
+      const r = await deleteAccount(userId)
+      const accounts = (await getAccounts()).json.accounts ?? []
       check(
         '临时账号已删除',
-        r.status === 200 && !users.some((u) => u.id === userId),
+        r.status === 200 && !accounts.some((a) => a.id === userId),
         `${r.status} ${r.json.message ?? ''}`,
       )
     }
