@@ -41,7 +41,6 @@ import { usePinsStore } from '../../stores/pins'
 import { useTabsStore, type FileViewState } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
-import { useUiStore } from '../../stores/ui'
 import {
   collectDroppedFiles,
   dragHasFiles,
@@ -74,7 +73,6 @@ const dirs = useDirsStore()
 const dialogs = useDialogsStore()
 const toast = useToastStore()
 const transfer = useTransferStore()
-const ui = useUiStore()
 const ctx = useContextMenuStore()
 const clip = useClipStore()
 const labels = useLabelsStore()
@@ -815,7 +813,8 @@ async function pasteFromSystemClipboard() {
 
 /** Ctrl+V：系统剪贴板有文件/本地路径 → 上传（优先）；否则交由内部剪贴板兜底 */
 function onWindowPaste(e: ClipboardEvent) {
-  if (!tabs.isFocused(props.tabId, props.state.id) || ui.view !== 'files') return
+  // 只有当前标签页是文件页、且本窗格聚焦时才处理（功能页上的粘贴不落到文件窗格）
+  if (tabs.activeKind !== 'files' || !tabs.isFocused(props.tabId, props.state.id)) return
   // 弹窗开着时（焦点可能仍留在窗格行上）系统剪贴板粘贴不动作
   if (hasOpenModal()) return
   const dt = e.clipboardData

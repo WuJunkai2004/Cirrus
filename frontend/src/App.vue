@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { Plus } from 'lucide-vue-next'
 import { startAppUpdate } from './composables/useAppUpdate'
 import { startTransferNotify } from './composables/useTransferNotify'
 import { useAuthStore } from './stores/auth'
@@ -12,9 +13,11 @@ import ContextMenu from './components/common/ContextMenu.vue'
 import ToastHost from './components/common/ToastHost.vue'
 import LoginGate from './components/LoginGate.vue'
 import DialogHost from './components/dialogs/DialogHost.vue'
+import FilesChrome from './components/explorer/FilesChrome.vue'
 import FilesWorkspace from './components/explorer/FilesWorkspace.vue'
 import SideBar from './components/sidebar/SideBar.vue'
 import TitleBar from './components/titlebar/TitleBar.vue'
+import HeaderRow from './components/titlebar/HeaderRow.vue'
 import TransferDock from './components/transfer/TransferDock.vue'
 import GalleryView from './components/views/GalleryView.vue'
 import RecycleView from './components/views/RecycleView.vue'
@@ -28,6 +31,10 @@ const auth = useAuthStore()
 const transfer = useTransferStore()
 const tabs = useTabsStore()
 const toast = useToastStore()
+
+/** 当前标签页显示的页面（没有标签页时为 null） */
+const kind = computed(() => tabs.activeKind)
+const isFiles = computed(() => kind.value === 'files')
 
 onMounted(() => {
   settings.init()
@@ -64,7 +71,7 @@ onMounted(() => {
   >
     已退出
   </div>
-  <div v-else class="flex h-screen overflow-hidden">
+  <div v-else class="flex h-screen flex-col overflow-hidden">
     <!-- 可选背景图（设置页） -->
     <div
       v-if="settings.background"
@@ -72,29 +79,40 @@ onMounted(() => {
       :style="{ backgroundImage: `url(${settings.background})` }"
     />
 
-    <SideBar />
+    <!-- 横幅（Explorer 式）：标签条 + 地址行（功能页是页头）+ 命令栏，横贯全宽、贴窗口顶。
+         标签条那一行是 PWA 窗口按钮所在的标题栏区（WCO），也是拖动窗口的区域 -->
+    <div class="cirrus-glass relative z-[1] flex shrink-0 flex-col">
+      <TitleBar />
+      <FilesChrome v-if="isFiles" />
+      <HeaderRow v-else>
+        <!-- 功能页的页头内容经 Teleport 放进这里（各页自己拥有标题、数量与动作） -->
+        <div data-view-header-slot class="flex min-w-0 flex-1 items-center gap-2" />
+      </HeaderRow>
+    </div>
 
-    <div class="relative z-[1] flex min-h-0 min-w-0 flex-1 flex-col">
-      <!-- files：右侧整列一张连续玻璃卡，激活标签与下方内容相连。卡面四周留白（含与侧栏之间的
-           一道空隙，是悬浮的样子）；其他视图的标题条紧接侧栏右缘、不留空隙 -->
-      <div
-        v-if="ui.view === 'files'"
-        class="cirrus-glass ml-2 mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-none rounded-b-2xl"
-      >
-        <TitleBar />
-        <FilesWorkspace />
-      </div>
-      <!-- 其他视图：标题条独立玻璃卡，内容与它之间保留原间距 -->
-      <template v-else>
-        <TitleBar />
-        <main class="flex min-h-0 min-w-0 flex-1 flex-col pt-2">
-          <TransferView v-if="ui.view === 'transfer'" />
-          <GalleryView v-else-if="ui.view === 'gallery'" />
-          <SyncView v-else-if="ui.view === 'sync'" />
-          <RecycleView v-else-if="ui.view === 'recycle'" />
-          <SettingsView v-else />
-        </main>
-      </template>
+    <!-- 横幅下面左右分栏：左侧导航窗格贴窗口左缘、通到底；右侧内容卡片四周 8px -->
+    <div class="relative z-[1] flex min-h-0 min-w-0 flex-1">
+      <SideBar />
+      <main class="min-w-0 flex-1 p-2">
+        <div class="cirrus-glass flex h-full flex-col overflow-hidden rounded-2xl">
+          <FilesWorkspace v-if="isFiles" />
+          <GalleryView v-else-if="kind === 'gallery'" />
+          <TransferView v-else-if="kind === 'transfer'" />
+          <SyncView v-else-if="kind === 'sync'" />
+          <RecycleView v-else-if="kind === 'recycle'" />
+          <SettingsView v-else-if="kind === 'settings'" />
+          <!-- 没有标签页（关掉最后一个标签页而窗口关不掉时） -->
+          <div v-else class="flex flex-1 items-center justify-center">
+            <div class="flex flex-col items-center gap-3">
+              <p class="text-sm text-dim">没有打开的标签页</p>
+              <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="tabs.addTab()">
+                <Plus :size="15" />
+                新建标签页
+              </button>
+            </div>
+          </div>
+        </div>
+      </main>
     </div>
 
     <!-- 全局浮层 -->

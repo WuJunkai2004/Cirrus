@@ -12,9 +12,12 @@ const host = process.env.CIRRUS_VITE_HOST ?? '127.0.0.1'
 export default defineConfig({
   // 嵌入 exe 后以相对路径加载资源
   base: './',
-  // 两个 dev 服务器（127.0.0.1 与 127.0.0.2）若共用 node_modules/.vite，依赖预优化会互相
-  // 覆盖——浏览器加载到两份 pinia，首屏直接起不来（"no active Pinia"）。host 不同就分开缓存。
-  cacheDir: host === '127.0.0.1' ? 'node_modules/.vite' : `node_modules/.vite-${host}`,
+  // 两个 dev 服务器若共用同一个依赖预优化缓存目录会互相覆盖——浏览器加载到两份 pinia，
+  // 首屏直接起不来（"no active Pinia"）。默认按 host 分开；并行的多个 dev 用同一个 host 时
+  // （如多个 git worktree 各起一个 localhost 的 dev）以 CIRRUS_VITE_CACHE_DIR 再分开。
+  cacheDir:
+    process.env.CIRRUS_VITE_CACHE_DIR ??
+    (host === '127.0.0.1' ? 'node_modules/.vite' : `node_modules/.vite-${host}`),
   plugins: [
     vue(),
     tailwindcss(),

@@ -1,24 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowLeftRight, Cloud, FolderSync, Images, PanelLeft, Settings, Trash2, User } from 'lucide-vue-next'
+import { ArrowLeftRight, Cloud, FolderSync, Images, Settings, Trash2, User } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
 import { useSettingsStore } from '../../stores/settings'
-import { useTabsStore } from '../../stores/tabs'
-import { useUiStore, type MainView } from '../../stores/ui'
-import { useTitlebarArea } from '../../composables/useTitlebarArea'
+import { useTabsStore, type TabKind } from '../../stores/tabs'
 import { formatTime } from '../../utils/format'
 import PinnedList from './PinnedList.vue'
 
-const ui = useUiStore()
-const tabs = useTabsStore()
 const auth = useAuthStore()
 const settings = useSettingsStore()
-const { rect } = useTitlebarArea()
+const tabs = useTabsStore()
 
-/** 顶部窗口拖拽区高度：跟随 PWA 标题栏，至少 44px */
-const dragHeight = computed(() => Math.max(rect.value?.height ?? 0, 44))
-
-const items: Array<{ key: MainView; label: string; icon: unknown }> = [
+/** 导航项 = 页面种类；点一下顶替当前标签页 */
+const items: Array<{ key: TabKind; label: string; icon: unknown }> = [
   { key: 'files', label: '个人云', icon: Cloud },
   { key: 'gallery', label: '图片', icon: Images },
   { key: 'transfer', label: '传输', icon: ArrowLeftRight },
@@ -28,46 +22,24 @@ const items: Array<{ key: MainView; label: string; icon: unknown }> = [
 ]
 
 const collapsed = computed(() => settings.sidebarCollapsed)
-
-function go(key: MainView) {
-  if (key === 'files' && !tabs.tabs.length) tabs.addTab('/')
-  ui.go(key)
-}
+/** 当前标签页显示的页面：哪个导航项高亮 */
+const activeKind = computed(() => tabs.activeKind)
 </script>
 
 <template>
-  <!-- 侧栏在所有视图都贴窗口左缘、通到上下边、不带外边距：左边不能露出背景条 -->
+  <!-- 导航窗格（Explorer 式）：在横幅下面贴窗口左缘、通到底，不带外边距：左边不能露出背景条 -->
   <aside
-    class="cirrus-glass relative z-[1] flex shrink-0 flex-col gap-1 overflow-hidden rounded-none p-2 transition-[width] duration-320"
+    class="cirrus-glass relative z-[1] flex shrink-0 flex-col gap-1 overflow-hidden p-2 transition-[width] duration-320"
     :style="{ width: collapsed ? '56px' : '220px' }"
   >
-    <!-- 顶部：窗口拖拽区（占 PWA 标题栏高度）。展开：logo + 应用名靠左、「缩起」在行尾；缩起：整行只剩居中对齐图标列的开关 -->
-    <div
-      class="titlebar-drag flex shrink-0 items-center px-2"
-      :class="collapsed ? 'justify-center' : 'justify-between'"
-      :style="{ height: `${dragHeight}px` }"
-    >
-      <div v-if="!collapsed" class="flex min-w-0 items-center gap-3">
-        <span class="nav-icon"><img src="/favicon.svg" alt="" class="h-4 w-4" /></span>
-        <span class="truncate text-sm font-semibold tracking-wide">Cirrus</span>
-      </div>
-      <button
-        class="icon-btn titlebar-nodrag"
-        :title="collapsed ? '展开侧栏' : '折叠侧栏'"
-        @click="settings.toggleSidebar()"
-      >
-        <PanelLeft :size="17" />
-      </button>
-    </div>
-
     <nav class="flex shrink-0 flex-col gap-1">
       <button
         v-for="item in items"
         :key="item.key"
         class="nav-item"
-        :class="{ active: ui.view === item.key }"
+        :class="{ active: activeKind === item.key }"
         :title="item.label"
-        @click="go(item.key)"
+        @click="tabs.navigateActive(item.key)"
       >
         <span class="nav-icon">
           <component :is="item.icon" :size="19" :stroke-width="1.8" />
@@ -82,9 +54,9 @@ function go(key: MainView) {
     <!-- 底部登录状态卡：外框与导航项一致（同行高同内边距），头像圆心对齐图标列 -->
     <button
       class="nav-item mt-auto"
-      :class="{ active: ui.view === 'settings' }"
+      :class="{ active: activeKind === 'settings' }"
       :title="auth.account"
-      @click="go('settings')"
+      @click="tabs.navigateActive('settings')"
     >
       <span class="nav-icon">
         <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">

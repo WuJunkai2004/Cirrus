@@ -23,11 +23,27 @@ export type PaneTree =
   | { type: 'leaf'; view: FileViewState }
   | { type: 'split'; dir: 'h' | 'v'; ratio: number; children: [PaneTree, PaneTree] }
 
+/** 标签页当前显示的页面：files = 网盘文件浏览，其余是功能页 */
+export type TabKind = 'files' | 'gallery' | 'transfer' | 'sync' | 'recycle' | 'settings'
+
+/** 功能页的名字（也是标签标题）；文件页的标题随路径变 */
+const KIND_TITLES: Record<Exclude<TabKind, 'files'>, string> = {
+  gallery: '图片',
+  transfer: '传输',
+  sync: '同步',
+  recycle: '回收站',
+  settings: '设置',
+}
+
+function isTabKind(x: unknown): x is TabKind {
+  return x === 'files' || (typeof x === 'string' && x in KIND_TITLES)
+}
+
 export interface Tab {
   id: string
-  title: string
-  /** 预留图标名（当前固定 'cloud'） */
-  icon: string
+  /** 当前显示的页面；侧栏点一下就把它换掉（顶替当前标签页） */
+  kind: TabKind
+  /** 文件浏览状态：切到功能页时保留，切回 files 原样恢复 */
   pane: PaneTree
 }
 
@@ -35,9 +51,9 @@ const RECENT_KEY = 'cirrus.recent_dirs'
 const SESSION_KEY = 'cirrus.session_tabs'
 const HISTORY_CAP = 100
 
-/** localStorage 会话记录：每个标签只保留第一个窗格的路径（分屏结构不恢复） */
+/** localStorage 会话记录：每个标签只保留页面种类与第一个窗格的路径（分屏结构不恢复） */
 interface SavedSession {
-  tabs: string[]
+  tabs: Array<{ kind: TabKind; path: string }>
   /** 激活标签下标 */
   active: number
 }
@@ -112,21 +128,40 @@ export const useTabsStore = defineStore('tabs', {
     activeTab(state): Tab | null {
       return state.tabs.find((t) => t.id === state.activeTabId) ?? null
     },
+    /** 当前标签页显示的页面；没有标签页时为 null */
+    activeKind(state): TabKind | null {
+      return state.tabs.find((t) => t.id === state.activeTabId)?.kind ?? null
+    },
   },
   actions: {
     tabTitle(tab: Tab): string {
+      if (tab.kind !== 'files') return KIND_TITLES[tab.kind]
       return basename(firstLeafView(tab.pane).path) || '根目录'
     },
 
     // ---------- 标签 ----------
-    addTab(path = '/'): Tab {
-      const tab: Tab = { id: uid(), title: '新标签页', icon: 'cloud', pane: makeLeaf(path) }
-      tab.title = this.tabTitle(tab)
+    /** 新建标签页并激活；默认进首页（个人云根目录） */
+    addTab(kind: TabKind = 'files', path = '/'): Tab {
+      const tab: Tab = { id: uid(), kind, pane: makeLeaf(path) }
       this.tabs.push(tab)
       this.activeTabId = tab.id
       this.focusedPane[tab.id] = firstLeafView(tab.pane).id
       this.scheduleSaveSession()
       return tab
+    },
+    /**
+     * 侧栏 / 页内跳转的统一入口：顶替当前标签页（换掉页面种类；目标是 files 且带 path 时
+     * 顺便把聚焦窗格导航过去）。没有标签页就新建一个。返回之后聚焦窗格的 id，调用方把焦点还给它。
+     */
+    navigateActive(kind: TabKind, path?: string): string {
+      const tab = this.activeTab ?? this.addTab(kind)
+      tab.kind = kind
+      if (kind === 'files' && path) {
+        const paneId = this.focusedPane[tab.id] ?? firstLeafView(tab.pane).id
+        if (paneId) this.navigate(paneId, path)
+      }
+      this.scheduleSaveSession()
+      return this.focusedPane[tab.id] ?? ''
     },
     closeTab(id: string) {
       const idx = this.tabs.findIndex((t) => t.id === id)
@@ -137,6 +172,10 @@ export const useTabsStore = defineStore('tabs', {
         this.activeTabId = next?.id ?? ''
       }
       this.scheduleSaveSession()
+      // 关掉最后一个标签页 = 没有页面可显示，像浏览器一样关掉窗口。浏览器只允许脚本关闭
+      // 「可由脚本关闭」的窗口（PWA 窗口是；有前进 / 后退历史的普通标签页不是），关不掉时
+      // 留在没有标签页的状态：外壳照常显示，侧栏一点就新建标签页。
+      if (!this.tabs.length) window.close()
     },
     activateTab(id: string) {
       if (this.tabs.some((t) => t.id === id)) this.activeTabId = id
@@ -210,10 +249,6 @@ export const useTabsStore = defineStore('tabs', {
     findTabOfPane(paneId: string): Tab | null {
       return this.tabs.find((t) => allLeafViews(t.pane).some((v) => v.id === paneId)) ?? null
     },
-    updateTitleOfPane(paneId: string) {
-      const tab = this.findTabOfPane(paneId)
-      if (tab) tab.title = this.tabTitle(tab)
-    },
     navigate(paneId: string, path: string) {
       const v = this.findView(paneId)
       if (!v) return
@@ -226,7 +261,6 @@ export const useTabsStore = defineStore('tabs', {
       v.hIndex = v.history.length - 1
       v.selection = []
       v.search = ''
-      this.updateTitleOfPane(paneId)
       if (target !== '/') this.pushRecent(target)
       this.scheduleSaveSession()
     },
@@ -237,7 +271,6 @@ export const useTabsStore = defineStore('tabs', {
       v.path = v.history[v.hIndex] ?? '/'
       v.selection = []
       v.search = ''
-      this.updateTitleOfPane(paneId)
       this.scheduleSaveSession()
     },
     goForward(paneId: string) {
@@ -247,7 +280,6 @@ export const useTabsStore = defineStore('tabs', {
       v.path = v.history[v.hIndex] ?? '/'
       v.selection = []
       v.search = ''
-      this.updateTitleOfPane(paneId)
       this.scheduleSaveSession()
     },
     goUp(paneId: string) {
@@ -307,7 +339,7 @@ export const useTabsStore = defineStore('tabs', {
     saveSession() {
       try {
         const data: SavedSession = {
-          tabs: this.tabs.map((t) => firstLeafView(t.pane).path),
+          tabs: this.tabs.map((t) => ({ kind: t.kind, path: firstLeafView(t.pane).path })),
           active: Math.max(0, this.tabs.findIndex((t) => t.id === this.activeTabId)),
         }
         window.localStorage.setItem(SESSION_KEY, JSON.stringify(data))
@@ -315,26 +347,35 @@ export const useTabsStore = defineStore('tabs', {
         /* ignore */
       }
     },
-    /** 启动时恢复上次会话：每个标签还原为单窗格，并回到激活标签；无记录时开根目录标签页 */
+    /** 启动时恢复上次会话：每个标签还原为单窗格并回到各自的页面，激活标签照旧；无记录时开首页标签页 */
     restoreSession() {
-      let paths: string[] = []
+      let saved: SavedSession['tabs'] = []
       let active = 0
       try {
         const raw: unknown = JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? 'null')
         if (raw && typeof raw === 'object') {
           const o = raw as { tabs?: unknown; active?: unknown }
-          if (Array.isArray(o.tabs))
-            paths = o.tabs.filter((p): p is string => typeof p === 'string' && p.startsWith('/'))
+          if (Array.isArray(o.tabs)) {
+            const tabs: unknown[] = o.tabs
+            saved = tabs.flatMap((t) => {
+              // 旧格式只有路径字符串（当时只有文件页）
+              const kind = typeof t === 'string' ? 'files' : (t as { kind?: unknown } | null)?.kind
+              const path = typeof t === 'string' ? t : (t as { path?: unknown } | null)?.path
+              return isTabKind(kind) && typeof path === 'string' && path.startsWith('/')
+                ? [{ kind, path }]
+                : []
+            })
+          }
           if (typeof o.active === 'number' && Number.isInteger(o.active) && o.active >= 0) active = o.active
         }
       } catch {
         /* ignore */
       }
-      if (!paths.length) {
-        this.addTab('/')
+      if (!saved.length) {
+        this.addTab()
         return
       }
-      for (const p of paths) this.addTab(p)
+      for (const t of saved) this.addTab(t.kind, t.path)
       const tab = this.tabs[Math.min(active, this.tabs.length - 1)]
       if (tab) this.activeTabId = tab.id
     },

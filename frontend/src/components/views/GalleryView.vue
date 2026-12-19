@@ -11,7 +11,6 @@ import { useGalleryStore, type GalleryFilter } from '../../stores/gallery'
 import { useTabsStore } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
-import { useUiStore } from '../../stores/ui'
 import { menuDivider, menuItem } from '../../utils/menu'
 import { isRemoteSession } from '../../utils/remote'
 import ThumbImg from '../explorer/ThumbImg.vue'
@@ -20,7 +19,6 @@ const gallery = useGalleryStore()
 const dialogs = useDialogsStore()
 const ctx = useContextMenuStore()
 const tabs = useTabsStore()
-const ui = useUiStore()
 const toast = useToastStore()
 const transfer = useTransferStore()
 
@@ -101,23 +99,11 @@ async function startLocalDownload(paths: string[], localDir: string, overwrite: 
   }
 }
 
-/** 切到 files 视图，当前标签的聚焦窗格导航到所在文件夹并尝试选中该文件 */
+/** 顶替当前标签页为文件页：聚焦窗格导航到所在文件夹并选中该文件 */
 function locate(it: GalleryItem) {
-  ui.go('files')
-  if (!tabs.tabs.length) {
-    const tab = tabs.addTab(it.parent)
-    focusPaneRoot(tabs.focusedPane[tab.id] ?? '')
-    return
-  }
-  const tab = tabs.activeTab ?? tabs.tabs[0]
-  if (!tab) return
-  if (tab.id !== tabs.activeTabId) tabs.activateTab(tab.id)
-  const paneId = tabs.focusedPane[tab.id] ?? ''
-  if (paneId) {
-    tabs.navigate(paneId, it.parent)
-    const view = tabs.findView(paneId)
-    if (view) view.selection = [it.name]
-  }
+  const paneId = tabs.navigateActive('files', it.parent)
+  const view = tabs.findView(paneId)
+  if (view) view.selection = [it.name]
   focusPaneRoot(paneId)
 }
 

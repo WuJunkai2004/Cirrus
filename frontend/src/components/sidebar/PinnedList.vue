@@ -5,7 +5,6 @@ import { useContextMenuStore } from '../../stores/context'
 import { useLabelsStore } from '../../stores/labels'
 import { usePinsStore } from '../../stores/pins'
 import { useTabsStore } from '../../stores/tabs'
-import { useUiStore } from '../../stores/ui'
 import { menuDivider, menuItem } from '../../utils/menu'
 import { basename } from '../../utils/path'
 import KindIcon from '../explorer/KindIcon.vue'
@@ -15,11 +14,11 @@ defineProps<{ collapsed: boolean }>()
 const pins = usePinsStore()
 const labels = useLabelsStore()
 const tabs = useTabsStore()
-const ui = useUiStore()
 const ctx = useContextMenuStore()
 
-/** 当前标签聚焦窗格的路径（高亮判断用） */
+/** 当前标签聚焦窗格的路径（高亮判断用）；当前标签不是文件页时不高亮 */
 const activePath = computed(() => {
+  if (tabs.activeKind !== 'files') return ''
   const paneId = tabs.focusedPane[tabs.activeTabId] ?? ''
   return tabs.findView(paneId)?.path ?? ''
 })
@@ -32,20 +31,9 @@ function isActive(path: string): boolean {
   return norm(p) === norm(path)
 }
 
-/** 切到 files 视图并在当前标签的聚焦窗格导航（无标签则新建） */
+/** 顶替当前标签页为文件页，并在聚焦窗格导航到该目录（没有标签页则新建） */
 function open(path: string) {
-  ui.go('files')
-  if (!tabs.tabs.length) {
-    const tab = tabs.addTab(path)
-    focusPaneRoot(tabs.focusedPane[tab.id] ?? '')
-    return
-  }
-  const tab = tabs.activeTab ?? tabs.tabs[0]
-  if (!tab) return
-  if (tab.id !== tabs.activeTabId) tabs.activateTab(tab.id)
-  const paneId = tabs.focusedPane[tab.id] ?? ''
-  if (paneId) tabs.navigate(paneId, path)
-  focusPaneRoot(paneId)
+  focusPaneRoot(tabs.navigateActive('files', path))
 }
 
 /** 导航完成后把焦点交给目标窗格根节点，剪切/粘贴/删除等快捷键即时可用（正在输入框输入时不打扰） */
