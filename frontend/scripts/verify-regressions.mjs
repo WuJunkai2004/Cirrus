@@ -2714,7 +2714,7 @@ async function accountsSection(browser, check, errors) {
         name: alice,
         password: 'pw-123456',
         root: '/相册/测试',
-        perms: { '读 WebDAV': true, '写 WebDAV': false, 访问网页: false, 网页上传: false, 网页管理: false },
+        perms: { '读 WebDAV': true, '写 WebDAV': false, '访问网页': false, '网页上传': false, '网页管理': false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === alice), '保存后列表出现该行')
@@ -2788,7 +2788,7 @@ async function accountsSection(browser, check, errors) {
       )
 
       // 对话框里勾「网页上传」：隐含项「访问网页」立即自动带上；保存后 PUT + 回填
-      await fillModal({ name: null, password: null, root: null, perms: { 网页上传: true } })
+      await fillModal({ name: null, password: null, root: null, perms: { '网页上传': true } })
       const dlgCaps = await modalCaps()
       hit(
         'W9 对话框里勾「网页上传」：「访问网页」（隐含项）自动带上',
@@ -2860,7 +2860,7 @@ async function accountsSection(browser, check, errors) {
         name: bob,
         password: 'pw-654321',
         root: '/文档',
-        perms: { '读 WebDAV': true, '写 WebDAV': true, 访问网页: true, 网页上传: false, 网页管理: false },
+        perms: { '读 WebDAV': true, '写 WebDAV': true, '访问网页': true, '网页上传': false, '网页管理': false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === bob), '第二个账号出现')

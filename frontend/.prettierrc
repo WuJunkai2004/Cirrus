@@ -3,5 +3,6 @@
   "singleQuote": true,
   "printWidth": 120,
   "trailingComma": "es5",
+  "quoteProps": "preserve",
   "endOfLine": "auto"
 }
