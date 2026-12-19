@@ -2,76 +2,23 @@
 
 > 最后更新：2026-12-19。这一份只写**下一轮**：做完、提交之后，整份重写成再下一轮的内容，不留历史。全部计划见根目录 `todo.md`，项目约定见根目录 `AGENTS.md`。
 
-## 第 2 轮：设置页重做
+## 收尾：外壳改版（代码已提交，等用户亲手验证）
 
-目标：从「标签在上、控件在下」的六张堆叠卡片，改成「分组小标题在卡片外，卡片里一行一项：左边名字、右边控件」，动作用行尾图标按钮。回答三个问题——**谁能连**（网络）、**连进来能干什么**（WebDAV / 账号）、**程序自身怎么跑**（常规 / 外观 / 139 账号 / 系统）。
+用户在做体验测试，会连续、快速地报问题：每条都要明确回应（做完了 / 没做完、原因）。**体验测试永远交给用户**，自动化只做 mock 冒烟，不要长时间跑真机测试。
 
-### 已定下的决定（用户拍板，不再问）
+- [ ] 用户在真实窗口里过一遍：横幅在所有页面恒三行（切标签页时内容卡片不跳）、侧栏拖宽（默认 220px，160–400px，松手记住）、固定项上方那条细线、设置页第 3 行的面板跳转、精简后的文案（设置页「模糊」「透明度」「到期时间」等）。有不对的逐条修 → mock 冒烟 → 提交 → 构建（debug 实例读磁盘上的 `frontend/dist`，窗口会自更新，不用提醒重开）。
+- [ ] 后端两句 400 文案（「允许远程连接需要…」，提交 `6f10d54`）要重建 exe 才生效：等用户说可以了再 `taskkill //IM cirrus.exe //F` → `cargo build -p cirrus` → `powershell -NoProfile -Command "Start-Process -FilePath '<仓库>\target\debug\cirrus.exe' -ArgumentList '--hidden' -WindowStyle Hidden"`（独立进程，别挂在后台 shell 任务下）。
+- [ ] 回收站里 4 条 2026-12-16 的旧测试残留（`cirrus-剪贴板测试-mxow5zea`、`cirrus-sync-test-mxow4mng` 及 `-guard` / `-mirror`）：**用户发话后**按 id 精确删，或用户自己删；不清空、不模糊批删。
+- [ ] 本轮没跑的 diag：`diag-remote`（要新 exe）、`diag-sync-tasks`、`diag-webdav`、`diag-update`、`diag-desktop`；`diag-dnd` 仍标记「别跑」，先改成只用自建临时目录。**跑会写云盘的脚本之前先告诉用户**，写操作只落 `/cirrus-test/`。
+- [ ] `%TEMP%\opencode\config.toml.before-dav-mount`（迁移前的配置备份，含密码哈希）：用户确认后删。
 
-- 七个分组，顺序固定：
+## 第 3 轮：账号登录网页
 
-  | 分组 | 内容 | 行尾动作 |
-  |---|---|---|
-  | 常规 | 开机自启、启动时打开窗口、任务完成通知 | 安装应用、退出 |
-  | 外观 | 主题、玻璃模糊、玻璃透明度（滑块行）、背景图 | |
-  | 139 账号 | 账号、到期时间 | 退出登录 |
-  | 网络 | 允许远程连接、白名单 IP、白名单域名、访问密码 | |
-  | WebDAV | 启用、地址（点击复制） | |
-  | 账号 | 账号列表 + 添加账号（根目录、只读） | |
-  | 系统 | 版本、端口、缓存目录、日志 | 清空缓存 |
+完整说明在 `todo.md`。**动手前先跟用户确认一次**：有没有「给别人用浏览器看某个文件夹」的场景；没有就不做、从 `todo.md` 删掉。确认要做，再把执行细节展开到这里。
 
-- 「网络」就是现在的「远程访问」卡，挪到 WebDAV 上面（白名单是两者共用的依赖）；账号列表从 WebDAV 卡里拿出来单独成组。
-- 沿用现有的玻璃卡（`.cirrus-glass`）与 daisyUI 控件，不新造样式。
-- 页脚「仅监听 127.0.0.1」已经不对，去掉。
-- 「能不说就不说」「不可用的功能直接隐藏」照旧：菜单、按钮、占位文字只写功能名，不加括号说明、不解释效果、不标快捷键；托盘不可用的平台不显示开机自启，远程会话隐藏本机入口等规则不变。
-- alist 式的预览设置不做；逐项勾选的权限矩阵不做。
+## 环境
 
-### 任务清单
-
-- [ ] 按上表重排 `SettingsView.vue`（现在的六个 `<section class="cirrus-glass rounded-2xl p-5">` + `<h2>`）。只动视图层：`api/system.ts`、`stores/settings.ts`、`useInstallPrompt` 等接口不变，后端不动
-- [ ] 行式布局：布尔项用开关，枚举用下拉或分段，数字 / 文本右对齐定宽；滑块行「标签 + 当前值」在上、滑块占满；提示条只在相关时出现在所属行下方（现在「公网访问为明文 HTTP」是整卡一条）
-- [ ] 两个待对齐的小取舍（动手前用一次选择题问清，见下「需要用户定」）
-- [ ] 冒烟探针按新结构重写：`verify-regressions.mjs` 的「WebDAV 账号管理」（W 系列 22 项）与「远程访问设置」（R 系列 13 项）现在靠 `h2` 的文字找卡；`verify.mjs` 的基础界面节、`diag-ui.mjs` 的设置页截图同理。重做后这些探针不报错、只会空转
-- [ ] 文案改动要三处同步：界面分组名 / 开关名改了，`mock-server.mjs` 的 400 文案与冒烟的按字匹配要跟着；后端文案是否改见下
-
-### 需要用户定（动手前问一次）
-
-1. **「保存」按钮的去留**：「网络」组的开关牵涉在线换绑（请求慢、可能 500），保留「保存」更稳；WebDAV 的「启用」和「常规」里的开关可以点了即存（常规现在就是即存）。建议：只有「网络」保留「保存」，其余即存。
-2. **后端 400 文案跟不跟界面改名**：界面分组叫「网络」、开关叫「允许远程连接」之后，后端的「开启远程访问需要先设置密码」「开启远程访问需要至少一项 IP 或域名白名单，否则所有连接都会被重置」要不要改成「允许远程连接……」。建议改——用户看到的是界面上的词，错误提示该用同一个词。
-
-### 现状：设置页长什么样、探针在哪
-
-- `frontend/src/components/views/SettingsView.vue`：单文件（`<script setup>` 约 310 行 + 模板），是「文档类」视图（外壳规矩见 `AGENTS.md`「前端约定」）：`h-full overflow-auto p-4` 里居中的 `max-w-2xl` 窄卡列。六个区块依次是 应用 / 外观 / 账号 / WebDAV / 远程访问 / 系统，每个是 `<section class="cirrus-glass rounded-2xl p-5">` + 带图标的 `<h2>`。
-  - 应用：通知开关（`'Notification' in window` 才显示）、开机自启、启动时打开窗口（托盘不可用的平台隐藏）、安装应用（`useInstallPrompt` 可用时）、退出；`setAppSetting` 失败回弹。
-  - 外观：背景图（选图 / 关闭）、主题三选、玻璃模糊 / 透明度两个滑块。
-  - 账号：手机号、到期时间、退出登录。
-  - WebDAV：启用（switch）+ 保存、地址列表（`urls`，点击复制）、账号区块（添加 / 编辑 / 删除）。
-  - 远程访问：启用（switch）、白名单 IP / 域名（标签式输入 `components/common/TagInput.vue`，探针锚点 `data-tag-input`）、访问密码、开启时的明文 HTTP 提醒、错误框、保存。
-  - 系统：版本、端口、缓存目录、日志、清空缓存；页脚一行「仅监听 127.0.0.1」。
-- 探针：`verify-regressions.mjs` 的 `webdavUsersSection` / `remoteSection`（`[...s.querySelectorAll('h2')].some(h => h.textContent.trim() === 'WebDAV' / '远程访问')` 再取所在的 `.cirrus-glass`）；`diag-ui.mjs` 的设置页截图。
-- mock（`scripts/mock-server.mjs`）的设置页接口不用动：`/api/system/webdav`、`/api/system/webdav/users*`、`/api/system/remote`、`/api/system/settings`、`/api/system/info` 都已是新契约。
-
-### 已识别的坑（动手前先看）
-
-1. **探针别再靠文案找分组**。重做后分组标题可能不是 `h2`，一个卡片里也可能有多组。给每个分组加一个稳定的锚点（如 `data-settings-group="network"`），探针按锚点定位、再在组内按控件类型找；文案只用来做「显示对不对」的断言。（远程访问卡的两个标签框已经有锚点 `data-tag-input`，照这个做；布尔项统一用 switch，第 1 轮收尾时两张卡已经换过。）
-2. **W / R 两节是有状态的**（会临时开关 mock 里的服务、增删账号，结束时恢复），连跑两遍确认不互相带偏；上轮的做法是每节各起一个隐身上下文、把接口拦截成假后端。
-3. **弹窗是栈**：WebDAV 的「添加账号」上会叠开「选择云端文件夹」，异步收尾要 `dialogs.close(props.req)`，这条在重做时容易随着组件拆分被弄丢。
-4. **设置卡保存被拒（400）后的回读回弹**：`setAppSetting` 与 `saveRemote` 各有一套，冒烟里有断言；重做时保留行为与断言。换绑失败（500）的前端分支至今没有自动化用例（mock 不返回 500，见 `todo.md` 候选池）。
-5. **不要为第 3 轮预留占位**：第 3 轮会在「网络」里去掉访问密码、在「账号」里加「能否登录网页」。本轮不摆置灰项（「不可用的功能直接隐藏」）。
-6. `SettingsView.vue` 是热点文件：并行时每波只归一个子智能体；要拆子组件的话在简报里划清文件归属。
-7. **UI 改版后冒烟必须实跑**：探针靠界面结构定位，改版后「不报错」不等于「在断言」。
-
-### 验收
-
-- `vue-tsc` 零报错（`noUnusedLocals` / `noUnusedParameters`），冒烟全绿（两遍），W / R 两节的项数不比现在少（22 + 13），另加「七个分组都在、顺序正确、页脚那行不在」的护栏。
-- 截图验收：窄窗口与宽窗口各一张（行式布局在窄宽度下要能看）。
-- 窗口自更新后请用户亲手过一遍（用户在意一眼能看出的瑕疵）。
-
-### 环境
-
-- 用户实例：`target/debug/cirrus.exe`（debug，2026-12-19 的新版本），由 `powershell Start-Process ... -WindowStyle Hidden` 拉起的**独立进程**，监听 `0.0.0.0:13900`（「允许远程连接」开着）。换 exe 的流程见 `AGENTS.md`「命令」一节——先 `taskkill //IM cirrus.exe //F`，拉起别挂在后台 shell 任务下。
-- WebDAV 已挂在 `/dav`（设置里 `enabled: true`，账号 `demoUser`，根 `/共享目录/demoUser`）；13980 不再监听。远程访问白名单：IP `203.0.113.52`（dav-client），域名 `203.0.113.119` / tailnet 域名 / `desk`。
-- 用户配置已是新格式（`[webdav]` 只有 `enabled` + 账号，`[remote]` 没有 `listen`）。迁移前的备份：`%TEMP%\opencode\config.toml.before-dav-mount`（含密码哈希，确认无误后可删）。
-- 日志：`%LOCALAPPDATA%\cirrus\logs\cirrus.log`。`config.toml` 里 `auto_open = true`，后台拉起必须带 `--hidden`。
-- 冒烟用的 mock（13901）/ dev（5173、5174）当前都没在跑。
-- 第 1 轮留给用户亲手验证的（需要用户在场，自动化做不了）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；dav-client 用 `demoUser` 连 `http://203.0.113.119:13900/dav/` 读写。
+- 用户实例：`target\debug\cirrus.exe`（debug），由 `powershell Start-Process … -WindowStyle Hidden` 拉起的独立进程，监听 `0.0.0.0:13900`（「允许远程连接」开着）。日志 `%LOCALAPPDATA%\cirrus\logs\cirrus.log`；`config.toml` 里 `auto_open = true`，后台拉起必须带 `--hidden`。
+- WebDAV 挂在 `/dav`（设置里开着，账号 `demoUser`）；远程白名单：IP `203.0.113.52`（dav-client），域名 `203.0.113.119` / tailnet 域名 / `desk`。**别动 `demoUser` 账号**。
+- 冒烟跑法见 `AGENTS.md`「验证与测试」；mock（13901）/ dev（5173、5174）跑完必须收干净。
+- 留给用户亲手验证的（自动化做不了）：Windows 映射网络盘连 `http://127.0.0.1:13900/dav/`；dav-client 用 `demoUser` 连 `http://203.0.113.119:13900/dav/` 读写。

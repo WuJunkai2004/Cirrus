@@ -162,7 +162,7 @@ try {
   const tinted = await page.evaluate(() => document.querySelectorAll('.file-item svg[style*="color"]').length)
   const pinned = await page.evaluate(() => document.querySelector('aside')?.innerText ?? '')
   check('文件夹图标按标签着色', tinted >= 1, `${tinted} 个着色图标`)
-  check('侧栏出现已固定的文件夹', applied.pins ? applied.pins.every((n) => pinned.includes(n)) : false)
+  check('侧栏出现固定的文件夹', applied.pins ? applied.pins.every((n) => pinned.includes(n)) : false)
   await page.screenshot({ path: 'verify-ui-3-labels-pins.png' })
 
   // ---------- 4) 列表视图 ----------
@@ -189,24 +189,15 @@ try {
   await inPage((vid) => ctx.tabs.setViewMode(vid, 'grid'), viewId)
   await sleep(500)
 
-  // ---------- 6) 侧栏折叠 ----------
-  await inPage(() => ctx.settings.toggleSidebar())
-  await sleep(500)
-  const collapsed = await page.evaluate(() => document.querySelector('aside')?.getBoundingClientRect().width)
-  check('侧栏可折叠', collapsed < 80, `width=${Math.round(collapsed)}`)
-  await page.screenshot({ path: 'verify-ui-6-collapsed.png' })
-  await inPage(() => ctx.settings.toggleSidebar())
-  await sleep(400)
-
-  // ---------- 7) 透明度 ----------
+  // ---------- 6) 透明度 ----------
   await inPage(() => ctx.settings.setTransparency(55))
   await sleep(300)
   const alpha = await page.evaluate(() => document.documentElement.style.getPropertyValue('--app-glass-alpha'))
   check('透明度写入 CSS 变量', alpha.trim() === '45%', `--app-glass-alpha=${alpha}`)
-  await page.screenshot({ path: 'verify-ui-7-transparent.png' })
+  await page.screenshot({ path: 'verify-ui-6-transparent.png' })
   await inPage(() => ctx.settings.setTransparency(20))
 
-  // ---------- 8) 设置页（侧栏点击 = 顶替当前标签页）----------
+  // ---------- 7) 设置页（侧栏点击 = 顶替当前标签页）----------
   await inPage(() => ctx.tabs.navigateActive('settings'))
   await sleep(1200)
   const settings = await page.evaluate(() => ({
@@ -218,10 +209,10 @@ try {
   }))
   check('设置页：页头在横幅里、七个面板齐全且顺序正确、没有保存按钮', settings.header.includes('设置') && settings.groups.join() === 'general,appearance,account,system,network,webdav,dav-users' && settings.saveButtons === 0, JSON.stringify(settings.groups))
   check('设置页出现透明度滑杆', settings.text.includes('透明度'))
-  check('功能页的横幅只有两行（没有命令栏）', settings.bannerRows === 2, `rows=${settings.bannerRows}`)
-  await page.screenshot({ path: 'verify-ui-8-settings.png' })
+  check('功能页的横幅也是三行（页头 + 命令栏）', settings.bannerRows === 3, `rows=${settings.bannerRows}`)
+  await page.screenshot({ path: 'verify-ui-7-settings.png' })
 
-  // ---------- 9) 深色主题下的文件视图 ----------
+  // ---------- 8) 深色主题下的文件视图 ----------
   await inPage(() => {
     ctx.settings.setMode('dark')
     // 顶替回文件页：之前的文件浏览状态（目录、视图模式）原样恢复
@@ -235,7 +226,7 @@ try {
     return { kind: tab.kind, path: n.view.path, active: tab.id === ctx.tabs.activeTabId, title: ctx.tabs.tabTitle(tab) }
   })
   check('从设置页回到文件页：标签页与目录原样恢复', restored.kind === 'files' && restored.path === DIR && restored.active, JSON.stringify(restored))
-  await page.screenshot({ path: 'verify-ui-9-dark.png' })
+  await page.screenshot({ path: 'verify-ui-8-dark.png' })
 } catch (e) {
   console.error('脚本异常:', e)
   await page.screenshot({ path: 'verify-ui-error.png' }).catch(() => {})
