@@ -3504,7 +3504,7 @@ async function remoteSection(browser, check, errors) {
 
       // 去重：粘贴的条目与已有条目完全重复 / 只差大小写 → 一条都不加、不发请求
       const putsBefore12 = fake.puts.length
-      await whitelistPaste('WUDESKTOP, 203.0.113.7\n10.0.0.0/8')
+      await whitelistPaste('DESK, 203.0.113.7\n10.0.0.0/8')
       await waitIdle()
       const r12 = await panelOf()
       hit(
