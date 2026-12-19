@@ -38,7 +38,6 @@ function deleteUser(u: WebdavUser) {
     kind: 'confirm',
     title: '删除账号',
     message: `删除账号「${u.name}」？`,
-    detail: '持有该账号的客户端将无法登录。',
     confirmText: '删除',
     danger: true,
     submit: async () => {

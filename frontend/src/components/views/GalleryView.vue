@@ -174,7 +174,7 @@ function focusPaneRoot(paneId: string) {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <!-- 页头：经 Teleport 放进横幅第 2 行（44px 行与底边线由外壳提供） -->
+    <!-- 页头（横幅第 2 行）：图标 + 标题 + 数量胶囊 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <Images :size="17" class="shrink-0 text-primary" />
@@ -187,23 +187,27 @@ function focusPaneRoot(paneId: string) {
         </span>
         <span v-if="gallery.truncated" class="whitespace-nowrap text-xs text-faint">仅显示部分</span>
       </div>
-      <div class="flex shrink-0 items-center gap-1">
-        <div class="gallery-seg">
-          <button
-            v-for="f in FILTERS"
-            :key="f.value"
-            type="button"
-            class="gallery-seg-item"
-            :class="{ active: gallery.filter === f.value }"
-            @click="gallery.filter = f.value"
-          >
-            {{ f.label }}
-          </button>
-        </div>
-        <button class="icon-btn" title="刷新" @click="reload">
-          <RefreshCw :size="15" :class="{ 'gallery-spinning': gallery.loading }" />
+    </Teleport>
+
+    <!-- 命令栏（横幅第 3 行）：分段筛选 + 刷新 -->
+    <Teleport to="[data-view-command-slot]">
+      <div class="gallery-seg">
+        <button
+          v-for="f in FILTERS"
+          :key="f.value"
+          type="button"
+          class="gallery-seg-item"
+          :class="{ active: gallery.filter === f.value }"
+          @click="gallery.filter = f.value"
+        >
+          {{ f.label }}
         </button>
       </div>
+      <div class="cb-sep" />
+      <button class="cb-btn" title="刷新" @click="reload">
+        <RefreshCw :size="15" :class="{ 'gallery-spinning': gallery.loading }" />
+        <span class="cb-label">刷新</span>
+      </button>
     </Teleport>
 
     <!-- 月份槽位：卡片顶部固定行，显示当前滚到最上面的那个月（替代旧的吸顶标题，没有自己的底色） -->
@@ -272,7 +276,7 @@ function focusPaneRoot(paneId: string) {
 
 <style scoped>
 /* ---------- 页头（横幅里）与月份槽位 ---------- */
-/* 分段筛选：底槽 + 激活药丸；胶囊 24px + 底槽 2px 内边距 = 28px，与横幅第 2 行的其它控件同高 */
+/* 分段筛选：底槽 + 激活药丸；胶囊 24px + 底槽 2px 内边距 = 28px，与命令栏其它按钮同高 */
 .gallery-seg {
   display: inline-flex;
   padding: 2px;

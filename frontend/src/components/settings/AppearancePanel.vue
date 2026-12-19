@@ -61,7 +61,7 @@ function clearBackground() {
       </div>
     </SettingsRow>
 
-    <SettingsRow label="玻璃模糊强度" stack>
+    <SettingsRow label="模糊" stack>
       <template #meta>
         <span class="text-faint tabular-nums">{{ settings.blur }} px</span>
       </template>
@@ -75,7 +75,7 @@ function clearBackground() {
       />
     </SettingsRow>
 
-    <SettingsRow label="玻璃透明度" stack>
+    <SettingsRow label="透明度" stack>
       <template #meta>
         <span class="text-faint tabular-nums">{{ settings.transparency }} %</span>
       </template>

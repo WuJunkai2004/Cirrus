@@ -25,7 +25,6 @@ async function retry() {
         </div>
         <div>
           <h1 class="text-lg font-semibold">登录 Cirrus</h1>
-          <p class="text-xs text-dim">连接中国移动云盘（139）账号</p>
         </div>
       </div>
 
@@ -33,7 +32,7 @@ async function retry() {
       <template v-if="auth.state === 'error'">
         <div class="mt-5 flex flex-col items-center gap-3 rounded-xl bg-base-content/3 px-4 py-6 text-center">
           <TriangleAlert :size="24" class="text-warning" />
-          <p class="text-sm text-dim">无法连接到 Cirrus 后端（127.0.0.1:13900）</p>
+          <p class="text-sm text-dim">无法连接到 Cirrus 后端</p>
           <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="retry">重试</button>
         </div>
       </template>
@@ -71,9 +70,7 @@ async function retry() {
           {{ auth.loginBusy ? '登录中…' : '登录' }}
         </button>
 
-        <p class="mt-3 text-[11px] leading-relaxed text-faint">
-          凭据仅保存在本机（%APPDATA%/cirrus），不会进入日志或第三方服务；token 由后端自动续期。
-        </p>
+        <p class="mt-3 text-[11px] leading-relaxed text-faint">凭据只保存在本机</p>
       </template>
     </div>
   </div>

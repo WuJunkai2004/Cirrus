@@ -84,18 +84,20 @@ async function executePreview() {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <!-- 页头（横幅第 2 行）：标题 + 新建 -->
+    <!-- 页头（横幅第 2 行）：图标 + 标题 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <FolderSync :size="16" class="shrink-0 text-primary" />
         <h2 class="text-sm font-semibold">同步任务</h2>
       </div>
-      <div class="flex shrink-0 items-center gap-1">
-        <button class="btn btn-primary btn-sm rounded-[0.625rem]" @click="openCreate">
-          <Plus :size="14" />
-          新建同步任务
-        </button>
-      </div>
+    </Teleport>
+
+    <!-- 命令栏（横幅第 3 行）：新建同步任务 -->
+    <Teleport to="[data-view-command-slot]">
+      <button class="cb-btn" title="新建同步任务" @click="openCreate">
+        <Plus :size="15" />
+        <span class="cb-label">新建同步任务</span>
+      </button>
     </Teleport>
 
     <!-- 任务卡两列平铺，整个区域滚动 -->

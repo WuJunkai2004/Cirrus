@@ -131,6 +131,7 @@ function preventFocus(e: MouseEvent) {
        按下即拦焦点转移：键盘焦点全程留在窗格根（栏上没有输入框） -->
   <div
     ref="barEl"
+    data-command-row
     class="cb flex h-11 flex-nowrap items-center gap-0.5 overflow-hidden border-b border-base-border px-1.5"
     @mousedown.capture="preventFocus"
   >
@@ -192,7 +193,7 @@ function preventFocus(e: MouseEvent) {
       <!-- 排序 -->
       <Dropdown align="right" panel-class="min-w-40" data-cb-item="sort" data-cb-keep>
         <template #trigger>
-          <button class="cb-btn" title="排序方式">
+          <button class="cb-btn" title="排序">
             <ArrowUpDown :size="15" />
             <span class="cb-label">排序</span>
             <ChevronDown :size="13" class="-ml-0.5 opacity-60" />
@@ -322,56 +323,3 @@ function preventFocus(e: MouseEvent) {
   </div>
 </template>
 
-<style scoped>
-/* 命令栏按钮：icon-btn 的幽灵风格 + 文字标签，容器查询控制标签显隐 */
-.cb {
-  container-type: inline-size;
-}
-/* 按钮是 inline-flex，hidden 属性默认压不住它的 display */
-.cb [hidden] {
-  display: none;
-}
-.cb-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 1.75rem;
-  padding: 0 0.5rem;
-  flex-shrink: 0;
-  border-radius: 0.5rem;
-  font-size: 0.75rem;
-  line-height: 1;
-  color: color-mix(in srgb, var(--color-base-content) 70%, transparent);
-  transition:
-    background-color 0.15s var(--cirrus-ease),
-    color 0.15s var(--cirrus-ease);
-}
-.cb-btn:hover {
-  background: color-mix(in srgb, var(--color-base-content) 4%, transparent);
-  color: var(--color-base-content);
-}
-.cb-btn:active {
-  background: color-mix(in srgb, var(--color-base-content) 6%, transparent);
-}
-.cb-btn:disabled {
-  opacity: 0.35;
-  pointer-events: none;
-}
-.cb-sep {
-  height: 1rem;
-  width: 1px;
-  margin: 0 0.25rem;
-  flex-shrink: 0;
-  background: var(--color-base-border);
-}
-.cb-label {
-  display: none;
-  white-space: nowrap;
-}
-/* 带文字也全放得下才显示文字（实测全宽约 991px，留一点字体余量）；否则只留图标，仍放不下的由溢出逻辑收进「更多」 */
-@container (min-width: 63rem) {
-  .cb-label {
-    display: inline;
-  }
-}
-</style>

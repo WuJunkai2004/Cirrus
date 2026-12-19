@@ -9,8 +9,6 @@ import { menuDivider, menuItem } from '../../utils/menu'
 import { basename } from '../../utils/path'
 import KindIcon from '../explorer/KindIcon.vue'
 
-defineProps<{ collapsed: boolean }>()
-
 const pins = usePinsStore()
 const labels = useLabelsStore()
 const tabs = useTabsStore()
@@ -62,17 +60,11 @@ function onItemMenu(e: MouseEvent, index: number, path: string) {
 </script>
 
 <template>
-  <!-- 无固定项时什么都不渲染 -->
+  <!-- 无固定项时整块不渲染（含分组线） -->
   <div v-if="pins.list.length" class="flex min-h-0 flex-1 flex-col">
-    <!-- 小标题行：两态同高（h-7），固定项纵向位置不随折叠变化。展开：文字左缘对齐标签列
-         （侧栏内边距 8 + pl 44 = 52px）；缩起：图标列内一条淡分隔线（宽 = 图标槽 24px，
-         mx-auto 后中心正好落在图标列上），色用标签条底部分隔线同款 bg-base-border -->
-    <div class="flex h-7 shrink-0 items-center px-2">
-      <div v-if="!collapsed" class="flex-1 pl-9 text-[11px] font-medium leading-4 text-faint">
-        已固定
-      </div>
-      <div v-else class="mx-auto h-px w-6 rounded-full bg-base-border"></div>
-    </div>
+    <!-- 分组线：主导航与固定项之间只画一条细线、不放文字。横贯侧栏全宽：
+         侧栏有 p-2 内边距，用负水平外边距把线顶到侧栏左右边缘，上下各留 6px -->
+    <div class="-mx-2 my-1.5 h-px shrink-0 bg-base-border" />
     <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
       <button
         v-for="(path, i) in pins.list"
@@ -91,7 +83,7 @@ function onItemMenu(e: MouseEvent, index: number, path: string) {
             :color="labels.colorOf(path)"
           />
         </span>
-        <span v-if="!collapsed" class="truncate">{{ basename(path) }}</span>
+        <span class="truncate">{{ basename(path) }}</span>
       </button>
     </div>
   </div>

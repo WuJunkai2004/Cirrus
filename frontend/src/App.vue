@@ -18,6 +18,7 @@ import FilesWorkspace from './components/explorer/FilesWorkspace.vue'
 import SideBar from './components/sidebar/SideBar.vue'
 import TitleBar from './components/titlebar/TitleBar.vue'
 import HeaderRow from './components/titlebar/HeaderRow.vue'
+import CommandRow from './components/titlebar/CommandRow.vue'
 import TransferDock from './components/transfer/TransferDock.vue'
 import GalleryView from './components/views/GalleryView.vue'
 import RecycleView from './components/views/RecycleView.vue'
@@ -52,7 +53,7 @@ onMounted(() => {
   window.addEventListener('focus', refreshAuth)
 
   // 离线回退提示（PWA 离线场景）
-  window.addEventListener('offline', () => toast.warning('已离线：界面可离线运行，云端操作将失败'))
+  window.addEventListener('offline', () => toast.warning('已离线'))
   window.addEventListener('online', () => toast.success('网络已恢复'))
 
   onBeforeUnmount(() => {
@@ -80,14 +81,22 @@ onMounted(() => {
     />
 
     <!-- 横幅（Explorer 式）：标签条 + 地址行（功能页是页头）+ 命令栏，横贯全宽、贴窗口顶。
+         所有页面恒为三行、每行 44px，切页面时内容卡片上缘不跳动。
          标签条那一行是 PWA 窗口按钮所在的标题栏区（WCO），也是拖动窗口的区域 -->
     <div class="cirrus-glass relative z-[1] flex shrink-0 flex-col">
       <TitleBar />
+      <!-- 文件页：地址行 + 命令栏作用于当前标签页的聚焦窗格（chrome 未登记的瞬间两行都是空骨架） -->
       <FilesChrome v-if="isFiles" />
-      <HeaderRow v-else>
+      <template v-else>
         <!-- 功能页的页头内容经 Teleport 放进这里（各页自己拥有标题、数量与动作） -->
-        <div data-view-header-slot class="flex min-w-0 flex-1 items-center gap-2" />
-      </HeaderRow>
+        <HeaderRow>
+          <div data-view-header-slot class="flex min-w-0 flex-1 items-center gap-2" />
+        </HeaderRow>
+        <!-- 功能页把动作按钮 Teleport 进 [data-view-command-slot] -->
+        <CommandRow>
+          <div data-view-command-slot class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden" />
+        </CommandRow>
+      </template>
     </div>
 
     <!-- 横幅下面左右分栏：左侧导航窗格贴窗口左缘、通到底；右侧内容卡片四周 8px -->

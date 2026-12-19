@@ -29,7 +29,7 @@ function clearCache() {
   dialogs.open({
     kind: 'confirm',
     title: '清空缓存',
-    message: `将删除临时缓存目录（${info.value?.cache_dir ?? ''}）中的全部内容，进行中的传输可能受影响。继续？`,
+    message: '进行中的传输可能受影响。',
     confirmText: '清空',
     danger: true,
     submit: async () => {

@@ -91,7 +91,7 @@ async function run(paths: string[], force: boolean) {
       <div class="flex gap-3">
         <TriangleAlert :size="20" class="mt-0.5 shrink-0 text-warning" />
         <div class="text-sm leading-relaxed text-dim">
-          后端将直接读取本机文件并上传到云端（单用户可信模型）。
+          将读取以上本机文件并上传到云端。
         </div>
       </div>
       <div class="rounded-[0.625rem] bg-base-content/3 p-3 font-mono text-xs break-all">

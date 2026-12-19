@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useToastStore } from '../../stores/toast'
 import { useDialogsStore, type PromptRequest } from '../../stores/dialogs'
 import GlassModal from '../common/GlassModal.vue'
 
 const props = defineProps<{ req: PromptRequest }>()
 
 const dialogs = useDialogsStore()
-const toast = useToastStore()
 
 const value = ref(props.req.value)
 const force = ref(false)
@@ -33,11 +31,6 @@ async function submit() {
     busy.value = false
   }
 }
-
-function onForceChange() {
-  // 勾选覆盖后提示一次
-  if (force.value) toast.info('将覆盖同名目标')
-}
 </script>
 
 <template>
@@ -56,7 +49,6 @@ function onForceChange() {
           v-model="force"
           type="checkbox"
           class="checkbox checkbox-sm checkbox-primary"
-          @change="onForceChange"
         />
         {{ req.forceLabel ?? '覆盖同名文件' }}
       </label>

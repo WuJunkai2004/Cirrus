@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeftRight, CloudDownload, CloudUpload, FolderSync, X } from 'lucide-vue-next'
+import { ArrowLeftRight, CloudDownload, CloudUpload, Eraser, FolderSync, X } from 'lucide-vue-next'
 import { transferProgress, useTransferStore } from '../../stores/transfer'
 import type { TransferTaskView } from '../../stores/transfer'
 import { formatBytes, formatSpeed } from '../../utils/format'
@@ -35,7 +35,7 @@ function subText(t: TransferTaskView) {
 
 <template>
   <div class="tf-wrap flex min-h-0 min-w-0 flex-1 flex-col">
-    <!-- 页头（横幅第 2 行）：标题 + 进行中数量 + 清空已完成 -->
+    <!-- 页头（横幅第 2 行）：图标 + 标题 + 进行中数量 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <ArrowLeftRight :size="16" class="shrink-0 text-primary" />
@@ -47,11 +47,14 @@ function subText(t: TransferTaskView) {
           {{ transfer.activeCount }} 个进行中
         </span>
       </div>
-      <div class="flex shrink-0 items-center gap-1">
-        <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="transfer.clearFinished()">
-          清空已完成
-        </button>
-      </div>
+    </Teleport>
+
+    <!-- 命令栏（横幅第 3 行）：清空已完成 -->
+    <Teleport to="[data-view-command-slot]">
+      <button class="cb-btn" title="清空已完成" @click="transfer.clearFinished()">
+        <Eraser :size="15" />
+        <span class="cb-label">清空已完成</span>
+      </button>
     </Teleport>
 
     <!-- 空态 -->
@@ -60,7 +63,7 @@ function subText(t: TransferTaskView) {
       class="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-faint"
     >
       <ArrowLeftRight :size="28" class="opacity-30" :stroke-width="1.4" />
-      暂无传输任务，上传 / 下载 / 同步的任务会显示在这里
+      暂无传输任务
     </div>
 
     <template v-else>

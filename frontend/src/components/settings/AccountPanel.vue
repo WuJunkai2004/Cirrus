@@ -13,7 +13,6 @@ function logout() {
   dialogs.open({
     kind: 'confirm',
     title: '退出登录',
-    message: '将清除本机保存的凭据（%APPDATA%/cirrus），需要重新登录。',
     confirmText: '退出',
     danger: true,
     submit: () => auth.logout(),
@@ -33,7 +32,7 @@ function logout() {
     <SettingsRow label="账号">
       <span class="font-mono text-faint">{{ auth.account }}</span>
     </SettingsRow>
-    <SettingsRow label="token 到期">
+    <SettingsRow label="到期时间">
       <span class="text-faint tabular-nums">{{ formatTime(auth.tokenExpire) }}</span>
     </SettingsRow>
     <!-- 自动续期窗口 = 到期前 7 天，只有已知到期时间才显示 -->

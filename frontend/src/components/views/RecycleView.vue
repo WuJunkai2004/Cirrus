@@ -224,7 +224,7 @@ function onKeydown(e: KeyboardEvent) {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <!-- 页头：经 Teleport 放进横幅第 2 行（44px 行与底边线由外壳提供） -->
+    <!-- 页头（横幅第 2 行）：图标 + 标题 + 数量胶囊 + 已选数量 -->
     <Teleport to="[data-view-header-slot]">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <Trash2 :size="17" class="shrink-0 text-primary" />
@@ -242,27 +242,23 @@ function onKeydown(e: KeyboardEvent) {
           已选 {{ selection.length }} 项
         </span>
       </div>
-      <div class="flex shrink-0 items-center gap-1">
-        <button
-          class="btn btn-ghost btn-sm rounded-[0.625rem]"
-          :disabled="!selection.length"
-          @click="restoreSelection"
-        >
-          <Undo2 :size="14" />
-          还原
-        </button>
-        <button
-          class="btn btn-ghost btn-sm rounded-[0.625rem] text-error"
-          :disabled="!selection.length"
-          @click="confirmDeleteSelection"
-        >
-          <Trash2 :size="14" />
-          彻底删除
-        </button>
-        <button class="icon-btn" title="刷新" @click="reload">
-          <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
-        </button>
-      </div>
+    </Teleport>
+
+    <!-- 命令栏（横幅第 3 行）：还原 / 彻底删除 / 刷新 -->
+    <Teleport to="[data-view-command-slot]">
+      <button class="cb-btn" title="还原" :disabled="!selection.length" @click="restoreSelection">
+        <Undo2 :size="15" />
+        <span class="cb-label">还原</span>
+      </button>
+      <button class="cb-btn" title="彻底删除" :disabled="!selection.length" @click="confirmDeleteSelection">
+        <Trash2 :size="15" />
+        <span class="cb-label">彻底删除</span>
+      </button>
+      <div class="cb-sep" />
+      <button class="cb-btn" title="刷新" @click="reload">
+        <RefreshCw :size="15" :class="{ 'recycle-spinning': loading }" />
+        <span class="cb-label">刷新</span>
+      </button>
     </Teleport>
 
     <!-- 列头：卡片顶部的固定行（滚动区外面，没有自己的底色，行在滚动区里从它下方滚过） -->

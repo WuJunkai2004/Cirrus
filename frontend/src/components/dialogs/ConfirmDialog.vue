@@ -26,7 +26,7 @@ async function submit() {
     <div class="flex gap-3">
       <TriangleAlert v-if="req.danger" :size="20" class="mt-0.5 shrink-0 text-error" />
       <div class="min-w-0">
-        <p class="text-sm leading-relaxed text-dim">{{ req.message }}</p>
+        <p v-if="req.message" class="text-sm leading-relaxed text-dim">{{ req.message }}</p>
         <p v-if="req.detail" class="mt-1 text-xs text-faint">{{ req.detail }}</p>
       </div>
     </div>

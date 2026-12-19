@@ -82,7 +82,6 @@ function quitApp() {
   dialogs.open({
     kind: 'confirm',
     title: '退出 Cirrus',
-    message: '将退出 Cirrus 后台程序。',
     confirmText: '退出',
     danger: true,
     submit: async () => {

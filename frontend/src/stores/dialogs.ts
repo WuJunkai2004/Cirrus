@@ -17,7 +17,8 @@ export interface PromptRequest {
 export interface ConfirmRequest {
   kind: 'confirm'
   title: string
-  message: string
+  /** 正文（可缺省：标题本身已说明后果时只留标题） */
+  message?: string
   /** 补充说明（淡色小字，排在 message 下面） */
   detail?: string
   confirmText?: string

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import {
   ArrowLeftRight,
   ChevronDown,
@@ -19,12 +18,6 @@ const transfer = useTransferStore()
 function prog(t: TransferTaskView) {
   return transferProgress(t)
 }
-
-const sseColor = computed(() => {
-  if (transfer.sseState === 'open') return 'bg-success'
-  if (transfer.sseState === 'connecting') return 'bg-warning'
-  return 'bg-error'
-})
 
 function kindIcon(kind: string) {
   if (kind === 'download') return CloudDownload
@@ -102,11 +95,6 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
               <span v-if="t.done && t.note" class="truncate text-dim" :title="t.note">{{ t.note }}</span>
             </div>
           </div>
-        </div>
-
-        <div class="flex items-center gap-1.5 border-t border-base-border px-4 py-2 text-[11px] text-faint">
-          <span class="inline-block h-1.5 w-1.5 rounded-full" :class="sseColor" />
-          {{ transfer.sseState === 'open' ? '实时事件已连接' : transfer.sseState === 'connecting' ? '连接事件通道…' : '事件通道断开（自动重连）' }}
         </div>
       </div>
     </Transition>

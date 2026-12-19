@@ -7,8 +7,21 @@ const LS = {
   blur: 'cirrus.blur',
   transparency: 'cirrus.transparency',
   bg: 'cirrus.bg',
-  sidebar: 'cirrus.sidebar',
   notify: 'cirrus.notify',
+}
+
+/** 旧版侧栏开关的残留键（存 0 / 1），已废弃：init() 里清一次，失败忽略 */
+const LS_SIDEBAR_LEGACY = 'cirrus.sidebar'
+/** 侧栏宽度（px）：右缘拖拽调宽，松开时落盘 */
+const LS_SIDEBAR_WIDTH = 'cirrus.sidebarWidth'
+
+/** 侧栏宽度可调范围与默认值（读盘夹取与 SideBar 的拖拽把手共用） */
+export const SIDEBAR_WIDTH = { min: 160, max: 400, default: 220 } as const
+
+/** 夹到可调范围内并取整；非法值回默认值 */
+export function clampSidebarWidth(v: number): number {
+  if (!Number.isFinite(v)) return SIDEBAR_WIDTH.default
+  return Math.min(SIDEBAR_WIDTH.max, Math.max(SIDEBAR_WIDTH.min, Math.round(v)))
 }
 
 function readLS(key: string): string | null {
@@ -48,7 +61,8 @@ export const useSettingsStore = defineStore('settings', {
     /** localStorage 存 dataURL，null = 关闭 */
     background: readLS(LS.bg),
     systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
-    sidebarCollapsed: readLS(LS.sidebar) === '1',
+    /** 侧栏宽度（px），拖拽把手调整 */
+    sidebarWidth: clampSidebarWidth(Number(readLS(LS_SIDEBAR_WIDTH) ?? String(SIDEBAR_WIDTH.default))),
     /** 任务完成时发系统通知（权限授予后才实际发送），缺省开启 */
     transferNotify: readLS(LS.notify) !== '0',
   }),
@@ -59,6 +73,12 @@ export const useSettingsStore = defineStore('settings', {
   },
   actions: {
     init() {
+      // 旧版侧栏开关的键已废弃，顺手清一次（隐私模式等场景失败忽略）
+      try {
+        window.localStorage.removeItem(LS_SIDEBAR_LEGACY)
+      } catch {
+        /* 忽略 */
+      }
       window
         .matchMedia('(prefers-color-scheme: dark)')
         .addEventListener('change', (e) => {
@@ -101,9 +121,10 @@ export const useSettingsStore = defineStore('settings', {
       this.background = dataUrl
       return writeLS(LS.bg, dataUrl)
     },
-    toggleSidebar() {
-      this.sidebarCollapsed = !this.sidebarCollapsed
-      writeLS(LS.sidebar, this.sidebarCollapsed ? '1' : '0')
+    /** 拖拽结束后落盘侧栏宽度（拖动过程中只改内存，避免高频写 localStorage） */
+    setSidebarWidth(w: number) {
+      this.sidebarWidth = clampSidebarWidth(w)
+      writeLS(LS_SIDEBAR_WIDTH, String(this.sidebarWidth))
     },
     setTransferNotify(v: boolean) {
       this.transferNotify = v

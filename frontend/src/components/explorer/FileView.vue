@@ -462,7 +462,6 @@ function deleteItems(targets: FileItem[]) {
   dialogs.open({
     kind: 'confirm',
     title: targets.length === 1 ? `删除「${targets[0].name}」？` : `删除 ${targets.length} 项？`,
-    message: '项目将移入云盘回收站。',
     confirmText: '删除',
     danger: true,
     submit: async () => {
@@ -573,7 +572,7 @@ function cutSelection() {
 function copySelection() {
   if (!props.state.selection.length) return
   clip.copy(entriesDir.value, props.state.selection)
-  toast.info(`已复制 ${props.state.selection.length} 项到剪贴板`)
+  toast.info(`已复制 ${props.state.selection.length} 项`)
 }
 
 function renameSelection() {
@@ -673,7 +672,7 @@ function buildBlankMenu(): MenuItem[] {
         : []),
     ]),
     menuDivider(),
-    menuSubmenu('排序方式', ArrowUpDown, [
+    menuSubmenu('排序', ArrowUpDown, [
       menuItem('名称', null, () => tabs.setSort(s.id, 'name'), { checked: s.sortKey === 'name' }),
       menuItem('大小', null, () => tabs.setSort(s.id, 'size'), { checked: s.sortKey === 'size' }),
       menuItem('修改时间', null, () => tabs.setSort(s.id, 'modified'), { checked: s.sortKey === 'modified' }),
@@ -838,11 +837,7 @@ function onWindowPaste(e: ClipboardEvent) {
   dialogs.open({ kind: 'uploadLocal', localPaths: [text], remoteDir: props.state.path })
 }
 
-function onOffline() {
-  toast.warning('网络已断开，操作可能失败')
-}
 function onOnline() {
-  toast.success('网络已恢复')
   void load()
 }
 
@@ -1003,12 +998,10 @@ const paneFocused = computed(
 onMounted(() => {
   window.addEventListener('paste', onWindowPaste)
   window.addEventListener('online', onOnline)
-  window.addEventListener('offline', onOffline)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('paste', onWindowPaste)
   window.removeEventListener('online', onOnline)
-  window.removeEventListener('offline', onOffline)
   unregisterPaneChrome(props.state.id)
 })
 </script>
@@ -1110,7 +1103,7 @@ onBeforeUnmount(() => {
       <span v-if="selCount">已选 {{ selCount }} 项 · {{ formatBytes(selSize) }}</span>
       <span v-if="loadError" class="text-error">{{ loadError }}</span>
       <div class="flex-1" />
-      <span v-if="transfer.sseState === 'error'" class="text-warning">事件通道已断开，自动重连中</span>
+      <span v-if="transfer.sseState === 'error'" class="text-warning">连接已断开，重连中</span>
     </div>
   </div>
 </template>
