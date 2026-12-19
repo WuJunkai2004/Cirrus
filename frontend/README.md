@@ -14,6 +14,9 @@ npm run mock         # 无真实后端时用：mock API @ 127.0.0.1:13901
 #   CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
 npm run verify       # 无头浏览器冒烟（需 mock + dev 已启动）
 npm run icons        # 重新渲染 PWA / 托盘的全部图标（改 logo 只改 scripts/render-icons.mjs）
+
+npm run format       # Prettier 格式化（配置在 .prettierrc）
+npm run format:check # 只检查不改
 ```
 
 冒烟需要 mock（13901）和指向它的 dev（5173）同时在线；「远程会话」「账号会话」两节另需各自独立的 mock + dev（用 `CIRRUS_VITE_HOST` 分开依赖缓存），起法见 `scripts/verify-regressions-remote.mjs` 文件头；地址用 `CIRRUS_VERIFY_BASE` / `CIRRUS_VERIFY_REMOTE_BASE` / `CIRRUS_VERIFY_ACCOUNT_BASE` 指定，不设则对应节跳过。
