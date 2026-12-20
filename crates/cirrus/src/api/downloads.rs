@@ -589,8 +589,60 @@ async fn local_download_task(
             Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
         }
     };
+    // 收尾前结算：取消 / 出错中断后还没轮到的条目，预登记的字节从总量里扣掉。
+    transfer.settle_planned();
     transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
+}
+
+/// 每个条目的完整大小（目录含整棵树，走目录缓存与墓碑），用来在开工前预登记整批的
+/// 字节。同名会被跳过的条目不必统计（省掉一次列目录）；列不出来 / 不存在的按 0 计——
+/// 轮到它时库会如实报错，进度额度由结算兜底。
+async fn planned_sizes(
+    state: &Arc<AppState>,
+    paths: &[String],
+    local_dir: &Path,
+    overwrite: bool,
+) -> Vec<u64> {
+    let mut sizes = Vec::with_capacity(paths.len());
+    for remote in paths {
+        let skipped = !overwrite
+            && tokio::fs::symlink_metadata(local_dir.join(util::basename_of(remote)))
+                .await
+                .is_ok();
+        let size = if skipped {
+            0
+        } else {
+            match collect_plan(state, remote).await {
+                Ok(plan) => plan_bytes_of(&plan),
+                Err(e) => {
+                    tracing::warn!(
+                        "「{}」没能预先统计大小：{}",
+                        util::basename_of(remote),
+                        e.message
+                    );
+                    0
+                }
+            }
+        };
+        sizes.push(size);
+    }
+    sizes
+}
+
+/// 一份下发计划里的文件字节总数（目录条目不计）。
+fn plan_bytes_of(plan: &Plan) -> u64 {
+    plan.entries
+        .iter()
+        .filter(|entry| !entry.dir)
+        .map(|entry| entry.size)
+        .fold(0u64, u64::saturating_add)
+}
+
+/// 一个条目结算时应退回的预登记额度（纯函数）：预登记了 `planned`、进度工厂实际
+/// 领走 `consumed`，多登记的退回；领走更多的（统计后云端内容变多）不退。
+fn unused_plan(planned: u64, consumed: u64) -> i64 {
+    planned.saturating_sub(consumed) as i64
 }
 
 async fn run_local_download(
@@ -602,14 +654,19 @@ async fn run_local_download(
 ) -> Result<(), ApiError> {
     let config = state.fresh_config().await?;
     let client = state.progress_client(config, Arc::clone(&transfer))?;
+    // 整批的大小开工前就登记（见 `Transfer::plan_bytes`）：逐个条目开工时才累计总量的话，
+    // 每下完一个条目「已传」都恰好追平「总量」，进度条在条目之间反复跳到 100% 再回落。
+    let plans = planned_sizes(&state, &paths, &local_dir, overwrite).await;
+    transfer.plan_bytes(plans.iter().sum::<u64>().min(i64::MAX as u64) as i64);
     let total = paths.len();
     let (mut downloaded, mut skipped, mut failed) = (0usize, 0usize, 0usize);
     let mut first_error: Option<String> = None;
-    for remote in &paths {
+    for (remote, planned) in paths.iter().zip(&plans) {
         // 取消后不再开始新条目；正在下载的单个文件由库原子落盘或失败。
         if transfer.cancel.is_cancelled() {
             break;
         }
+        let left = transfer.planned_left();
         match download_one(&client, &transfer, remote, &local_dir, overwrite).await {
             Ok(true) => downloaded += 1,
             Ok(false) => skipped += 1,
@@ -621,6 +678,10 @@ async fn run_local_download(
                 }
             }
         }
+        // 这一项预登记了 `planned`、处理期间被进度工厂实际领走 `left - 剩余`：多登记的
+        // 部分（同名跳过、内容变少）立即退回，总量跟着现实走，不必等到收尾才结算。
+        let consumed = (left - transfer.planned_left()).max(0) as u64;
+        transfer.release_planned(unused_plan(*planned, consumed));
     }
     // 三种收尾：全成功；有跳过无失败（成功 + 备注）；有失败（失败 + 全部统计）。
     match finish_of(total, downloaded, skipped, failed, first_error.as_deref()) {
@@ -1145,5 +1206,94 @@ mod tests {
         assert_eq!(expired.status(), TransferStatus::Cancelled);
         assert!(!expired.claim_pending(), "作废后不能被认领");
         assert!(!expired.expire_pending());
+    }
+
+    /// 计划字节：只累计文件，目录条目不计。
+    #[test]
+    fn plan_bytes_counts_files_only() {
+        let items = vec![
+            item("b.txt", false, 3),
+            item("甲", true, 9),
+            item("a.txt", false, 1),
+        ];
+        let mut entries = Vec::new();
+        append_children(&items, "/目录", "", &mut entries);
+        let plan = Plan {
+            zip_name: None,
+            entries,
+            problems: Vec::new(),
+        };
+        assert_eq!(plan_bytes_of(&plan), 4);
+    }
+
+    /// 多选落盘的记账（与 `run_local_download` 的循环同样的步骤）：整批预登记后，
+    /// 逐个条目开工不再改总量；被跳过的条目立即退回它那份额度；结束时总量 = 已传。
+    #[test]
+    fn batch_plan_is_settled_per_entry() {
+        let transfer = transfer_for_test();
+        // 三个条目：文件 10、会被跳过的目录 20、目录（两个文件 5 + 25）。
+        let plans = [10u64, 20, 30];
+        transfer.plan_bytes(plans.iter().sum::<u64>() as i64);
+        assert_eq!(transfer.snapshot().total, 60, "总量从开工起就是整批的量");
+
+        // 条目一：库为它建进度对象时从额度里领走 10，传完。
+        let left = transfer.planned_left();
+        assert_eq!(transfer.claim_planned(10), 0, "预登记过的文件不再计入总量");
+        transfer.add_processed(10);
+        transfer.release_planned(unused_plan(
+            plans[0],
+            (left - transfer.planned_left()) as u64,
+        ));
+        let snapshot = transfer.snapshot();
+        assert_eq!((snapshot.total, snapshot.processed), (60, 10));
+
+        // 条目二：同名跳过，一个文件都没开工 → 它的 20 立即退回。
+        let left = transfer.planned_left();
+        transfer.release_planned(unused_plan(
+            plans[1],
+            (left - transfer.planned_left()) as u64,
+        ));
+        let snapshot = transfer.snapshot();
+        assert_eq!(
+            (snapshot.total, snapshot.processed),
+            (40, 10),
+            "跳过的条目从总量里退回"
+        );
+
+        // 条目三：两个文件 5 + 25，库建进度对象时从额度里领走。
+        let left = transfer.planned_left();
+        for size in [5i64, 25] {
+            assert_eq!(transfer.claim_planned(size), 0);
+            transfer.add_processed(size);
+        }
+        transfer.release_planned(unused_plan(
+            plans[2],
+            (left - transfer.planned_left()) as u64,
+        ));
+        let snapshot = transfer.snapshot();
+        assert_eq!(
+            (snapshot.total, snapshot.processed),
+            (40, 40),
+            "结束时总量 = 已传"
+        );
+        assert_eq!(transfer.settle_planned(), 0);
+    }
+
+    /// 统计后云端内容变了：条目比预登记的大，超出的部分由进度工厂照常计入总量，
+    /// 结算时不退任何额度。
+    #[test]
+    fn entry_larger_than_planned_keeps_the_excess() {
+        let transfer = transfer_for_test();
+        transfer.plan_bytes(10);
+        let left = transfer.planned_left();
+        // 库为一个 13 字节的文件建进度对象：额度里核销 10，超出的 3 计入总量。
+        assert_eq!(transfer.claim_planned(13), 3);
+        transfer.add_total(3);
+        transfer.add_processed(13);
+        let consumed = (left - transfer.planned_left()) as u64;
+        assert_eq!(unused_plan(10, consumed), 0, "领走的不比预登记的多时才退");
+        assert_eq!(transfer.release_planned(unused_plan(10, consumed)), 0);
+        let snapshot = transfer.snapshot();
+        assert_eq!((snapshot.total, snapshot.processed), (13, 13));
     }
 }

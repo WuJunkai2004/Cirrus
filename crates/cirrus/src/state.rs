@@ -343,7 +343,11 @@ impl AppState {
             .with_progress(move |rel_path, size| state.make_progress(&transfer, rel_path, size)))
     }
 
-    /// 进度工厂：把一个新文件的进度对象挂到任务上（累计总量）。
+    /// 进度工厂：把一个新文件的进度对象挂到任务上。
+    ///
+    /// 这个文件的大小若已在整份计划里预登记过（[`Transfer::plan_bytes`]），
+    /// 只从额度里核销、不再累计总量——否则总量翻倍、进度条停在 50%；
+    /// 额度不够的部分（计划后内容变多）照常累计。
     pub fn make_progress(
         self: &Arc<Self>,
         transfer: &Arc<Transfer>,
@@ -353,7 +357,10 @@ impl AppState {
         if transfer.cancel.is_cancelled() {
             return None;
         }
-        transfer.add_total(size as i64);
+        let uncovered = transfer.claim_planned(size as i64);
+        if uncovered > 0 {
+            transfer.add_total(uncovered);
+        }
         Some(Arc::new(FileProgress::new(
             Arc::clone(self),
             Arc::clone(transfer),
@@ -379,7 +386,20 @@ impl AppState {
         name: impl Into<String>,
         target: impl Into<String>,
     ) -> Arc<Transfer> {
+        self.register_transfer_planned(kind, name, target, 0)
+    }
+
+    /// 注册新任务、预登记整批的字节数（见 [`Transfer::plan_bytes`]）并立即广播——
+    /// 第一帧快照的总量就是整批的量。开工前大小未知的任务传 0，之后在任务体里预登记。
+    pub fn register_transfer_planned(
+        &self,
+        kind: TransferKind,
+        name: impl Into<String>,
+        target: impl Into<String>,
+        planned: i64,
+    ) -> Arc<Transfer> {
         let transfer = Transfer::new(kind, name, target);
+        transfer.plan_bytes(planned);
         self.transfers
             .lock()
             .unwrap()

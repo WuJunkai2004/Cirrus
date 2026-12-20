@@ -3,6 +3,8 @@
 //! 任务的字节数采用「工厂按每文件聚合」的增量模型：
 //! cloud139 会为每个传输文件请求一个独立的进度对象，这里把所有
 //! 文件的增量汇总到任务级计数器上（支持重试时的扣减回退）。
+//! 整批的大小已知时先 [`Transfer::plan_bytes`] 预登记，逐个文件的进度对象
+//! 只从预登记额度里核销——否则总量每开始一个文件才长一截，进度条会反复跳到 100%。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,6 +77,9 @@ pub struct Transfer {
     total: AtomicI64,
     processed: AtomicI64,
     confirmed: AtomicI64,
+    /// 已计入 `total`、但进度工厂还没来领的字节数：整份计划预登记（[`Self::plan_bytes`]）
+    /// 后的剩余额度。库逐个文件来要进度对象时从这里核销，总量就不会再长一截。
+    planned: AtomicI64,
     info: Mutex<StatusInfo>,
     /// 取消标记（与 `JoinHandle::abort` 配合：先 cancel 再 abort）。
     pub cancel: CancellationToken,
@@ -120,6 +125,7 @@ impl Transfer {
             total: AtomicI64::new(0),
             processed: AtomicI64::new(0),
             confirmed: AtomicI64::new(0),
+            planned: AtomicI64::new(0),
             info: Mutex::new(StatusInfo {
                 status: TransferStatus::Pending,
                 error: None,
@@ -165,6 +171,65 @@ impl Transfer {
 
     pub fn add_confirmed(&self, delta: i64) {
         Self::bump(&self.confirmed, delta);
+    }
+
+    /// 预登记一批尚未开始的字节数：立即计入总量，进度条从一开始就是整批的量。
+    ///
+    /// 库是「每开始一个文件才向进度工厂要一个进度对象」，若总量只在那时累计，
+    /// 每传完一个文件「已传」都恰好追平「总量」，进度条会反复跳到 100% 再回落。
+    /// 开工前把整份计划的大小一次登记，之后 [`Self::claim_planned`] 逐个核销。
+    pub fn plan_bytes(&self, bytes: i64) {
+        if bytes <= 0 {
+            return;
+        }
+        self.planned.fetch_add(bytes, Ordering::Relaxed);
+        Self::bump(&self.total, bytes);
+    }
+
+    /// 进度工厂为一个 `size` 字节的文件建对象：先从预登记额度里核销，返回仍要计入
+    /// 总量的字节数（额度不够或没有预登记时就是 `size` 的一部分或全部）。
+    pub fn claim_planned(&self, size: i64) -> i64 {
+        let size = size.max(0);
+        let covered = self
+            .planned
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(size).max(0))
+            })
+            .map(|before| before.min(size))
+            .unwrap_or(0);
+        size - covered
+    }
+
+    /// 预登记额度还剩多少（尚未被进度工厂领走的字节数）。
+    pub fn planned_left(&self) -> i64 {
+        self.planned.load(Ordering::Relaxed)
+    }
+
+    /// 退回至多 `bytes` 的预登记额度（连同总量）：预登记了却不会被传的部分
+    /// （条目被跳过、计划后内容变少），立即从总量里扣掉，进度条不用等到收尾才追上现实。
+    /// 返回实际退掉的字节数。
+    pub fn release_planned(&self, bytes: i64) -> i64 {
+        let bytes = bytes.max(0);
+        let dropped = self
+            .planned
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(bytes).max(0))
+            })
+            .map(|before| before.min(bytes))
+            .unwrap_or(0);
+        if dropped > 0 {
+            Self::bump(&self.total, -dropped);
+        }
+        dropped
+    }
+
+    /// 结算：把剩余的预登记额度全部从总量里扣掉（任务收尾前调用）。返回扣掉的字节数。
+    pub fn settle_planned(&self) -> i64 {
+        let rest = self.planned.swap(0, Ordering::Relaxed);
+        if rest > 0 {
+            Self::bump(&self.total, -rest);
+        }
+        rest.max(0)
     }
 
     pub fn set_status(&self, status: TransferStatus, error: Option<String>) {
@@ -323,5 +388,83 @@ mod tests {
         let json = transfer.snapshot_json();
         assert!(!json.contains("alice"), "快照不应包含发起者账号名：{json}");
         assert!(!json.contains("owner"), "快照不应包含 owner 字段：{json}");
+    }
+
+    /// 模拟进度工厂为一个大小的文件建对象（与 `AppState::make_progress` 同样的记账）。
+    fn start_file(transfer: &Transfer, size: i64) {
+        let uncovered = transfer.claim_planned(size);
+        if uncovered > 0 {
+            transfer.add_total(uncovered);
+        }
+    }
+
+    /// 整份计划预登记后：总量从登记起就是整批的量，逐个文件开工不再改总量，
+    /// 进度在最后一个文件完成之前到不了 100%（逐个登记时每传完一个文件都恰好 100%）。
+    #[test]
+    fn planned_bytes_keep_total_stable_across_files() {
+        let sizes = [30i64, 20, 10, 40];
+        let transfer = Transfer::new(TransferKind::Upload, "任务", "/目标");
+        transfer.plan_bytes(sizes.iter().sum());
+        assert_eq!(transfer.snapshot().total, 100, "总量从登记起就是整批的量");
+        for (done, size) in sizes.iter().enumerate() {
+            start_file(&transfer, *size);
+            transfer.add_processed(*size);
+            let snapshot = transfer.snapshot();
+            assert_eq!(snapshot.total, 100, "第 {} 个文件开工后总量不变", done + 1);
+            let percent = snapshot.processed * 100 / snapshot.total;
+            if done + 1 < sizes.len() {
+                assert!(percent < 100, "还剩文件时不能到 100%：{percent}%");
+            }
+        }
+        assert_eq!(transfer.snapshot().processed, 100);
+        assert_eq!(transfer.planned_left(), 0, "额度恰好领完");
+        assert_eq!(transfer.settle_planned(), 0);
+    }
+
+    /// 没有预登记：核销不到任何额度，全部要计入总量（行为与预登记之前一致）。
+    #[test]
+    fn unplanned_file_is_fully_counted() {
+        let transfer = Transfer::new(TransferKind::Download, "任务", "/目标");
+        start_file(&transfer, 7);
+        assert_eq!(transfer.snapshot().total, 7);
+        assert_eq!(transfer.planned_left(), 0);
+    }
+
+    /// 计划后内容变多：超出资额的部分照常计入总量（总量只按差额长，不翻倍）。
+    #[test]
+    fn file_larger_than_planned_only_adds_the_excess() {
+        let transfer = Transfer::new(TransferKind::Download, "任务", "/目标");
+        transfer.plan_bytes(10);
+        start_file(&transfer, 13);
+        assert_eq!(transfer.snapshot().total, 13, "预登记 10 + 超出的 3");
+        assert_eq!(transfer.planned_left(), 0, "额度已被领光");
+        start_file(&transfer, 5);
+        assert_eq!(transfer.snapshot().total, 18, "额度用尽后整份计入");
+    }
+
+    /// 预登记了却不会被传的部分：按条目退回（跳过的条目）与收尾结算（剩下的整批）
+    /// 都从总量里扣掉，只扣实际存在的额度、不会把总量扣成负数。
+    #[test]
+    fn unused_plan_is_released_or_settled() {
+        let transfer = Transfer::new(TransferKind::Download, "任务", "/目标");
+        transfer.plan_bytes(100);
+        start_file(&transfer, 30);
+        // 第二个条目被跳过（预登记 30、一个文件都没开工）：立即退回。
+        assert_eq!(transfer.release_planned(30), 30);
+        assert_eq!(transfer.snapshot().total, 70);
+        // 退回的比剩余额度多：只扣掉剩余的 40。
+        assert_eq!(transfer.release_planned(50), 40);
+        assert_eq!(transfer.snapshot().total, 30);
+        assert_eq!(transfer.planned_left(), 0);
+        assert_eq!(transfer.settle_planned(), 0, "没有剩余可结算");
+        // 收尾结算：没退回过的剩余额度一次性扣掉。
+        let other = Transfer::new(TransferKind::Upload, "任务", "/目标");
+        other.plan_bytes(50);
+        assert_eq!(other.settle_planned(), 50);
+        assert_eq!(other.snapshot().total, 0);
+        // 非正数的预登记是空操作。
+        other.plan_bytes(0);
+        other.plan_bytes(-5);
+        assert_eq!(other.snapshot().total, 0);
     }
 }

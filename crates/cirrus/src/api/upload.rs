@@ -159,7 +159,12 @@ pub async fn multipart(
     } else {
         format!("上传 {} 个文件", items.len())
     };
-    let transfer = state.register_transfer(TransferKind::Upload, name, remote_dir.clone());
+    // 整批的大小开工前就登记（见 `Transfer::plan_bytes`）：库是每开始一个文件才向
+    // 进度工厂要对象，总量那时才累计的话，每传完一个文件「已传」都恰好追平「总量」，
+    // 进度条会反复跳到 100% 再回落。
+    let planned = planned_bytes(&items).await;
+    let transfer =
+        state.register_transfer_planned(TransferKind::Upload, name, remote_dir.clone(), planned);
     // 登记发起的账号（本机 / 主人是 None）：任务列表与事件按发起者隔离。
     transfer.set_owner(session.account_name().map(str::to_string));
     transfer.register_cleanup(upload_dir.clone());
@@ -206,8 +211,22 @@ async fn multipart_upload_task(
     };
     // 无论成败都清理本请求的临时目录。
     let _ = tokio::fs::remove_dir_all(&upload_dir).await;
+    // 预登记了却没传到的字节（中途出错）从总量里扣掉。
+    transfer.settle_planned();
     transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
+}
+
+/// 整批待上传文件的总字节数：临时文件已全部落盘，落盘大小就是上传大小。
+/// 读不到大小的按 0 计——轮到它时库会如实报错。
+async fn planned_bytes(items: &[UploadItem]) -> i64 {
+    let mut total: u64 = 0;
+    for item in items {
+        if let Ok(meta) = tokio::fs::metadata(&item.temp).await {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total.min(i64::MAX as u64) as i64
 }
 
 /// `POST /api/upload/local`：后端直接读本机文件上传（单用户可信模型，
@@ -268,6 +287,8 @@ async fn local_upload_task(
             Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
         }
     };
+    // 预登记了却没传到的字节（中途出错 / 取消）从总量里扣掉。
+    transfer.settle_planned();
     transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
 }
@@ -443,6 +464,40 @@ async fn run_upload(
     Ok(())
 }
 
+/// 本地路径的上传计划字节数（纯同步磁盘 IO，只在阻塞线程里调用）：文件取自身大小，
+/// 目录递归求和。口径与库的本地扫描一致——只认 `symlink_metadata` 判定的普通文件与
+/// 目录，其余（符号链接等，库遇到会直接报错）不计。
+fn local_upload_plan(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            // `DirEntry::metadata` 不跟随符号链接，与库的判定同源。
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 async fn run_local_upload(
     state: Arc<AppState>,
     transfer: Arc<Transfer>,
@@ -450,6 +505,9 @@ async fn run_local_upload(
     remote_dir: String,
     force: bool,
 ) -> Result<(), ApiError> {
+    // 整棵目录（或单个文件）的大小先登记（见 `Transfer::plan_bytes`）：库每开始一个
+    // 文件才向进度工厂要对象，总量那时才累计的话进度条会逐个文件反复跳到 100% 再回落。
+    transfer.plan_bytes(local_upload_plan(&local).min(i64::MAX as u64) as i64);
     let base = state.client().await?;
     util::ensure_remote_dir(Arc::clone(&base), remote_dir.clone()).await?;
     let config = state.fresh_config().await?;
@@ -512,6 +570,34 @@ mod tests {
         let odd = temp_path_for(dir, "slot-3", "/");
         assert!(odd.starts_with(dir.join("slot-3")));
         assert!(odd.file_name().unwrap().to_string_lossy().ends_with(".bin"));
+    }
+
+    /// 本地上传计划：单个文件取自身大小；目录递归求和（子目录、更深层都要算到，
+    /// 空目录不影响）；不存在的路径按 0 计。
+    #[test]
+    fn local_upload_plan_sums_files_recursively() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Temp(
+            std::env::temp_dir().join(format!("cirrus-upload-plan-{}", Uuid::new_v4().simple())),
+        );
+        std::fs::create_dir_all(dir.0.join("子/更深")).unwrap();
+        std::fs::write(dir.0.join("a.txt"), [0u8; 11]).unwrap();
+        std::fs::write(dir.0.join("子/b.txt"), [0u8; 7]).unwrap();
+        std::fs::write(dir.0.join("子/更深/c.txt"), [0u8; 2]).unwrap();
+        std::fs::create_dir_all(dir.0.join("空目录")).unwrap();
+
+        assert_eq!(local_upload_plan(&dir.0), 20, "目录 = 所有文件之和");
+        assert_eq!(
+            local_upload_plan(&dir.0.join("子/b.txt")),
+            7,
+            "单文件取自身大小"
+        );
+        assert_eq!(local_upload_plan(&dir.0.join("不存在")), 0);
     }
 
     fn item(temp_name: &str, sub_path: &str) -> UploadItem {
