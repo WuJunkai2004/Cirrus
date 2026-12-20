@@ -359,17 +359,30 @@ async fn overwrite_conflict(
     Ok(first_conflict(&targets, &existing))
 }
 
-/// 把 multipart 文件字段流式写入临时目录。
+/// 一个文件字段在临时目录里的落盘路径（纯函数）：每个字段独占一个 `slot` 子目录，
+/// 文件名保留原始 basename——cloud139 以本地文件名作云端名，落盘名就是云端名。
 ///
-/// 临时文件名保留原始 basename（cloud139 以本地文件名作为云端文件名），
-/// 每个请求独占一个 uuid 子目录避免并发冲突。
-async fn store_field(dir: &Path, filename: &str, mut field: Field<'_>) -> ApiResult<UploadItem> {
+/// 不能把所有字段平铺在请求目录里：目录拖拽上传的 `filename` 带相对子路径，
+/// `a/图.jpg` 与 `b/图.jpg` 的 basename 相同，后写的字段会覆盖先写的临时文件，
+/// 两个云端文件都拿到后一份的内容（出过）。
+fn temp_path_for(dir: &Path, slot: &str, filename: &str) -> PathBuf {
     let base = util::sanitize_filename(&util::basename_of(filename));
-    let temp = dir.join(if base.is_empty() {
+    let name = if base.is_empty() {
         format!("{}.bin", Uuid::new_v4())
     } else {
         base
-    });
+    };
+    dir.join(slot).join(name)
+}
+
+/// 把 multipart 文件字段流式写入临时目录。
+///
+/// 临时文件名保留原始 basename（cloud139 以本地文件名作为云端文件名），
+/// 每个字段独占一个 uuid 子目录（见 [`temp_path_for`]）。
+async fn store_field(dir: &Path, filename: &str, mut field: Field<'_>) -> ApiResult<UploadItem> {
+    let temp = temp_path_for(dir, &Uuid::new_v4().to_string(), filename);
+    let slot = temp.parent().unwrap_or(dir).to_path_buf();
+    tokio::fs::create_dir_all(&slot).await?;
     let mut file = tokio::fs::File::create(&temp).await?;
     while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
         file.write_all(&chunk).await?;
@@ -483,6 +496,22 @@ mod tests {
         assert!(!sub_path_in_scope("a/.."), "尾随点段");
         assert!(!sub_path_in_scope("sub\\a.txt"), "反斜杠分隔");
         assert!(!sub_path_in_scope("..\\a.txt"), "反斜杠 + 点段");
+    }
+
+    /// 临时落盘路径：文件名保留原始 basename（即云端名）；不同字段即使同名也各占一个槽位。
+    #[test]
+    fn temp_path_keeps_cloud_name_and_never_collides() {
+        let dir = Path::new("C:/tmp/req");
+        let a = temp_path_for(dir, "slot-1", "甲/图.jpg");
+        let b = temp_path_for(dir, "slot-2", "乙/图.jpg");
+        assert_ne!(a, b, "不同子目录的同名文件不能落到同一个临时路径");
+        assert_eq!(a.file_name().and_then(|n| n.to_str()), Some("图.jpg"));
+        assert_eq!(b.file_name().and_then(|n| n.to_str()), Some("图.jpg"));
+        assert!(a.starts_with(dir.join("slot-1")));
+        // 没有 basename 的字段（如 `/`）：给一个 .bin 名字，仍在自己的槽位里。
+        let odd = temp_path_for(dir, "slot-3", "/");
+        assert!(odd.starts_with(dir.join("slot-3")));
+        assert!(odd.file_name().unwrap().to_string_lossy().ends_with(".bin"));
     }
 
     fn item(temp_name: &str, sub_path: &str) -> UploadItem {
