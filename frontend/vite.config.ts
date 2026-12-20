@@ -46,9 +46,11 @@ export default defineConfig({
       workbox: {
         navigateFallback: 'index.html',
         // WebDAV 挂在主服务的 /dav 路径下，SW 不能把直接打开 /dav 的导航回成 index.html。
+        // /api 同理：对接口的导航（如隐藏 iframe 里的下载地址）永远该到服务端，不能被应用外壳接管——
+        // 被接管时浏览器拿到一份 index.html、下载悄悄落空（出过）。
         // denylist 正则匹配的是「路径 + 查询串」（如 /dav/a/b、/dav?x=1），不是完整 URL；
-        // `/dav` 后面必须是 / 、? 或结尾，避免误伤 /davx 这类路径。
-        navigateFallbackDenylist: [/^\/dav(?:[/?]|$)/],
+        // 前缀后面必须是 / 、? 或结尾，避免误伤 /davx、/apix 这类路径。
+        navigateFallbackDenylist: [/^\/dav(?:[/?]|$)/, /^\/api(?:[/?]|$)/],
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
         cleanupOutdatedCaches: true,
       },

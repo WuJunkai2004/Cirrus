@@ -279,7 +279,7 @@ function open(it: GalleryItem) {
 function onMenu(e: MouseEvent, it: GalleryItem) {
   ctx.show(e, [
     menuItem('预览', Eye, () => open(it)),
-    menuItem('下载', Download, () => void transfer.createDownload(it.path, it.name)),
+    menuItem('下载', Download, () => void transfer.createDownload(it.path, it.name, false)),
     // 「下载到…」落盘到运行 Cirrus 那台电脑的本机文件夹，远程会话没有这个能力
     ...(!isRemoteSession ? [menuItem('下载到…', FolderDown, () => void downloadTo(it))] : []),
     menuDivider(),

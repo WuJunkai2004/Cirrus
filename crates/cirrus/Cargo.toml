@@ -8,7 +8,8 @@ license = "MIT"
 
 [dependencies]
 # 中国移动云盘客户端库（vendored 本地补丁版，基于上游 554f4a8 / 5.0：
-# 回收站三接口、FileItem 测试构造、无时区时间按东八区解析，详见 vendor/cloud139/README.md）
+# 回收站三接口、FileItem 测试构造、无时区时间按东八区解析、目录下载进度整体登记、
+# 取下载直链，详见 vendor/cloud139/README.md）
 cloud139 = { path = "../../vendor/cloud139" }
 
 axum = { version = "0.8", features = ["multipart"] }
@@ -33,7 +34,6 @@ percent-encoding = "2"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracing-log", "ansi"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
 walkdir = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 # WebDAV 文件系统适配：dav-server 的 DavFile 读写接口以 bytes::Bytes 为载体
@@ -45,6 +45,10 @@ base64 = "0.23.1"
 # 系统 libwayland-client，musl 就做不成静态链接，关掉（它只在 Linux 上有依赖，其它平台无差别）
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 notify = "8.2.2"
+
+# 仅测试：zip_stream 的单测用它的读取器读回自己写出的归档，校验格式
+[dev-dependencies]
+zip = { version = "2", default-features = false }
 
 # 仅 Windows：托盘、快捷方式、对话框挂到主窗口（用它们的模块也按 target_os 门控）。
 # tray-icon 在 Linux / macOS 上会拉 GTK / libappindicator / objc，而这些平台没有托盘

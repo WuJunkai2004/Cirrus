@@ -75,6 +75,58 @@ pub struct PathDto {
     pub path: String,
 }
 
+#[derive(Deserialize)]
+pub struct DownloadQuery {
+    pub path: Option<String>,
+}
+
+/// `GET /api/files/download?path=`：取单个文件的下载直链 → `{url}`（对象存储的
+/// 预签名地址，约 15 分钟有效）。浏览器直接连对象存储取字节，不经过本进程：
+/// 远程访问时不再受服务器带宽与磁盘中转的限制，也不占服务器的临时盘。
+/// 直链不绑定 IP（2026-12-20 真机验证，见 vendor 补丁清单），所以可以交给
+/// 任何一端的浏览器去用。
+pub async fn download(
+    State(state): State<Arc<AppState>>,
+    Extension(session): Extension<Session>,
+    Query(q): Query<DownloadQuery>,
+) -> ApiResult<Json<Value>> {
+    let path = q.path.unwrap_or_default().trim().to_string();
+    if path.is_empty() || path == "/" {
+        return Err(ApiError::bad_request("path 不能为空或根目录"));
+    }
+    session.check_path(&path)?;
+    // 列父目录找条目：走目录缓存（写操作已失效它）；有 ID 就按 ID 取直链，省掉路径解析。
+    let name = crate::util::basename_of(&path);
+    let parent = crate::util::parent_of(&path).unwrap_or_else(|| "/".to_string());
+    let (_, items) = state.dir_items(&parent).await?;
+    let Some(item) = items.iter().find(|item| item.name == name) else {
+        return Err(ApiError::not_found("云端条目不存在"));
+    };
+    if matches!(item.kind, EntryKind::Folder) {
+        return Err(ApiError::bad_request("目录请用 /api/downloads 打包下载"));
+    }
+    let client = state.client().await?;
+    let url: String = match item.id.clone() {
+        Some(id) => {
+            state
+                .blocking(move || {
+                    tokio::runtime::Handle::current()
+                        .block_on(client.personal().download_url_by_id(&id))
+                })
+                .await??
+        }
+        None => {
+            state
+                .blocking(move || {
+                    tokio::runtime::Handle::current()
+                        .block_on(client.personal().download_url(&path))
+                })
+                .await??
+        }
+    };
+    Ok(Json(json!({ "url": url })))
+}
+
 /// `POST /api/files/mkdir`：递归创建云端目录（mkdir_all 语义）。
 pub async fn mkdir(
     State(state): State<Arc<AppState>>,

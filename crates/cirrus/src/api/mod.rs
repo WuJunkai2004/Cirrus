@@ -45,6 +45,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/files/list", get(files::list))
+        .route("/api/files/download", get(files::download))
         .route("/api/files/mkdir", post(files::mkdir))
         .route("/api/files/rename", post(files::rename))
         .route("/api/files/move", post(files::move_entries))

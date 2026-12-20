@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
 import { downloadsApi } from '../api/downloads'
+import { http } from '../api/client'
 import { connectEvents, type SseState } from '../api/sse'
 import { transfersApi } from '../api/transfers'
-import type { TransferEvent } from '../api/types'
+import type { DownloadLink, TransferEvent } from '../api/types'
 import { percent, uid } from '../utils/format'
 import { useTabsStore } from './tabs'
 import { useToastStore } from './toast'
@@ -34,6 +35,30 @@ function pruneSlots() {
   while (uploadSlots.length && uploadSlots[0].at < cutoff) uploadSlots.shift()
 }
 
+// ---------- 浏览器下载的触发 ----------
+// 下载请求不经顶层窗口导航：跨源的对象存储直链若回的不是附件、或接口报错回的是 JSON，
+// 也只会落进一个隐藏的 iframe，不会把整个应用（PWA 独立窗口）换掉。
+let downloadFrame: HTMLIFrameElement | null = null
+/** 触发一次到 url 的下载（文件名由响应的 Content-Disposition 决定） */
+function navigateDownload(url: string) {
+  if (!downloadFrame) {
+    downloadFrame = document.createElement('iframe')
+    downloadFrame.name = 'cirrus-download'
+    downloadFrame.hidden = true
+    document.body.appendChild(downloadFrame)
+  }
+  const a = document.createElement('a')
+  a.href = url
+  // 同源地址（/api/downloads/{id}）必须带 download：Chrome 才把它当下载请求直接发出。
+  // 没有它就是一次路由导航，会被 Service Worker 的导航回退接管、回成 index.html，
+  // 下载永远不会开始（出过）。跨源直链上这个属性被浏览器忽略，文件名仍由响应头决定。
+  a.download = ''
+  a.target = 'cirrus-download'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
 /** 合并窗口到点：提示一次（成功 / 失败分开合并），并让所有文件视图刷新一次 */
 function flushUploadOutcomes() {
   outcomeTimer = null
@@ -57,9 +82,9 @@ export interface TransferTaskView extends TransferEvent {
   updatedAt: number
 }
 
+/** 目录下载任务的显示名：任务在实时事件里失败时弹提示，其它终态只删记录 */
 interface PendingDownload {
   name: string
-  createdAt: number
 }
 
 function deriveFlags(status: string) {
@@ -94,7 +119,7 @@ export const useTransferStore = defineStore('transfer', {
     tasks: [] as TransferTaskView[],
     sseState: 'connecting' as SseState,
     expanded: false,
-    /** 下载任务：创建后等待 SSE 完成再触发浏览器保存 */
+    /** 目录下载任务的显示名（失败提示用；任务行本身仍照常进列表） */
     pendingDownloads: {} as Record<string, PendingDownload>,
   }),
   getters: {
@@ -172,7 +197,14 @@ export const useTransferStore = defineStore('transfer', {
         t.speed = 0
       }
       Object.assign(t, { ...e, ...flags, updatedAt: now })
-      if (flags.done) this.tryFinishDownload(t.id)
+      // 目录下载任务收尾：实时事件里失败弹提示；进入终态就删记录（历史重放 live = false 不提示）
+      if (e.kind === 'download' && this.pendingDownloads[e.id]) {
+        if (live && flags.failed) {
+          const pending = this.pendingDownloads[e.id]
+          useToastStore().error(`下载失败：${pending.name}（${e.error ?? '原因不明'}）`)
+        }
+        if (flags.done || flags.failed || flags.cancelled) delete this.pendingDownloads[e.id]
+      }
       // 上传任务在实时事件中进入终态（含一上来就是终态，覆盖 SSE 断线错过中间事件）：
       // 提示与全局刷新进合并窗口；历史重放（live = false）绝不触发
       const ended = flags.done || flags.failed || flags.cancelled
@@ -185,46 +217,22 @@ export const useTransferStore = defineStore('transfer', {
       }
     },
 
-    // ---------- 下载（创建任务 → SSE 完成后触发浏览器保存） ----------
-    async createDownload(remotePath: string, name: string) {
-      const toast = useToastStore()
+    // ---------- 下载（文件走预签名直链；目录建任务后立即让浏览器取流，进度走 SSE） ----------
+    async createDownload(remotePath: string, name: string, isDir: boolean) {
       try {
+        if (!isDir) {
+          // 单文件：拿对象存储的预签名直链，让浏览器直连（后端不中转、不产生任务行）
+          const link = await http.get<DownloadLink>(downloadsApi.fileUrl(remotePath))
+          navigateDownload(link.url)
+          return
+        }
+        // 目录：建任务后立即触发取流（后端一连上 GET url 就开始打包下发，不等 finished）
         const { task_id } = await downloadsApi.create(remotePath)
-        this.pendingDownloads[task_id] = { name, createdAt: Date.now() }
-        // 兜底：SSE 不可用或后端不推送下载进度时，20s 后直接触发流式下载
-        window.setTimeout(() => this.triggerDownload((taskId) => taskId === task_id, false), 20000)
-        toast.info(`已创建下载任务：${name}`)
+        this.pendingDownloads[task_id] = { name }
+        navigateDownload(downloadsApi.url(task_id))
       } catch {
         /* toast 已由 client 处理 */
       }
-    },
-    /** 触发浏览器保存（a[download]） */
-    triggerDownload(match: (taskId: string) => boolean, onlyFinished: boolean) {
-      const toast = useToastStore()
-      for (const taskId of Object.keys(this.pendingDownloads)) {
-        if (!match(taskId)) continue
-        const pending = this.pendingDownloads[taskId]
-        const task = this.tasks.find((x) => x.id === taskId)
-        if (onlyFinished) {
-          if (task && !task.done) continue
-          if (task?.failed) {
-            delete this.pendingDownloads[taskId]
-            toast.error(`下载失败：${pending.name}`)
-            continue
-          }
-        }
-        delete this.pendingDownloads[taskId]
-        const a = document.createElement('a')
-        a.href = downloadsApi.url(taskId)
-        a.download = pending.name
-        a.rel = 'noopener'
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-      }
-    },
-    tryFinishDownload(taskId: string) {
-      if (this.pendingDownloads[taskId]) this.triggerDownload((id) => id === taskId, true)
     },
 
     // ---------- 任务操作 ----------

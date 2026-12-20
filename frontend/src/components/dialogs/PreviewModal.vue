@@ -96,7 +96,7 @@ watch(
 )
 
 function download() {
-  void transfer.createDownload(entry.value.path, entry.value.name)
+  void transfer.createDownload(entry.value.path, entry.value.name, false)
 }
 </script>
 

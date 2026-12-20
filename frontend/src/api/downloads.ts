@@ -2,10 +2,12 @@ import { http, enc } from './client'
 import type { DownloadCreated, DownloadLocalRequest } from './types'
 
 export const downloadsApi = {
-  /** 文件→临时盘，目录→递归下载后打包 zip；进度走 SSE */
+  /** 目录下载：建任务后浏览器立即连 GET url 取流，后端边拉云端边打包边下发（进度走 SSE） */
   create: (remotePath: string) => http.post<DownloadCreated>('/api/downloads', { remote_path: remotePath }),
-  /** 流式下发（Content-Disposition，Range 支持） */
+  /** 目录任务的流式下发地址（Content-Disposition） */
   url: (taskId: string) => `/api/downloads/${enc(taskId)}`,
+  /** 单文件下载：先拿对象存储的预签名直链 {url}，再让浏览器直连（后端不中转、不产生任务行） */
+  fileUrl: (remotePath: string) => `/api/files/download?path=${enc(remotePath)}`,
   cancel: (taskId: string) => http.del<{ ok?: boolean }>(`/api/downloads/${enc(taskId)}`),
   /** 下载到本机文件夹（目录保持目录结构，不打包）；进度走 SSE */
   local: (body: DownloadLocalRequest) => http.post<DownloadCreated>('/api/downloads/local', body),

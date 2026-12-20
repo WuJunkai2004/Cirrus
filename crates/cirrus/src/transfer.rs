@@ -79,8 +79,6 @@ pub struct Transfer {
     /// 取消标记（与 `JoinHandle::abort` 配合：先 cancel 再 abort）。
     pub cancel: CancellationToken,
     handle: Mutex<Option<JoinHandle<()>>>,
-    /// 下载任务完成后的产物路径。
-    artifact: Mutex<Option<PathBuf>>,
     /// 取消/清理时需要删除的本地路径。
     cleanup: Mutex<Vec<PathBuf>>,
     /// 发起这次传输的账号名（账号会话才有；本机 / 主人 / 同步任务为 `None`）。
@@ -129,7 +127,6 @@ impl Transfer {
             }),
             cancel: CancellationToken::new(),
             handle: Mutex::new(None),
-            artifact: Mutex::new(None),
             cleanup: Mutex::new(Vec::new()),
             owner: Mutex::new(None),
             last_emit: Mutex::new(None),
@@ -184,22 +181,40 @@ impl Transfer {
         }
     }
 
+    /// 待处理 → 运行中，只有第一个调用成功；其余状态（已在跑 / 已结束）返回 false。
+    /// 与 [`Self::expire_pending`] 共用一把锁，两者同时到也不会一个开跑一个作废。
+    pub fn claim_pending(&self) -> bool {
+        let mut info = self.info.lock().unwrap();
+        if info.status != TransferStatus::Pending {
+            return false;
+        }
+        info.status = TransferStatus::Running;
+        true
+    }
+
+    /// 仍是待处理时作废（登记后一直没人来取）；返回是否真的作了废。
+    pub fn expire_pending(&self) -> bool {
+        let mut info = self.info.lock().unwrap();
+        if info.status != TransferStatus::Pending {
+            return false;
+        }
+        info.status = TransferStatus::Cancelled;
+        true
+    }
+
     /// 给这次收尾附一句备注，随快照（SSE / 列表）下发；在 `complete` 之前调用。
     pub fn set_note(&self, note: impl Into<String>) {
         self.info.lock().unwrap().note = Some(note.into());
     }
 
-    /// 任务体正常收尾：成功记产物并置 finished；失败记错误并置 failed。
+    /// 任务体正常收尾：成功置 finished；失败记错误并置 failed。
     /// 任务已被取消时保持 cancelled 不变。
-    pub fn complete(&self, result: Result<Option<PathBuf>, String>) {
+    pub fn complete(&self, result: Result<(), String>) {
         if self.cancel.is_cancelled() {
             return;
         }
         match result {
-            Ok(artifact) => {
-                *self.artifact.lock().unwrap() = artifact;
-                self.set_status(TransferStatus::Finished, None);
-            }
+            Ok(()) => self.set_status(TransferStatus::Finished, None),
             Err(error) => {
                 self.info.lock().unwrap().note = None;
                 self.set_status(TransferStatus::Failed, Some(error));
@@ -207,12 +222,13 @@ impl Transfer {
         }
     }
 
-    pub fn status(&self) -> TransferStatus {
-        self.info.lock().unwrap().status
+    /// 浏览器中途断开（不是用户点取消）：按取消收场，不弹失败。
+    pub fn mark_cancelled(&self) {
+        self.set_status(TransferStatus::Cancelled, None);
     }
 
-    pub fn artifact(&self) -> Option<PathBuf> {
-        self.artifact.lock().unwrap().clone()
+    pub fn status(&self) -> TransferStatus {
+        self.info.lock().unwrap().status
     }
 
     pub fn attach_handle(&self, handle: JoinHandle<()>) {

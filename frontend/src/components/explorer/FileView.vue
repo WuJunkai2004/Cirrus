@@ -406,7 +406,7 @@ function onBlankMenu(e: MouseEvent) {
 
 function downloadTargets(targets: FileItem[]) {
   for (const t of targets) {
-    void transfer.createDownload(joinPath(entriesDir.value, t.name), t.name)
+    void transfer.createDownload(joinPath(entriesDir.value, t.name), t.name, t.kind === 'dir')
   }
 }
 

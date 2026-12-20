@@ -1,17 +1,39 @@
-//! 云端下载任务与产物下发（文件直下；目录递归下载后打包 zip）。
+//! 云端下载。
+//!
+//! 浏览器保存（任何会话）：
+//! - 单个文件不经过本进程：[`crate::api::files::download`] 把对象存储的预签名
+//!   直链交给前端，浏览器直接连对象存储取字节（直链不绑定 IP，见 vendor 补丁清单）。
+//! - `POST /api/downloads` 登记一个待下发任务，`GET /api/downloads/{id}` 流式下发：
+//!   浏览器一连上就开始收字节——文件原样透传；目录边从云端拉边打包成 zip
+//!   （[`crate::zip_stream`]，不压缩，响应长度可以预先算出）。任务的进度 =
+//!   已推给浏览器的文件字节。
+//! - 中途出错（云端读失败、浏览器断开、用户取消）就掐断连接：带 `Content-Length`
+//!   的响应少发了字节，浏览器才会把下载标成失败，不会把半个文件当完整的存下来。
+//!
+//! 下载到运行 Cirrus 的那台电脑的文件夹（仅本机直连）：`POST /api/downloads/local`。
 
+use std::future::Future;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Extension;
-use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, header};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
-use cloud139::{ClientError, DownloadOptions};
+use axum::{Extension, Json};
+use bytes::Bytes;
+use cloud139::{
+    ClientError, Cloud139, DownloadOptions, EntryKind, FileId, FileItem, OpenFileOptions,
+    OpenedFile,
+};
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
@@ -19,16 +41,20 @@ use crate::remote::Session;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::util;
+use crate::zip_stream::{ZipEntry, ZipStream};
 
-/// 产物下发完成后保留任务目录的时间，之后延迟清理。
-const ARTIFACT_TTL: Duration = Duration::from_secs(600);
+/// 生产者与响应体之间的管道容量。
+const PIPE_BYTES: usize = 256 * 1024;
+/// 登记后浏览器一直没来取：到点作废，不留永远的 pending。
+const PENDING_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 pub struct CreateDownloadDto {
     pub remote_path: String,
 }
 
-/// `POST /api/downloads`：创建下载任务。
+/// `POST /api/downloads`：登记一个待下发任务（`pending`）。真正的列目录与下发在
+/// `GET /api/downloads/{id}` 里做——浏览器一连上就开始收字节。
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
@@ -40,86 +66,440 @@ pub async fn create(
     }
     session.check_path(&path)?;
     let name = util::basename_of(&path);
-    let transfer = state.register_transfer(TransferKind::Download, name.clone(), path.clone());
+    let transfer = state.register_transfer(TransferKind::Download, name, path);
     // 登记发起的账号（本机 / 主人是 None）：任务列表与事件按发起者隔离。
     transfer.set_owner(session.account_name().map(str::to_string));
-    let dir = state.downloads_dir.join(transfer.id.to_string());
-    transfer.register_cleanup(dir.clone());
-
-    let task_transfer = Arc::clone(&transfer);
-    let task = download_task(Arc::clone(&state), task_transfer, path.clone(), dir.clone());
-    let handle = tokio::spawn(task);
-    transfer.attach_handle(handle);
+    {
+        let state = Arc::clone(&state);
+        let watch = Arc::clone(&transfer);
+        tokio::spawn(async move {
+            tokio::time::sleep(PENDING_TTL).await;
+            if watch.expire_pending() {
+                state.emit_transfer(&watch, true);
+            }
+        });
+    }
     Ok(Json(json!({"task_id": transfer.id.to_string()})))
 }
 
-/// 下载的后台任务体（库 future 的 Send 推断受 rustc #102472 影响，
-/// 传输链路统一放入阻塞线程 + `block_on` 执行以绕过）。
-async fn download_task(
-    state: Arc<AppState>,
-    transfer: Arc<Transfer>,
-    remote: String,
-    dir: PathBuf,
-) {
-    transfer.set_status(TransferStatus::Running, None);
-    state.emit_transfer(&transfer, true);
-    let result = {
-        let state = Arc::clone(&state);
-        let transfer = Arc::clone(&transfer);
-        match tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(run_download(state, transfer, remote, dir))
-        })
-        .await
-        {
-            Ok(inner) => inner,
-            Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
-        }
-    };
-    transfer.complete(result.map(Some).map_err(|e: ApiError| e.message));
-    state.emit_transfer(&transfer, true);
+// ---------- 下发计划 ----------
+
+/// 一个待下发的云端条目。
+struct PlanEntry {
+    /// 列表给的文件 ID；没有就按路径打开。
+    id: Option<FileId>,
+    /// 云端完整路径。
+    path: String,
+    /// zip 里的相对路径（目录以 `/` 结尾）。
+    rel: String,
+    size: u64,
+    modified: Option<chrono::DateTime<chrono::Utc>>,
+    dir: bool,
 }
 
-async fn run_download(
-    state: Arc<AppState>,
-    transfer: Arc<Transfer>,
-    remote: String,
-    dir: PathBuf,
-) -> Result<PathBuf, ApiError> {
-    tokio::fs::create_dir_all(&dir).await?;
-    let name = util::basename_of(&remote);
-    let config = state.fresh_config().await?;
-    let client = state.progress_client(config, Arc::clone(&transfer))?;
-    let file_target = dir.join(&name);
-    // 先按单文件下载；目录会得到 UnsupportedDownloadDirectory，再走递归 + 打包。
-    match client
-        .personal()
-        .download_with_options(&remote, DownloadOptions::to_path(&file_target))
-        .await
-    {
-        Ok(()) => Ok(file_target),
-        Err(ClientError::UnsupportedDownloadDirectory) => {
-            let content_dir = dir.join("_content");
-            tokio::fs::create_dir_all(&content_dir).await?;
-            client
-                .personal()
-                .download_with_options(
-                    &remote,
-                    DownloadOptions::to_path(&content_dir).with_recursive(),
-                )
-                .await?;
-            let zip_path = dir.join(format!("{name}.zip"));
-            let cdir = content_dir.clone();
-            let zpath = zip_path.clone();
-            tokio::task::spawn_blocking(move || util::zip_directory(&cdir, &zpath))
-                .await
-                .map_err(|e| ApiError::internal(format!("打包任务失败：{e}")))?
-                .map_err(|e| ApiError::internal(format!("打包 zip 失败：{e}")))?;
-            let _ = tokio::fs::remove_dir_all(&content_dir).await;
-            Ok(zip_path)
+/// `GET /api/downloads/{id}` 的下发计划。
+struct Plan {
+    /// 目录：打包下载的文件名；文件：`None`（原样透传）。
+    zip_name: Option<String>,
+    entries: Vec<PlanEntry>,
+    /// 列不出来的子目录。
+    problems: Vec<String>,
+}
+
+fn zip_entries_of(plan: &Plan) -> Vec<ZipEntry> {
+    plan.entries
+        .iter()
+        .map(|entry| ZipEntry {
+            name: entry.rel.clone(),
+            size: entry.size,
+            modified: entry.modified,
+            dir: entry.dir,
+        })
+        .collect()
+}
+
+/// 顶层条目：列父目录找它（走目录缓存，写操作会失效它）。找不到 → 404。
+async fn collect_plan(state: &Arc<AppState>, path: &str) -> ApiResult<Plan> {
+    let name = util::basename_of(path);
+    let parent = util::parent_of(path).unwrap_or_else(|| "/".to_string());
+    let (_, items) = state.dir_items(&parent).await?;
+    let Some(top) = items.iter().find(|item| item.name == name) else {
+        return Err(ApiError::not_found("云端条目不存在"));
+    };
+    if !matches!(top.kind, EntryKind::Folder) {
+        return Ok(Plan {
+            zip_name: None,
+            entries: vec![PlanEntry {
+                id: top.id.clone(),
+                path: path.to_string(),
+                rel: name.clone(),
+                size: top.size.unwrap_or(0),
+                modified: top.modified,
+                dir: false,
+            }],
+            problems: Vec::new(),
+        });
+    }
+    let mut plan = Plan {
+        zip_name: Some(format!("{name}.zip")),
+        entries: Vec::new(),
+        problems: Vec::new(),
+    };
+    walk(state, path.to_string(), String::new(), &mut plan).await;
+    Ok(plan)
+}
+
+/// 递归列出目录树（目录缓存与墓碑照常生效），深度优先、同级按名字排序。
+/// 某个子目录列不出来不影响其它分支：记下来，下发前按失败收场。
+fn walk<'a>(
+    state: &'a Arc<AppState>,
+    dir: String,
+    rel_prefix: String,
+    plan: &'a mut Plan,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        let items = match state.dir_items(&dir).await {
+            Ok((_, items)) => items,
+            Err(e) => {
+                plan.problems.push(format!("{dir}（{}）", e.message));
+                return;
+            }
+        };
+        append_children(&items, &dir, &rel_prefix, &mut plan.entries);
+        for item in items
+            .iter()
+            .filter(|item| matches!(item.kind, EntryKind::Folder))
+        {
+            let child = format!("{}/{}", dir.trim_end_matches('/'), item.name);
+            let rel = format!("{rel_prefix}{}/", item.name);
+            walk(state, child, rel, plan).await;
         }
-        Err(e) => Err(e.into()),
+    })
+}
+
+/// 把一个目录的直属条目追加进计划：按名字排序；名字不能安全地当路径段的跳过。
+fn append_children(items: &[FileItem], dir: &str, rel_prefix: &str, entries: &mut Vec<PlanEntry>) {
+    let mut sorted: Vec<&FileItem> = items.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    for item in sorted {
+        let name = &item.name;
+        if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\']) {
+            tracing::warn!("跳过名字不安全的云端条目：{dir}/{name:?}");
+            continue;
+        }
+        let dir_entry = matches!(item.kind, EntryKind::Folder);
+        entries.push(PlanEntry {
+            id: item.id.clone(),
+            path: format!("{}/{}", dir.trim_end_matches('/'), name),
+            rel: if dir_entry {
+                format!("{rel_prefix}{name}/")
+            } else {
+                format!("{rel_prefix}{name}")
+            },
+            size: if dir_entry { 0 } else { item.size.unwrap_or(0) },
+            modified: item.modified,
+            dir: dir_entry,
+        });
     }
 }
+
+// ---------- 流式下发 ----------
+
+/// `GET /api/downloads/{id}`：流式下发任务对应的云端条目。
+///
+/// 一个任务只能被取一次（浏览器一连上就认领 `pending` → `running`）；再次 `GET`
+/// 得 409。文件原样透传，目录边拉边打包成 zip。
+pub async fn serve(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Response> {
+    let id = util::parse_uuid(&id)?;
+    let transfer = state
+        .transfers
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("任务不存在"))?;
+    if !transfer.claim_pending() {
+        let reason = match transfer.status() {
+            TransferStatus::Running => "任务正在下发",
+            TransferStatus::Finished => "任务已结束",
+            TransferStatus::Failed => "任务已失败",
+            _ => "任务已取消",
+        };
+        return Err(ApiError::conflict(reason));
+    }
+    let plan = match collect_plan(&state, &transfer.target).await {
+        Ok(plan) => plan,
+        Err(e) => return Err(fail(&state, &transfer, e)),
+    };
+    let client = match state.client().await {
+        Ok(client) => client,
+        Err(e) => return Err(fail(&state, &transfer, e)),
+    };
+    transfer.add_total(
+        plan.entries
+            .iter()
+            .filter(|entry| !entry.dir)
+            .map(|entry| entry.size)
+            .sum::<u64>() as i64,
+    );
+
+    let (disposition, mime, length) = match &plan.zip_name {
+        Some(zip_name) => (
+            util::attachment_disposition(zip_name),
+            "application/zip".to_string(),
+            crate::zip_stream::archive_len(&zip_entries_of(&plan)),
+        ),
+        None => {
+            let entry = &plan.entries[0];
+            (
+                util::attachment_disposition(&entry.rel),
+                util::mime_of(&entry.rel),
+                entry.size,
+            )
+        }
+    };
+
+    // 字节经管道从阻塞线程里的生产者流向响应体：读端随响应体走，浏览器一断开
+    // 读端就被丢弃，生产者下一次写就失败。
+    let (reader, writer) = tokio::io::duplex(PIPE_BYTES);
+    let outcome: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    {
+        let outcome = Arc::clone(&outcome);
+        let (state, client, transfer) = (
+            Arc::clone(&state),
+            Arc::clone(&client),
+            Arc::clone(&transfer),
+        );
+        tokio::task::spawn_blocking(move || {
+            let handle = Handle::current();
+            let result = {
+                let mut out = BlockingWriter {
+                    inner: writer,
+                    handle: handle.clone(),
+                };
+                let result = match &plan.zip_name {
+                    // 有子目录列不出来：包里缺分支、长度也对不上，一个字节都不发。
+                    Some(_) if !plan.problems.is_empty() => Err(Stop::Failed(format!(
+                        "有 {} 个子目录没能列出：{}",
+                        plan.problems.len(),
+                        plan.problems.join("；")
+                    ))),
+                    Some(_) => write_zip(&handle, &state, &client, &transfer, &plan, &mut out),
+                    None => copy_raw(
+                        &handle,
+                        &state,
+                        &client,
+                        &transfer,
+                        &plan.entries[0],
+                        &mut out,
+                    ),
+                };
+                // 结果要在管道写端丢弃之前记下：读端看到 EOF 时据此决定正常结束还是掐断。
+                if let Err(Stop::Failed(message)) = &result {
+                    *outcome.lock().unwrap() = Some(message.clone());
+                }
+                result
+            };
+            match result {
+                Ok(()) => transfer.complete(Ok(())),
+                Err(Stop::Failed(message)) => transfer.complete(Err(message)),
+                Err(Stop::Cancelled) => transfer.mark_cancelled(),
+            }
+            state.emit_transfer(&transfer, true);
+        });
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::CONTENT_LENGTH, length.to_string())
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body_stream(reader, outcome))
+        .map_err(|e| ApiError::internal(format!("构造响应失败：{e}")))
+}
+
+/// 任务没能开始下发（列目录失败、未登录……）：任务按失败收场，并把错误回给请求方。
+fn fail(state: &AppState, transfer: &Transfer, e: ApiError) -> ApiError {
+    transfer.complete(Err(e.message.clone()));
+    state.emit_transfer(transfer, true);
+    e
+}
+
+/// 生产者的两种异常收场（`Ok(())` 是正常写完）。
+enum Stop {
+    /// 用户取消，或浏览器断开了连接（写管道失败）。
+    Cancelled,
+    Failed(String),
+}
+
+fn io_stop(e: io::Error) -> Stop {
+    if e.kind() == io::ErrorKind::BrokenPipe {
+        Stop::Cancelled
+    } else {
+        Stop::Failed(e.to_string())
+    }
+}
+
+/// 响应体那头：读管道。EOF 时看生产者的结果——失败就回一个错误，连接才会被掐断，
+/// 浏览器才会把下载标成失败。
+fn body_stream(reader: DuplexStream, outcome: Arc<Mutex<Option<String>>>) -> Body {
+    let stream = futures::stream::unfold(
+        (reader, vec![0u8; 64 * 1024], outcome),
+        |(mut reader, mut buf, outcome)| async move {
+            let item = match reader.read(&mut buf).await {
+                Ok(0) => match outcome.lock().unwrap().clone() {
+                    Some(message) => Err(io::Error::other(message)),
+                    None => return None,
+                },
+                Ok(n) => Ok(Bytes::copy_from_slice(&buf[..n])),
+                Err(e) => Err(e),
+            };
+            Some((item, (reader, buf, outcome)))
+        },
+    );
+    Body::from_stream(stream)
+}
+
+/// 阻塞线程里的写端：每次写都经 `block_on` 进管道，管道满了就等响应体那头读走
+/// （背压）；读端被丢弃后写失败。
+struct BlockingWriter {
+    inner: DuplexStream,
+    handle: Handle,
+}
+
+impl Write for BlockingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.handle
+            .block_on(self.inner.write_all(buf))
+            .map(|_| buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.handle.block_on(self.inner.flush())
+    }
+}
+
+/// 打开一个云端文件。
+fn open(
+    handle: &Handle,
+    client: &Cloud139,
+    entry: &PlanEntry,
+) -> Result<Pin<Box<OpenedFile>>, Stop> {
+    let personal = client.personal();
+    let opened: OpenedFile = match &entry.id {
+        Some(id) => handle.block_on(personal.open_file_by_id(id, OpenFileOptions::default())),
+        None => {
+            let path = entry.path.clone();
+            handle.block_on(personal.open_file_with_options(&path, OpenFileOptions::default()))
+        }
+    }
+    .map_err(cloud_stop(entry))?;
+    Ok(Box::pin(opened))
+}
+
+fn cloud_stop(entry: &PlanEntry) -> impl Fn(ClientError) -> Stop + '_ {
+    move |e: ClientError| Stop::Failed(format!("{}：{}", entry.rel, ApiError::from(e).message))
+}
+
+/// 从打开的云端文件逐块读、喂给 `write`；返回读到的总字节数。
+fn pump(
+    handle: &Handle,
+    state: &AppState,
+    client: &Cloud139,
+    transfer: &Transfer,
+    entry: &PlanEntry,
+    mut write: impl FnMut(&[u8]) -> Result<(), Stop>,
+) -> Result<u64, Stop> {
+    let mut body = open(handle, client, entry)?;
+    let mut written = 0u64;
+    while let Some(chunk) = handle.block_on(body.next()) {
+        if transfer.cancel.is_cancelled() {
+            return Err(Stop::Cancelled);
+        }
+        let bytes = chunk.map_err(cloud_stop(entry))?;
+        write(&bytes)?;
+        written += bytes.len() as u64;
+        transfer.add_processed(bytes.len() as i64);
+        state.emit_transfer(transfer, false);
+    }
+    Ok(written)
+}
+
+/// 目录：边拉边打包。条目长度按列表大小写进了 zip，实际字节数不符时
+/// [`ZipStream::write`] 会拒绝，整体失败。
+fn write_zip(
+    handle: &Handle,
+    state: &AppState,
+    client: &Cloud139,
+    transfer: &Transfer,
+    plan: &Plan,
+    out: &mut BlockingWriter,
+) -> Result<(), Stop> {
+    let mut zip = ZipStream::new(out, zip_entries_of(plan));
+    for entry in &plan.entries {
+        if transfer.cancel.is_cancelled() {
+            return Err(Stop::Cancelled);
+        }
+        if entry.dir {
+            zip.add_directory().map_err(io_stop)?;
+            continue;
+        }
+        zip.start_file().map_err(io_stop)?;
+        pump(handle, state, client, transfer, entry, |bytes| {
+            zip.write_all(bytes).map_err(io_stop)
+        })?;
+        zip.finish_file().map_err(io_stop)?;
+    }
+    zip.finish().map_err(io_stop)?;
+    Ok(())
+}
+
+/// 文件：原样透传。响应声明了 `Content-Length`，字节数与列表不符只能整体失败。
+fn copy_raw(
+    handle: &Handle,
+    state: &AppState,
+    client: &Cloud139,
+    transfer: &Transfer,
+    entry: &PlanEntry,
+    out: &mut BlockingWriter,
+) -> Result<(), Stop> {
+    let written = pump(handle, state, client, transfer, entry, |bytes| {
+        out.write_all(bytes).map_err(io_stop)
+    })?;
+    if written != entry.size {
+        return Err(Stop::Failed(format!(
+            "{}：实际 {written} 字节与列表的 {} 字节不符",
+            entry.rel, entry.size
+        )));
+    }
+    Ok(())
+}
+
+/// `DELETE /api/downloads/{id}`：取消任务并从列表移除。
+pub async fn remove(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Json<Value>> {
+    let id = util::parse_uuid(&id)?;
+    let transfer = state
+        .transfers
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("任务不存在"))?;
+    if transfer.is_active() {
+        transfer.abort();
+        state.emit_transfer(&transfer, true);
+    }
+    state.transfers.lock().unwrap().remove(&id);
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---------- 下载到本机文件夹 ----------
 
 #[derive(Deserialize)]
 pub struct LocalDownloadDto {
@@ -209,7 +589,7 @@ async fn local_download_task(
             Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
         }
     };
-    transfer.complete(result.map(|_| None).map_err(|e: ApiError| e.message));
+    transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
 }
 
@@ -490,84 +870,10 @@ async fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `GET /api/downloads/{id}`：流式下发任务产物（attachment，带 Range）。
-pub async fn serve(
-    State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-) -> ApiResult<Response> {
-    let id = util::parse_uuid(&id)?;
-    let transfer = state
-        .transfers
-        .lock()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found("任务不存在"))?;
-    match transfer.status() {
-        TransferStatus::Finished => {}
-        status @ (TransferStatus::Pending | TransferStatus::Running) => {
-            return Err(ApiError::conflict(format!(
-                "任务尚未完成（{}）",
-                status.as_str()
-            )));
-        }
-        _ => return Err(ApiError::conflict("任务已取消或失败，产物不可用")),
-    }
-    let artifact = transfer
-        .artifact()
-        .ok_or_else(|| ApiError::not_found("任务产物缺失"))?;
-    let name = artifact
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "download".to_string());
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let response = util::file_response(
-        &artifact,
-        util::attachment_disposition(&name),
-        util::mime_of(&name),
-        "no-store",
-        range,
-    )
-    .await?;
-    // 发送完成后延迟清理任务目录与记录。
-    let dir = state.downloads_dir.join(id.to_string());
-    tokio::spawn(async move {
-        tokio::time::sleep(ARTIFACT_TTL).await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        state.transfers.lock().unwrap().remove(&id);
-    });
-    Ok(response)
-}
-
-/// `DELETE /api/downloads/{id}`：取消任务并清理目录。
-pub async fn remove(
-    State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
-) -> ApiResult<Json<Value>> {
-    let id = util::parse_uuid(&id)?;
-    let transfer = state
-        .transfers
-        .lock()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found("任务不存在"))?;
-    if transfer.is_active() {
-        transfer.abort();
-        state.emit_transfer(&transfer, true);
-    }
-    let dir = state.downloads_dir.join(id.to_string());
-    state.transfers.lock().unwrap().remove(&id);
-    tokio::spawn(async move {
-        let _ = tokio::fs::remove_dir_all(dir).await;
-    });
-    Ok(Json(json!({"ok": true})))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn validates_and_normalizes_remote_paths() {
@@ -615,6 +921,101 @@ mod tests {
         assert!(msg.contains("同名跳过 1 项"), "{msg}");
         assert!(msg.contains("失败 1 项"), "{msg}");
         assert!(msg.contains("云端不存在"), "{msg}");
+    }
+
+    fn item(name: &str, folder: bool, size: u64) -> FileItem {
+        let at = chrono::Utc.with_ymd_and_hms(2024, 5, 6, 7, 8, 9).unwrap();
+        FileItem::for_test(
+            name,
+            if folder {
+                EntryKind::Folder
+            } else {
+                EntryKind::File
+            },
+            Some(size),
+            Some(at),
+            None,
+        )
+    }
+
+    /// 计划按名字排序；目录条目以 `/` 结尾、大小为 0；相对路径逐级拼接；
+    /// 不能当路径段的名字跳过；云端路径与相对路径分开算。
+    #[test]
+    fn children_are_sorted_and_unsafe_names_skipped() {
+        let items = vec![
+            item("b.txt", false, 3),
+            item("甲", true, 9),
+            item("..", false, 1),
+            item("a/c", false, 1),
+            item("", false, 1),
+            item("a.txt", false, 2),
+        ];
+        let mut entries = Vec::new();
+        append_children(&items, "/相册/", "甲/", &mut entries);
+        let seen: Vec<(&str, &str, u64, bool, Option<FileId>)> = entries
+            .iter()
+            .map(|e| (e.rel.as_str(), e.path.as_str(), e.size, e.dir, e.id.clone()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("甲/a.txt", "/相册/a.txt", 2, false, None),
+                ("甲/b.txt", "/相册/b.txt", 3, false, None),
+                ("甲/甲/", "/相册/甲", 0, true, None),
+            ]
+        );
+        // zip 条目与计划一一对应，名字就是相对路径。
+        let plan = Plan {
+            zip_name: Some("x.zip".into()),
+            entries,
+            problems: Vec::new(),
+        };
+        let zips = zip_entries_of(&plan);
+        let zips: Vec<(&str, bool, u64)> = zips
+            .iter()
+            .map(|z| (z.name.as_str(), z.dir, z.size))
+            .collect();
+        assert_eq!(
+            zips,
+            vec![
+                ("甲/a.txt", false, 2),
+                ("甲/b.txt", false, 3),
+                ("甲/甲/", true, 0)
+            ]
+        );
+    }
+
+    /// 读端被丢弃（浏览器断开）后，写端失败且是 `BrokenPipe`——生产者据此
+    /// 按「取消」而不是「失败」收场。
+    #[tokio::test]
+    async fn pipe_write_after_reader_drops_is_broken_pipe() {
+        let (reader, mut writer) = tokio::io::duplex(8);
+        drop(reader);
+        let err = writer.write_all(&[0u8; 8]).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "{err}");
+        assert!(matches!(io_stop(err), Stop::Cancelled));
+        // 其它 io 错误按失败收场。
+        assert!(matches!(io_stop(io::Error::other("x")), Stop::Failed(_)));
+    }
+
+    /// 生产者失败：响应体在 EOF 处回一个错误（连接被掐断），而不是干净地结束；
+    /// 成功时正常结束、没有任何条目。
+    #[tokio::test]
+    async fn body_stream_reports_producer_failure_at_eof() {
+        let (reader, writer) = tokio::io::duplex(8);
+        let outcome = Arc::new(Mutex::new(Some("云端读失败".to_string())));
+        drop(writer);
+        let mut stream = body_stream(reader, outcome).into_data_stream();
+        let err = match stream.next().await {
+            Some(Err(e)) => e,
+            other => panic!("应为错误，实际 {other:?}"),
+        };
+        assert!(err.to_string().contains("云端读失败"), "{err}");
+
+        let (reader, writer) = tokio::io::duplex(8);
+        drop(writer);
+        let mut stream = body_stream(reader, Arc::new(Mutex::new(None))).into_data_stream();
+        assert!(stream.next().await.is_none(), "成功时应该是干净的 EOF");
     }
 
     /// 唯一的临时子目录，测试结束自动清理。
@@ -728,5 +1129,21 @@ mod tests {
             "新"
         );
         assert!(!replace.aside.as_ref().unwrap().exists());
+    }
+
+    /// 待处理只能被认领一次；已结束的任务不会被作废；认领与作废互斥。
+    #[test]
+    fn pending_is_claimed_or_expired_exactly_once() {
+        let transfer = transfer_for_test();
+        assert!(transfer.claim_pending());
+        assert_eq!(transfer.status(), TransferStatus::Running);
+        assert!(!transfer.claim_pending(), "第二次 GET 不能再认领");
+        assert!(!transfer.expire_pending(), "运行中的不能被作废");
+
+        let expired = transfer_for_test();
+        assert!(expired.expire_pending());
+        assert_eq!(expired.status(), TransferStatus::Cancelled);
+        assert!(!expired.claim_pending(), "作废后不能被认领");
+        assert!(!expired.expire_pending());
     }
 }

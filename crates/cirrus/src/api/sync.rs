@@ -143,7 +143,7 @@ async fn sync_task(state: Arc<AppState>, transfer: Arc<Transfer>, plan: SyncPlan
             Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
         }
     };
-    transfer.complete(result.map(|_| None).map_err(|e: ApiError| e.message));
+    transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
 }
 

@@ -154,6 +154,11 @@ export interface DownloadCreated {
   task_id: string
 }
 
+/** `GET /api/files/download`：单文件下载，返回对象存储的预签名直链（有效期约 15 分钟），前端让浏览器直连 */
+export interface DownloadLink {
+  url: string
+}
+
 /** `POST /api/downloads/local`：下载到本机文件夹（后台任务，进度走 SSE） */
 export interface DownloadLocalRequest {
   /** 云端路径（文件或目录） */

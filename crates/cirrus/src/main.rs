@@ -23,6 +23,7 @@ mod state;
 mod transfer;
 mod util;
 mod webdav;
+mod zip_stream;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};

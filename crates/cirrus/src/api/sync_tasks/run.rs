@@ -379,7 +379,7 @@ fn finish(
     };
     // skipped / partial / failed 在传输任务上统一表现为 failed + 原因（与一次性同步一致）。
     let transfer_result = match result.status {
-        RunStatus::Ok => Ok(None),
+        RunStatus::Ok => Ok(()),
         _ => Err(summary
             .message
             .clone()

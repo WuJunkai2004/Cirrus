@@ -222,8 +222,8 @@ pub fn required_access(method: &Method, path: &str) -> Access {
         "/api/auth/login" | "/api/auth/logout" if post => Access::Owner,
         // 文件浏览与目录操作：新建目录归上传档（不碰已有内容，配合上传侧的
         // 覆盖闸，只有 web-upload 的账号传不了已存在的名字）；改名 / 移动 /
-        // 复制 / 删除要删除权限。
-        "/api/files/list" if read => Access::Web,
+        // 复制 / 删除要删除权限。取下载直链是只读动作，与列目录同级。
+        "/api/files/list" | "/api/files/download" if read => Access::Web,
         "/api/files/mkdir" if post => Access::Upload,
         "/api/files/rename" | "/api/files/move" | "/api/files/copy" | "/api/files/delete"
             if post =>
@@ -1136,6 +1136,9 @@ mod tests {
             (Method::POST, "/api/auth/logout", Owner),
             // 文件：mkdir 归上传档；改名 / 移动 / 复制 / 删除归删除档。
             (Method::GET, "/api/files/list", Web),
+            // 取下载直链：只读，与列目录同级；同路径的写方法 fail closed。
+            (Method::GET, "/api/files/download", Web),
+            (Method::POST, "/api/files/download", Owner),
             (Method::POST, "/api/files/mkdir", Upload),
             (Method::POST, "/api/files/rename", Delete),
             (Method::POST, "/api/files/move", Delete),
@@ -1191,6 +1194,7 @@ mod tests {
             (Method::POST, "/api/dialog/pick", LocalOnly),
             // HEAD 与 GET 同类（axum 的 get 路由自动处理 HEAD）。
             (Method::HEAD, "/api/files/list", Web),
+            (Method::HEAD, "/api/files/download", Web),
             (Method::HEAD, "/api/auth/status", Web),
             (Method::HEAD, "/api/gallery", Web),
             (Method::HEAD, "/api/system/info", Owner),

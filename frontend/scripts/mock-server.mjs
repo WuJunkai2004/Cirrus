@@ -829,6 +829,30 @@ const server = createServer(async (req, res) => {
       return ok(res)
     }
 
+    // ---------- 单文件直链下载 ----------
+    // 照后端新语义：返回对象存储的预签名直链 {url}，前端让浏览器直连（mock 用同 origin 的小文件顶替）
+    if (p === '/api/files/download' && req.method === 'GET') {
+      const path = q.get('path') || ''
+      if (!path || path === '/') return bad(res, 400, 'path 不能为空或根目录')
+      if (!exists(path)) return bad(res, 404, '云端条目不存在')
+      if (dirs.has(path)) return bad(res, 400, '目录请用 /api/downloads 打包下载')
+      return ok(res, { url: `/mock-download/${encodeURIComponent(baseName(path) || 'download.bin')}` })
+    }
+    // 直链指向的小文件：小体积字节 + attachment，文件名带回原名字（中文走 RFC 5987）
+    if (p.startsWith('/mock-download/') && req.method === 'GET') {
+      let name = 'download.bin'
+      try {
+        name = decodeURIComponent(p.slice('/mock-download/'.length)) || name
+      } catch {
+        /* 保持缺省名 */
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="download.bin"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      })
+      return res.end(Buffer.from(`Cirrus mock 直链下载内容：${name}\n`))
+    }
+
     // ---------- downloads ----------
     if (p === '/api/downloads' && req.method === 'POST') {
       const body = await readJson()

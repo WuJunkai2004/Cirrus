@@ -206,7 +206,7 @@ async fn multipart_upload_task(
     };
     // 无论成败都清理本请求的临时目录。
     let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-    transfer.complete(result.map(|_| None).map_err(|e: ApiError| e.message));
+    transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
 }
 
@@ -268,7 +268,7 @@ async fn local_upload_task(
             Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
         }
     };
-    transfer.complete(result.map(|_| None).map_err(|e: ApiError| e.message));
+    transfer.complete(result.map_err(|e: ApiError| e.message));
     state.emit_transfer(&transfer, true);
 }
 

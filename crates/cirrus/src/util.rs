@@ -1,4 +1,4 @@
-//! 通用工具：Range 文件响应、zip 打包、缩略图、路径与文件名处理。
+//! 通用工具：Range 文件响应、缩略图、路径与文件名处理。
 
 use std::io;
 use std::path::Path;
@@ -173,38 +173,6 @@ pub async fn file_response(
     builder
         .body(Body::from_stream(stream))
         .map_err(|e| ApiError::internal(format!("构建响应失败：{e}")))
-}
-
-/// 将目录打包为 zip（deflate）；跳过输出文件自身。
-pub fn zip_directory(root: &Path, dest: &Path) -> io::Result<()> {
-    let file = std::fs::File::create(dest)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for entry in walkdir::WalkDir::new(root).sort_by_file_name() {
-        let entry = entry?;
-        let path = entry.path();
-        if path == dest {
-            continue;
-        }
-        let rel = match path.strip_prefix(root) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let name = rel.to_string_lossy().replace('\\', "/");
-        if entry.file_type().is_dir() {
-            zip.add_directory(name, options)?;
-        } else {
-            zip.start_file(name, options)?;
-            let mut inner = std::fs::File::open(path)?;
-            std::io::copy(&mut inner, &mut zip)?;
-        }
-    }
-    zip.finish()?;
-    Ok(())
 }
 
 /// 生成 ≤512px 的 JPEG 缩略图；失败时返回 Err，由调用方回退原图。
