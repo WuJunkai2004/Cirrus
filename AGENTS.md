@@ -104,6 +104,7 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
   | `diag-clip` | 内部剪贴板 | 只在 `/cirrus-test/` 里操作：样本文件是自己造的，临时目录与回收站条目清干净 | 无 | — |
   | `diag-dnd` | 框选 + 内部拖拽 | **动用户真实文件**（拖进第一个子目录再移回），开头还有硬编码的「归还」 | 写 `verify-marquee.png` | **别跑**，先改成只用自建临时目录 |
   | `diag-local` | 下载落盘 + 系统选择器 | 只读 | 选择器段弹系统对话框，默认跳过（`CIRRUS_DIALOG_TEST=1`） | `/手机图片` 有直属文件 |
+  | `diag-download-progress` | 目录下载的进度是否单调：总量从第一个事件起就是整个目录的大小、到过 100% 不回落（改 vendor 的 `services/download.rs`、`api/downloads.rs`、`progress.rs` 后跑；进度对象必须按整份计划一次性登记，逐个登记会让总量每开始一个文件才长一截） | 只读 | 系统临时目录，清干净 | `CIRRUS_DIR`（默认 `/手机图片`）下有 3 个以上直属文件、0.5~80 MiB 的目录 |
   | `diag-recycle` | 回收站全链路 | 只在自建的 `/cirrus-test/cirrus-recycle-<随机>/` 里操作，清干净 | 无 | — |
   | `diag-upload-refresh` | 上传后自动刷新的时机（改 `stores/transfer.ts` 上传收尾后跑） | 自建 `/cirrus-test/cirrus-refresh-<随机>/`，清干净 | 无 | 已登录 |
   | `diag-sync-tasks` | 同步任务全链路 | 自建 3 个临时目录；**回收站留 ≥5 条** | 在真实的 `sync-tasks.toml` 建删 5 个任务 | — |
