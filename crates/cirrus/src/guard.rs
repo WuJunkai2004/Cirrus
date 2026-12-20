@@ -69,12 +69,15 @@ pub fn verify_origin(method: &Method, headers: &HeaderMap, port: u16) -> Result<
     }
 
     // 规则二：非幂等方法携带 Origin 时必须同源（防跨站写操作，
-    // 包括跨站表单 POST 的顶层导航——那是典型 CSRF）。
+    // 包括跨站表单 POST 的顶层导航——那是典型 CSRF）。名单与规则一的 Host
+    // 一一对应——经 SSH 隧道访问时浏览器用的地址是 `http://[::1]:端口`，
+    // 页面自己的写请求带的正是这个 Origin，漏了它整页的写操作都会 403（出过）。
     let idempotent =
         *method == Method::GET || *method == Method::HEAD || *method == Method::OPTIONS;
     if !idempotent && let Some(origin) = header_str(headers, header::ORIGIN) {
-        let same_origin = origin.eq_ignore_ascii_case(&format!("http://127.0.0.1:{port}"))
-            || origin.eq_ignore_ascii_case(&format!("http://localhost:{port}"));
+        let same_origin = allowed_hosts
+            .iter()
+            .any(|host| origin.eq_ignore_ascii_case(&format!("http://{host}")));
         if !same_origin {
             return Err(format!("跨站写请求（Origin: {origin}）"));
         }
@@ -592,6 +595,28 @@ mod tests {
     #[test]
     fn allows_ipv6_loopback_host() {
         verify(Method::GET, &[("host", "[::1]:13900")]).unwrap();
+    }
+
+    /// 经 SSH 隧道以 `http://[::1]:端口` 打开页面：写请求带的 Origin 也是
+    /// `http://[::1]:端口`，必须按同源放行（Host 与 Origin 名单一一对应）。
+    #[test]
+    fn allows_ipv6_loopback_origin_on_write() {
+        verify(
+            Method::POST,
+            &[("host", "[::1]:13900"), ("origin", "http://[::1]:13900")],
+        )
+        .unwrap();
+    }
+
+    /// IPv6 回环只认同一端口：别的端口的 `[::1]` 页面发来的写请求仍是跨站。
+    #[test]
+    fn rejects_ipv6_loopback_origin_on_another_port() {
+        let err = verify(
+            Method::POST,
+            &[("host", "[::1]:13900"), ("origin", "http://[::1]:5173")],
+        )
+        .unwrap_err();
+        assert!(err.contains("跨站写请求"), "{err}");
     }
 
     /// Host 不是本机地址（DNS 重绑定）→ 拒绝。
