@@ -111,17 +111,19 @@ function subText(t: TransferTaskView) {
             </span>
           </div>
 
-          <!-- 进度：终态且无字节信息不画条 -->
+          <!-- 进度：终态且无字节信息不画条；算哈希的行画不确定态（条在动、无百分比无字节） -->
           <div class="flex min-w-0 items-center gap-2">
             <template v-if="prog(t).show">
               <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-base-content/8">
+                <div v-if="prog(t).indeterminate" class="tf-indet h-full rounded-full bg-primary" />
                 <div
+                  v-else
                   class="h-full rounded-full transition-[width] duration-300"
                   :class="t.failed ? 'bg-error' : 'bg-primary'"
                   :style="{ width: `${prog(t).percent}%` }"
                 />
               </div>
-              <span class="w-9 shrink-0 text-right text-[11px] tabular-nums text-dim">
+              <span v-if="!prog(t).indeterminate" class="w-9 shrink-0 text-right text-[11px] tabular-nums text-dim">
                 {{ Math.round(prog(t).percent) }}%
               </span>
             </template>
@@ -130,7 +132,9 @@ function subText(t: TransferTaskView) {
 
           <!-- 大小（已传 / 总量） -->
           <div class="tf-col-size text-right text-xs text-dim tabular-nums">
-            <span v-if="prog(t).show">{{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}</span>
+            <span v-if="prog(t).show && !prog(t).indeterminate">
+              {{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}
+            </span>
             <span v-else class="text-faint">—</span>
           </div>
 
@@ -217,5 +221,20 @@ function subText(t: TransferTaskView) {
 .tf-sub {
   grid-area: 2 / 2;
   font-weight: 400;
+}
+
+/* 不确定态进度条（算哈希期间）：一段主题色小节在轨道里巡游——原生 progress 无值时的
+   形态，与骨架屏的 shimmer 同属「进行中」的表现；不显示百分比与字节，也到不了 100% */
+.tf-indet {
+  width: 36%;
+  animation: tf-indet-move 1.1s ease-in-out infinite;
+}
+@keyframes tf-indet-move {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(300%);
+  }
 }
 </style>

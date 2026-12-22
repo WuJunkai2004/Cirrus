@@ -161,18 +161,34 @@ watch(
 )
 
 // ---------- 排序 + 搜索过滤 ----------
+/** 后缀名：文件名最后一个点之后的部分（小写）；点开头的文件名（.gitignore）视为没有后缀 */
+function extOf(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i > 0 ? name.slice(i + 1).toLowerCase() : ''
+}
+
 const filtered = computed(() => {
   const s = props.state
   const q = s.search.trim().toLowerCase()
   const base = q ? entries.value.filter((i) => i.name.toLowerCase().includes(q)) : entries.value
-  const dirFirst = (a: FileItem, b: FileItem) => Number(b.kind === 'dir') - Number(a.kind === 'dir')
+  const byName = (a: FileItem, b: FileItem) => a.name.localeCompare(b.name, 'zh-Hans-CN')
   const mul = s.sortAsc ? 1 : -1
-  const cmp = (a: FileItem, b: FileItem): number => {
-    if (s.sortKey === 'size') return a.size - b.size
-    if (s.sortKey === 'modified') return (Date.parse(a.modified) || 0) - (Date.parse(b.modified) || 0)
-    return a.name.localeCompare(b.name, 'zh-Hans-CN')
-  }
-  return [...base].sort((a, b) => dirFirst(a, b) || cmp(a, b) * mul)
+  return [...base].sort((a, b) => {
+    // 目录永远排在文件前面（不随排序键与方向翻转）
+    const d = Number(b.kind === 'dir') - Number(a.kind === 'dir')
+    if (d) return d
+    if (s.sortKey === 'size') return (a.size - b.size) * mul
+    if (s.sortKey === 'modified') return ((Date.parse(a.modified) || 0) - (Date.parse(b.modified) || 0)) * mul
+    if (s.sortKey === 'type') {
+      // 类型：递增 / 递减只翻转后缀组的先后（没有后缀的组递增在最前、递减在最后），
+      // 同一个后缀内恒按名称升序
+      const ea = extOf(a.name)
+      const eb = extOf(b.name)
+      if (ea !== eb) return ea.localeCompare(eb, 'zh-Hans-CN') * mul
+      return byName(a, b)
+    }
+    return byName(a, b) * mul
+  })
 })
 
 const selCount = computed(() => props.state.selection.length)
@@ -723,9 +739,12 @@ function buildBlankMenu(): MenuItem[] {
   if (items.length) items.push(menuDivider())
   items.push(
     menuSubmenu('排序', ArrowUpDown, [
-      menuItem('名称', null, () => tabs.setSort(s.id, 'name'), { checked: s.sortKey === 'name' }),
-      menuItem('大小', null, () => tabs.setSort(s.id, 'size'), { checked: s.sortKey === 'size' }),
-      menuItem('修改时间', null, () => tabs.setSort(s.id, 'modified'), { checked: s.sortKey === 'modified' }),
+      menuItem('名称', null, () => tabs.setSort(s.id, 'name', s.sortAsc), { checked: s.sortKey === 'name' }),
+      menuItem('修改时间', null, () => tabs.setSort(s.id, 'modified', s.sortAsc), {
+        checked: s.sortKey === 'modified',
+      }),
+      menuItem('类型', null, () => tabs.setSort(s.id, 'type', s.sortAsc), { checked: s.sortKey === 'type' }),
+      menuItem('大小', null, () => tabs.setSort(s.id, 'size', s.sortAsc), { checked: s.sortKey === 'size' }),
       menuDivider(),
       menuItem('递增', null, () => tabs.setSort(s.id, s.sortKey, true), { checked: s.sortAsc }),
       menuItem('递减', null, () => tabs.setSort(s.id, s.sortKey, false), { checked: !s.sortAsc }),
@@ -782,17 +801,17 @@ async function startUpload(raw: UploadEntry[], force: boolean) {
   // 任务，之后进度按云端确认的字节走。
   // 通道离线、或后端还没有登记接口（404）：退回老流程。
   if (transfer.sseState === 'open') {
+    // 算哈希期间行是「不确定态」：条在动，不显示百分比与字节、也到不了 100%
+    //（算完等登记的那几秒同样如此），并入后端任务后才恢复真实百分比
     const rowId = transfer.addLocalUpload(
       uploadName(list),
-      list.reduce((s, e) => s + e.file.size, 0)
+      list.reduce((s, e) => s + e.file.size, 0),
+      { indeterminate: true }
     )
     // 浏览器先把每个文件的 SHA-256 流式算好（Worker 后台分块算，不占主线程、内存只跟
-    // 分块有关），进度打在本地行上；这期间可以取消这一行。个别文件算不出来就省略它的
-    // 哈希，后端对它退回落盘路径。
-    const job = hashEntries(
-      list.map((e) => ({ key: relPathOf(e), file: e.file })),
-      (done) => transfer.updateLocalUpload(rowId, done)
-    )
+    // 分块有关）；这期间可以取消这一行。个别文件算不出来就省略它的哈希，后端对它退回
+    // 落盘路径。
+    const job = hashEntries(list.map((e) => ({ key: relPathOf(e), file: e.file })))
     transfer.registerHashingCancel(rowId, job.cancel)
     let hashes: Map<string, string>
     try {

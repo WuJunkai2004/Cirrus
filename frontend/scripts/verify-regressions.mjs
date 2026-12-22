@@ -1,7 +1,7 @@
-// 无头回归十节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
-// 叠放弹窗的 Esc + 上传后自动刷新 + 图片页与回收站页 + 账号管理 + 远程访问设置
-// + 远程会话隐藏本机入口（第九、十节在 verify-regressions-remote.mjs，分别设了
-// CIRRUS_VERIFY_REMOTE_BASE / CIRRUS_VERIFY_ACCOUNT_BASE 才跑）。
+// 无头回归十一节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
+// 叠放弹窗的 Esc + 上传后自动刷新 + 排序菜单（两级 + 类型）+ 图片页与回收站页 +
+// 账号管理 + 远程访问设置 + 远程会话隐藏本机入口（末两节在 verify-regressions-remote.mjs，
+// 分别设了 CIRRUS_VERIFY_REMOTE_BASE / CIRRUS_VERIFY_ACCOUNT_BASE 才跑）。
 // 由 verify.mjs 在原有各节之后调用（这些检查源自修复界面 bug 时的实测脚本）。
 //
 // 手法：对页面拦截 /api/files/list，用一棵假目录树应答（延迟可控，用来模拟慢网），
@@ -3745,6 +3745,341 @@ async function remoteSection(browser, check, errors) {
   return { total, failed }
 }
 
+// ---------- 排序菜单（两级分组 + 类型键） ----------
+// 命令栏「排序」下拉与空白处右键菜单的「排序」子菜单是两级、同构：上组排序键
+// （名称 / 修改时间 / 类型 / 大小）四选一、一条分隔线、下组方向（递增 / 递减）二选一，
+// 两组各自打勾。点键切键、方向不变；点方向只改方向。两个入口都覆盖（S1~S5 命令栏、
+// S6~S9 右键子菜单；后者是「点当前键不翻转」的证人——列头点击仍是有意的翻转，别改）。
+// 「类型」按后缀分组排：递增 / 递减只翻转组序（没有后缀的组递增最前、递减最后），
+// 同一后缀内恒按名称升序，目录永远排在文件前面。
+// 自带一棵小树应答（不碰共用 FS：其他节对 /手机图片 的子目录有精确断言）。
+// 导出是为了能单节驱动（改排序 UI 时不必每次全量跑）：另写临时脚本 launch 后只调本节。
+export async function sortSection(browser, check, errors) {
+  console.log('—— 回归：排序菜单（两级 + 类型） ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '排序', hit, errors)
+
+    const TREE = {
+      '/': { dirs: ['类型排序'], files: [] },
+      '/类型排序': {
+        dirs: ['子目录'],
+        files: ['读我.txt', '相册.jpg', '归档.zip', '无后缀', '.gitignore', '备份.txt'],
+      },
+    }
+    page.setRequestInterception(true)
+    page.on('request', (req) => {
+      const url = new URL(req.url())
+      if (url.pathname !== '/api/files/list') return req.continue()
+      const p = url.searchParams.get('path') ?? '/'
+      const d = TREE[p]
+      setTimeout(() => {
+        try {
+          if (!d)
+            return req.respond({
+              status: 404,
+              contentType: 'application/json',
+              body: JSON.stringify({ code: 'not_found', message: '文件不存在' }),
+            })
+          const items = [
+            ...d.dirs.map((name) => ({ name, kind: 'dir', size: 0, modified: '2026-01-01T00:00:00Z' })),
+            ...d.files.map((name) => ({ name, kind: 'file', size: 12, modified: '2026-01-01T00:00:00Z' })),
+          ]
+          req.respond({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ path: p, total: items.length, items }),
+          })
+        } catch {
+          /* 页面已离开，响应无人接 */
+        }
+      }, 40)
+    })
+
+    // 屏上条目顺序（DOM 顺序 = 排序结果）；排序下拉的面板（Teleport 到 body 的玻璃卡，
+    // 文件页上唯一含「递增」的面板）
+    const order = () =>
+      page.evaluate(() => [...document.querySelectorAll('[data-file-item]')].map((e) => e.dataset.fileItem))
+    const sortPanel = () =>
+      page.evaluate(() => {
+        const panel = [...document.querySelectorAll('body > .cirrus-glass-strong.fixed')].find((el) =>
+          el.textContent.includes('递增')
+        )
+        if (!panel) return null
+        const rows = [...panel.querySelectorAll('button.menu-item, .menu-divider')]
+        const buttons = rows.filter((el) => el.tagName === 'BUTTON')
+        return {
+          // 行序列：item = 菜单项，divider = 分隔线
+          seq: rows.map((el) => (el.tagName === 'BUTTON' ? 'item' : 'divider')).join(),
+          labels: buttons.map((el) => el.textContent.trim()),
+          // 勾选 = 行内主题色的 Check 图标（未勾的行是占位空白）
+          marks: buttons.map((el) => !!el.querySelector('svg.text-primary')),
+        }
+      })
+    const openSortMenu = async () => {
+      await page.click('[data-command-row] button[title="排序"]')
+      await page.waitForFunction(
+        () =>
+          [...document.querySelectorAll('body > .cirrus-glass-strong.fixed')].some((el) =>
+            el.textContent.includes('递增')
+          ),
+        { timeout: 5000 }
+      )
+      await sleep(80)
+    }
+    const clickMenuItem = async (text) => {
+      await page.evaluate((t) => {
+        const panel = [...document.querySelectorAll('body > .cirrus-glass-strong.fixed')].find((el) =>
+          el.textContent.includes('递增')
+        )
+        const item = [...panel.querySelectorAll('button.menu-item')].find((b) => b.textContent.trim() === t)
+        if (!item) throw new Error(`找不到菜单项：${t}`)
+        item.click()
+      }, text)
+    }
+
+    // 类型排序的期望顺序：目录恒在前；递增 = 无后缀组 → jpg → txt → zip；递减只翻转组序
+    //（zip → txt → jpg → 无后缀），组内名称升序一字不动（'备份.txt' 恒在 '读我.txt' 前、
+    // '.gitignore' 恒在 '无后缀' 前——后两组正是「方向不翻转组内」的证人）
+    const ASC = ['子目录', '.gitignore', '无后缀', '相册.jpg', '备份.txt', '读我.txt', '归档.zip']
+    const DESC = ['子目录', '归档.zip', '备份.txt', '读我.txt', '相册.jpg', '.gitignore', '无后缀']
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+      await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, { timeout: 30000 })
+      // 双击进入 /类型排序
+      const box = await (await page.$('[data-file-item="类型排序"]')).boundingBox()
+      await dblClickAt(page, box.x + box.width / 2, box.y + box.height / 2)
+      await page.waitForFunction(() => !!document.querySelector('[data-file-item="读我.txt"]'), { timeout: 10000 })
+      await sleep(150)
+      // 默认（名称递增）顺序当基准：S4 的「名称递减」直接用它的镜像断言，不手算拼音序
+      const nameAsc = await order()
+      hit('S0 进入目录：目录排最前', nameAsc[0] === '子目录', JSON.stringify(nameAsc))
+
+      // S1 下拉两级结构 + 初始勾选（名称 + 递增）
+      await openSortMenu()
+      const m1 = await sortPanel()
+      hit(
+        'S1 菜单两级：键四选一在上、分隔线居中、方向二选一在下',
+        !!m1 &&
+          m1.labels.join() === '名称,修改时间,类型,大小,递增,递减' &&
+          m1.seq === 'item,item,item,item,divider,item,item',
+        JSON.stringify(m1)
+      )
+      hit(
+        'S1 初始勾选：名称 + 递增',
+        !!m1 && m1.marks.join() === 'true,false,false,false,true,false',
+        JSON.stringify(m1?.marks)
+      )
+      await page.screenshot({ path: tmpShot('sort-menu.png') })
+
+      // S2 点「类型」：切键、方向不变（仍递增）
+      await clickMenuItem('类型')
+      await waitFor(order, (o) => o.join() === ASC.join(), '类型递增的顺序', 5000)
+      hit(
+        'S2 类型递增：目录在前、无后缀组最前、组内按名称',
+        (await order()).join() === ASC.join(),
+        JSON.stringify(await order())
+      )
+      await openSortMenu()
+      const m2 = await sortPanel()
+      hit(
+        'S2 重新打开：类型 + 递增被勾选',
+        !!m2 && m2.marks.join() === 'false,false,true,false,true,false',
+        JSON.stringify(m2?.marks)
+      )
+
+      // S3 点「递减」：只翻转组序，组内名称升序不动
+      await clickMenuItem('递减')
+      await waitFor(order, (o) => o.join() === DESC.join(), '类型递减的顺序', 5000)
+      hit(
+        'S3 类型递减：只翻转组序（无后缀组最后）、组内仍按名称、目录仍在前',
+        (await order()).join() === DESC.join(),
+        JSON.stringify(await order())
+      )
+      await openSortMenu()
+      const m3 = await sortPanel()
+      hit(
+        'S3 重新打开：类型 + 递减被勾选',
+        !!m3 && m3.marks.join() === 'false,false,true,false,false,true',
+        JSON.stringify(m3?.marks)
+      )
+
+      // S4 点「名称」：切回名称键，方向仍是递减（顺序恰为名称递增的镜像，目录仍在前）
+      await clickMenuItem('名称')
+      await waitFor(
+        order,
+        (o) => o[0] === '子目录' && o.slice(1).join() === [...nameAsc.slice(1)].reverse().join(),
+        '名称递减的顺序',
+        5000
+      )
+      await openSortMenu()
+      const m4 = await sortPanel()
+      hit(
+        'S4 点键不改方向：名称 + 递减被勾选',
+        !!m4 && m4.marks.join() === 'true,false,false,false,false,true',
+        JSON.stringify(m4?.marks)
+      )
+
+      // S5 点「递增」：只改方向、键不变 → 回到名称递增的原始顺序
+      await clickMenuItem('递增')
+      await waitFor(order, (o) => o.join() === nameAsc.join(), '名称递增的顺序', 5000)
+      await openSortMenu()
+      const m5 = await sortPanel()
+      hit(
+        'S5 点方向不改键：名称 + 递增被勾选',
+        !!m5 && m5.marks.join() === 'true,false,false,false,true,false',
+        JSON.stringify(m5?.marks)
+      )
+
+      // ---------- 右键菜单的「排序」子菜单（与命令栏下拉同构：点键切键方向不变、点方向只改方向） ----------
+      // S5 收尾：命令栏下拉还开着（Dropdown 只靠点外面关闭），toggle 一次收掉——
+      // 否则它和右键子菜单都被「含递增的玻璃面板」匹配到
+      const sortPanelCount = () =>
+        page.evaluate(
+          () =>
+            [...document.querySelectorAll('body > .cirrus-glass-strong.fixed')].filter((el) =>
+              el.textContent.includes('递增')
+            ).length
+        )
+      await page.click('[data-command-row] button[title="排序"]')
+      await waitFor(sortPanelCount, (n) => n === 0, '命令栏排序下拉收起', 5000)
+
+      // 打开方式：contextmenu 派发到列表容器（FileList 根收 blank-menu → buildBlankMenu），
+      // 再对主菜单的「排序」行做真实鼠标悬停（子菜单靠 mouseenter 展开）。子菜单面板与
+      // 命令栏下拉同为 body > .cirrus-glass-strong.fixed 且含「递增」，sortPanel / clickMenuItem 原样复用。
+      const menuPanels = () => page.evaluate(() => document.querySelectorAll('body > [data-menu-panel]').length)
+      const openBlankSortMenu = async () => {
+        await page.evaluate(() => {
+          const items = [...document.querySelectorAll('[data-file-item]')]
+          const last = items[items.length - 1].getBoundingClientRect()
+          const holder = document.querySelector('[data-pane-root] .min-h-full')
+          holder.dispatchEvent(
+            new MouseEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              clientX: last.x + 24,
+              clientY: Math.min(last.bottom + 40, window.innerHeight - 300),
+            })
+          )
+        })
+        await page.waitForFunction(() => document.querySelectorAll('body > [data-menu-panel]').length > 0, {
+          timeout: 5000,
+        })
+        await sleep(150) // 等进场过渡结束再量「排序」行的位置
+        const row = await page.evaluate(() => {
+          const main = [...document.querySelectorAll('body > [data-menu-panel]')].find((el) =>
+            [...el.querySelectorAll('button.menu-item')].some((b) => b.textContent.trim() === '排序')
+          )
+          const r = [...main.querySelectorAll('button.menu-item')]
+            .find((b) => b.textContent.trim() === '排序')
+            .getBoundingClientRect()
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+        })
+        await page.mouse.move(row.x, row.y)
+        await page.waitForFunction(
+          () =>
+            [...document.querySelectorAll('body > .cirrus-glass-strong.fixed')].some((el) =>
+              el.textContent.includes('递增')
+            ),
+          { timeout: 5000 }
+        )
+        await sleep(80)
+      }
+      // Esc 先关最上层子菜单、再一次收主菜单（ContextMenu 的 keydown 约定）
+      const closeMenus = async () => {
+        await page.keyboard.press('Escape')
+        await sleep(60)
+        await page.keyboard.press('Escape')
+        await waitFor(menuPanels, (n) => n === 0, '右键菜单收起', 5000)
+      }
+
+      // S6 右键子菜单：结构与勾选和当时的状态（名称 + 递增）一致
+      await openBlankSortMenu()
+      const r6 = await sortPanel()
+      hit(
+        'S6 右键子菜单两级：键四选一在上、分隔线居中、方向二选一在下',
+        !!r6 &&
+          r6.labels.join() === '名称,修改时间,类型,大小,递增,递减' &&
+          r6.seq === 'item,item,item,item,divider,item,item',
+        JSON.stringify(r6)
+      )
+      hit(
+        'S6 右键子菜单勾选与状态一致：名称 + 递增',
+        !!r6 && r6.marks.join() === 'true,false,false,false,true,false',
+        JSON.stringify(r6?.marks)
+      )
+      await page.screenshot({ path: tmpShot('sort-blank-menu.png') })
+      await closeMenus()
+
+      // S7 点「当前已勾选的键」：不翻转方向——先等菜单关闭（证明点击真的生效，防空转），
+      // 再断言顺序与勾选都没变
+      await openBlankSortMenu()
+      await clickMenuItem('名称')
+      await waitFor(menuPanels, (n) => n === 0, '点菜单项后整个菜单关闭', 5000)
+      await sleep(150)
+      hit(
+        'S7 右键点当前键不翻转：屏上顺序不变',
+        (await order()).join() === nameAsc.join(),
+        JSON.stringify(await order())
+      )
+      await openBlankSortMenu()
+      const r7 = await sortPanel()
+      hit(
+        'S7 右键点当前键不翻转：勾选仍是名称 + 递增',
+        !!r7 && r7.marks.join() === 'true,false,false,false,true,false',
+        JSON.stringify(r7?.marks)
+      )
+      await closeMenus()
+
+      // S8 点「另一个键」：切键、方向保持（仍递增 → 类型递增的顺序）
+      await openBlankSortMenu()
+      await clickMenuItem('类型')
+      await waitFor(order, (o) => o.join() === ASC.join(), '右键切到类型后的顺序', 5000)
+      hit('S8 右键切键方向保持：类型递增的顺序', (await order()).join() === ASC.join(), JSON.stringify(await order()))
+      await openBlankSortMenu()
+      const r8 = await sortPanel()
+      hit(
+        'S8 右键切键方向保持：类型 + 递增被勾选',
+        !!r8 && r8.marks.join() === 'false,false,true,false,true,false',
+        JSON.stringify(r8?.marks)
+      )
+      await closeMenus()
+
+      // S9 点「方向」：只改方向、键不变（类型键不动，组序翻转 → 类型递减的顺序）
+      await openBlankSortMenu()
+      await clickMenuItem('递减')
+      await waitFor(order, (o) => o.join() === DESC.join(), '右键递减后的顺序', 5000)
+      hit(
+        'S9 右键点方向只改方向：类型递减的顺序',
+        (await order()).join() === DESC.join(),
+        JSON.stringify(await order())
+      )
+      await openBlankSortMenu()
+      const r9 = await sortPanel()
+      hit(
+        'S9 右键点方向键不变：类型 + 递减被勾选',
+        !!r9 && r9.marks.join() === 'false,false,true,false,false,true',
+        JSON.stringify(r9?.marks)
+      )
+      await closeMenus()
+    } catch (e) {
+      hit('脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('sort-error.png') }).catch(() => {})
+    }
+  })
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
 // 入口：依次跑各节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
@@ -3752,10 +4087,11 @@ export async function runRegressionChecks({ browser, check, errors }) {
   const transfers = await transfersSection(browser, check, errors)
   const escStack = await escStackSection(browser, check, errors)
   const upload = await uploadSection(browser, check, errors)
+  const sort = await sortSection(browser, check, errors)
   const views = await viewsSection(browser, check, errors)
   const accounts = await accountsSection(browser, check, errors)
   const remote = await remoteSection(browser, check, errors)
   const remoteEntries = await remoteEntriesSection({ browser, check, errors })
   const accountSessions = await accountSessionSection({ browser, check, errors })
-  return { picker, pins, transfers, escStack, upload, views, accounts, remote, remoteEntries, accountSessions }
+  return { picker, pins, transfers, escStack, upload, sort, views, accounts, remote, remoteEntries, accountSessions }
 }

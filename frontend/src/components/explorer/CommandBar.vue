@@ -24,6 +24,7 @@ import {
 } from 'lucide-vue-next'
 import Dropdown from '../common/Dropdown.vue'
 import { useSessionStore } from '../../stores/session'
+import type { FileSortKey } from '../../stores/tabs'
 import { isRemoteSession } from '../../utils/remote'
 
 const props = defineProps<{
@@ -33,7 +34,7 @@ const props = defineProps<{
   solo: boolean
   /** 内部剪贴板可粘贴到当前目录 */
   canPaste: boolean
-  sortKey: 'name' | 'size' | 'modified'
+  sortKey: FileSortKey
   sortAsc: boolean
   viewMode: 'grid' | 'list'
 }>()
@@ -57,7 +58,7 @@ const emit = defineEmits<{
   paste: []
   rename: []
   delete: []
-  sort: [key: 'name' | 'size' | 'modified', asc: boolean]
+  sort: [key: FileSortKey, asc: boolean]
   view: [mode: 'grid' | 'list']
   split: [dir: 'h' | 'v']
   selectAll: []
@@ -205,7 +206,8 @@ function preventFocus(e: MouseEvent) {
 
       <div v-if="canDelete" class="cb-sep" data-cb-item="sep" />
 
-      <!-- 排序 -->
+      <!-- 排序：两级分组。上组排序键四选一（点键切键、方向不变），下组方向二选一（只改方向）；
+           分隔线用右键菜单同款 menu-divider -->
       <Dropdown align="right" panel-class="min-w-40" data-cb-item="sort" data-cb-keep>
         <template #trigger>
           <button class="cb-btn" title="排序">
@@ -215,35 +217,36 @@ function preventFocus(e: MouseEvent) {
           </button>
         </template>
         <div class="contents" @mousedown.capture="preventFocus">
-          <button class="menu-item" @click="emit('sort', 'name', true)">
-            <Check v-if="sortKey === 'name' && sortAsc" :size="15" class="text-primary" />
+          <button class="menu-item" @click="emit('sort', 'name', sortAsc)">
+            <Check v-if="sortKey === 'name'" :size="15" class="text-primary" />
             <span class="w-[15px]" v-else />
-            名称升序
+            名称
           </button>
-          <button class="menu-item" @click="emit('sort', 'name', false)">
-            <Check v-if="sortKey === 'name' && !sortAsc" :size="15" class="text-primary" />
+          <button class="menu-item" @click="emit('sort', 'modified', sortAsc)">
+            <Check v-if="sortKey === 'modified'" :size="15" class="text-primary" />
             <span class="w-[15px]" v-else />
-            名称降序
+            修改时间
           </button>
-          <button class="menu-item" @click="emit('sort', 'size', true)">
-            <Check v-if="sortKey === 'size' && sortAsc" :size="15" class="text-primary" />
+          <button class="menu-item" @click="emit('sort', 'type', sortAsc)">
+            <Check v-if="sortKey === 'type'" :size="15" class="text-primary" />
             <span class="w-[15px]" v-else />
-            大小升序
+            类型
           </button>
-          <button class="menu-item" @click="emit('sort', 'size', false)">
-            <Check v-if="sortKey === 'size' && !sortAsc" :size="15" class="text-primary" />
+          <button class="menu-item" @click="emit('sort', 'size', sortAsc)">
+            <Check v-if="sortKey === 'size'" :size="15" class="text-primary" />
             <span class="w-[15px]" v-else />
-            大小降序
+            大小
           </button>
-          <button class="menu-item" @click="emit('sort', 'modified', true)">
-            <Check v-if="sortKey === 'modified' && sortAsc" :size="15" class="text-primary" />
+          <div class="menu-divider" />
+          <button class="menu-item" @click="emit('sort', sortKey, true)">
+            <Check v-if="sortAsc" :size="15" class="text-primary" />
             <span class="w-[15px]" v-else />
-            时间升序
+            递增
           </button>
-          <button class="menu-item" @click="emit('sort', 'modified', false)">
-            <Check v-if="sortKey === 'modified' && !sortAsc" :size="15" class="text-primary" />
+          <button class="menu-item" @click="emit('sort', sortKey, false)">
+            <Check v-if="!sortAsc" :size="15" class="text-primary" />
             <span class="w-[15px]" v-else />
-            时间降序
+            递减
           </button>
         </div>
       </Dropdown>

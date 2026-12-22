@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { ArrowDown, ArrowUp } from 'lucide-vue-next'
 import type { FileItem } from '../../api/types'
+import type { FileSortKey } from '../../stores/tabs'
 import { DND_MIME, dragPayload, invalidInto, setDragPayload } from '../../utils/dnd'
 import { formatBytes, formatShortTime } from '../../utils/format'
 import { joinPath } from '../../utils/path'
@@ -14,7 +15,8 @@ const props = defineProps<{
   items: FileItem[]
   dir: string
   selection: string[]
-  sortKey: 'name' | 'size' | 'modified'
+  /** 当前排序键：列头只有名称 / 大小 / 修改时间三列——「类型」键下任何列都不亮箭头（没有对应的列） */
+  sortKey: FileSortKey
   sortAsc: boolean
 }>()
 
@@ -28,7 +30,7 @@ const emit = defineEmits<{
   itemMenu: [e: MouseEvent, item: FileItem]
   blankClick: [e: MouseEvent]
   blankMenu: [e: MouseEvent]
-  sort: [key: 'name' | 'size' | 'modified']
+  sort: [key: FileSortKey]
   itemDrop: [e: DragEvent, item: FileItem]
 }>()
 
@@ -36,7 +38,7 @@ function isSelected(item: FileItem): boolean {
   return props.selection.includes(item.name)
 }
 
-function headClass(key: 'name' | 'size' | 'modified'): string {
+function headClass(key: FileSortKey): string {
   return props.sortKey === key ? 'text-base-content font-medium' : 'text-faint hover:text-dim'
 }
 

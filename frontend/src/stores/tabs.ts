@@ -3,6 +3,9 @@ import { uid } from '../utils/format'
 import { basename, isInRoot, parentPath } from '../utils/path'
 import { useSessionStore } from './session'
 
+/** 文件列表的排序键（菜单与命令栏的顺序：名称 / 修改时间 / 类型 / 大小） */
+export type FileSortKey = 'name' | 'modified' | 'type' | 'size'
+
 /** 每 pane 的文件浏览视图状态 */
 export interface FileViewState {
   id: string
@@ -10,7 +13,7 @@ export interface FileViewState {
   history: string[]
   hIndex: number
   selection: string[]
-  sortKey: 'name' | 'size' | 'modified'
+  sortKey: FileSortKey
   sortAsc: boolean
   viewMode: 'grid' | 'list'
   search: string

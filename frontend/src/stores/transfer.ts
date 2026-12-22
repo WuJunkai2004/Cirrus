@@ -84,6 +84,12 @@ export interface TransferTaskView extends TransferEvent {
   /** SSE 差分速度（EMA 平滑），B/s */
   speed: number
   updatedAt: number
+  /**
+   * 本地行还在算哈希（两步上传并入后端任务之前）：进度条画不确定态——条在动，
+   * 但不显示百分比与字节、到不了 100%；并入后端任务后由真实进度接管。
+   * 不进 TransferEvent（后端不认识这个字段），事件合并不覆盖它，并入时显式清掉。
+   */
+  indeterminate?: boolean
 }
 
 /** 目录下载任务的显示名：任务在实时事件里失败时弹提示，其它终态只删记录 */
@@ -102,20 +108,33 @@ function deriveFlags(status: string) {
 
 /** 单任务的进度显示模型：终态且没有字节信息（total <= 0）时不画条，绝不能显示成 0% */
 export interface TransferProgressView {
-  /** 是否显示进度条 / 百分比 / 字节数 */
+  /** 是否显示进度条（不确定态也显示条，但不带百分比与字节） */
   show: boolean
+  /** 不确定态：有事在做但没有可显示的量（算哈希期间），条在动、无百分比无字节 */
+  indeterminate: boolean
   /** 条宽与百分比文字（0~100） */
   percent: number
   processed: number
   total: number
 }
 
+const HIDDEN_BAR: TransferProgressView = { show: false, indeterminate: false, percent: 0, processed: 0, total: 0 }
+
 export function transferProgress(t: TransferTaskView): TransferProgressView {
   const ended = t.done || t.failed || t.cancelled
-  if (ended && t.total <= 0) return { show: false, percent: 0, processed: 0, total: 0 }
+  // 算哈希的本地行：条在动，但没有可显示的量——无百分比、无字节，也永远到不了 100%
+  if (!ended && t.indeterminate) return { show: true, indeterminate: true, percent: 0, processed: 0, total: 0 }
+  // 终态且没有字节信息（含哈希期间就被取消的行）：不画条，绝不能显示成 0%
+  if (ended && (t.total <= 0 || t.indeterminate)) return HIDDEN_BAR
   // 已成功结束：一律按 100% 显示（成功收尾时 processed 可能略小于 total）
-  if (t.done) return { show: true, percent: 100, processed: t.total, total: t.total }
-  return { show: true, percent: percent(t.processed, t.total), processed: t.processed, total: t.total }
+  if (t.done) return { show: true, indeterminate: false, percent: 100, processed: t.total, total: t.total }
+  return {
+    show: true,
+    indeterminate: false,
+    percent: percent(t.processed, t.total),
+    processed: t.processed,
+    total: t.total,
+  }
 }
 
 export const useTransferStore = defineStore('transfer', {
@@ -135,6 +154,8 @@ export const useTransferStore = defineStore('transfer', {
       let total = 0
       for (const t of state.tasks) {
         if (t.done || t.failed || t.cancelled) continue
+        // 算哈希的行没有可累计的量：不进合计（否则胶囊条会先冲高再回落）
+        if (t.indeterminate) continue
         processed += t.processed
         total += t.total
       }
@@ -276,9 +297,10 @@ export const useTransferStore = defineStore('transfer', {
     // ---------- 本地上传（本地任务行 + 待认领槽位，随后端 SSE 接管） ----------
     /**
      * 发起本地上传：建一条本地任务行并登记待认领槽位。老流程里它跟踪浏览器 → 本地服务的
-     * XHR 进度；两步流程里它在拖入当下就给反馈（登记期间不更新进度），登记响应一到就并入后端任务。
+     * XHR 进度；两步流程里它在拖入当下就给反馈（算哈希期间是不确定态：indeterminate），
+     * 登记响应一到就并入后端任务。
      */
-    addLocalUpload(name: string, total: number): string {
+    addLocalUpload(name: string, total: number, opts: { indeterminate?: boolean } = {}): string {
       const id = `local-${uid()}`
       this.tasks.push({
         id,
@@ -294,6 +316,7 @@ export const useTransferStore = defineStore('transfer', {
         cancelled: false,
         speed: 0,
         updatedAt: Date.now(),
+        indeterminate: opts.indeterminate === true,
       })
       pruneSlots()
       uploadSlots.push({ rowId: id, at: Date.now() })
@@ -347,6 +370,8 @@ export const useTransferStore = defineStore('transfer', {
     mergeLocalUploadInto(rowId: string, taskId: string) {
       const local = this.tasks.find((x) => x.id === rowId)
       if (!local || local.id === taskId) return
+      // 并入即出不确定态：从这一刻起这条行走后端事件的真实进度
+      local.indeterminate = false
       const remote = this.tasks.find((x) => x.id === taskId)
       if (remote) this.tasks.splice(this.tasks.indexOf(local), 1)
       else local.id = taskId

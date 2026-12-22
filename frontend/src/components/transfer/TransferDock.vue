@@ -68,18 +68,22 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
             </div>
             <div v-if="prog(t).show" class="mt-1 flex items-center gap-2">
               <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-base-content/8">
+                <div v-if="prog(t).indeterminate" class="dock-indet h-full rounded-full bg-primary" />
                 <div
+                  v-else
                   class="h-full rounded-full transition-[width] duration-300"
                   :class="t.failed ? 'bg-error' : 'bg-primary'"
                   :style="{ width: `${prog(t).percent}%` }"
                 />
               </div>
-              <span class="w-9 shrink-0 text-right text-[11px] tabular-nums text-dim">
+              <span v-if="!prog(t).indeterminate" class="w-9 shrink-0 text-right text-[11px] tabular-nums text-dim">
                 {{ Math.round(prog(t).percent) }}%
               </span>
             </div>
             <div class="mt-0.5 flex items-center gap-2 text-[11px] text-faint">
-              <span v-if="prog(t).show">{{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}</span>
+              <span v-if="prog(t).show && !prog(t).indeterminate">
+                {{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}
+              </span>
               <span v-if="t.speed > 1">{{ formatSpeed(t.speed) }}</span>
               <span v-if="t.error" class="truncate text-error">{{ t.error }}</span>
               <span v-if="t.done && t.note" class="truncate text-dim" :title="t.note">{{ t.note }}</span>
@@ -109,3 +113,20 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
     </button>
   </div>
 </template>
+
+<style scoped>
+/* 不确定态进度条（算哈希期间）：与传输页同形态——一段主题色小节在轨道里巡游，
+   不显示百分比与字节，也到不了 100% */
+.dock-indet {
+  width: 36%;
+  animation: dock-indet-move 1.1s ease-in-out infinite;
+}
+@keyframes dock-indet-move {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+</style>

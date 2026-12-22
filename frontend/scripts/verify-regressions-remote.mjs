@@ -426,8 +426,9 @@ async function accountScenario(browser, hit, errors) {
       )
 
       // —— 上传已存在的名字：没有 web-delete 的账号只能上传目标位置不存在的名字 ——
-      // 往窗格内容区投递一个合成 drop 事件（文件名与目录里已有的「账号样本.txt」同名），
-      // mock 对这条上传回 403 forbidden，界面要弹出提示（XHR 失败由调用方自己弹 toast）
+      // 往窗格内容区投递一个合成 drop 事件（文件名与目录里已有的「账号样本.txt」同名、大小不同）。
+      // 两步上传下这道闸在登记接口（POST /api/upload/begin）就判：403 forbidden，前端撤掉本地行、
+      // 弹出后端原话（与 api/upload.rs::begin 同一句；老流程整批发数据时才是「目标目录已有同名条目」）
       await page.evaluate(() => {
         const zone = document.querySelector('[data-pane-root]')?.firstElementChild
         if (!zone) throw new Error('找不到拖放目标（窗格内容区）')
@@ -437,12 +438,18 @@ async function accountScenario(browser, hit, errors) {
       })
       let deniedToast = false
       try {
-        await page.waitForFunction(() => document.body.innerText.includes('目标目录已有同名条目'), { timeout: 8000 })
+        await page.waitForFunction(() => document.body.innerText.includes('云端已有同名条目'), { timeout: 8000 })
         deniedToast = true
       } catch {
         deniedToast = false
       }
       hit('A10 账号会话：上传已存在的名字被 403 拒绝并弹出提示', deniedToast, deniedToast ? '' : '没有看到 403 的提示')
+      // 登记被拒：本地行撤掉，不留一条永远「进行中」的行
+      const localRows = await page.evaluate(() => {
+        const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+        return pinia._s.get('transfer').tasks.filter((t) => t.id.startsWith('local-')).length
+      })
+      hit('A11 账号会话：登记被拒后传输列表没有残留的本地行', localRows === 0, `${localRows} 行`)
 
       hit('页面没有非 4xx 的控制台报错', consoleErrors.length === 0, consoleErrors.join(' | '))
     } catch (e) {
