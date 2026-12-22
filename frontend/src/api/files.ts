@@ -1,4 +1,4 @@
-import { http, enc } from './client'
+import { http, enc, type HttpOpts } from './client'
 import type { FileListResult } from './types'
 
 const PAGE_SIZE = 500
@@ -33,6 +33,7 @@ export const filesApi = {
       target_dir: targetDir,
       allow_file_conflict: allowFileConflict,
     }),
-  /** 移入云盘回收站 */
-  delete: (path: string, recursive = true) => http.post<{ ok?: boolean }>('/api/files/delete', { path, recursive }),
+  /** 移入云盘回收站；批量删除带 silent：失败不逐条弹 toast，由调用方汇总展示 */
+  delete: (path: string, recursive = true, opts?: HttpOpts) =>
+    http.post<{ ok?: boolean }>('/api/files/delete', { path, recursive }, opts),
 }

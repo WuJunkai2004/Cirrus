@@ -39,6 +39,7 @@ import { useTabsStore, type FileViewState } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
 import { hashEntries } from '../../utils/hashPool'
+import { runBatchOperation, runTrackedOperation } from '../../composables/operationProgress'
 import {
   collectDroppedFiles,
   dragHasFiles,
@@ -51,7 +52,7 @@ import {
 import { formatBytes } from '../../utils/format'
 import { colorMenuItem, pinMenuItem } from '../../utils/itemMenu'
 import { menuDivider, menuSubmenu, menuItem, type MenuItem } from '../../utils/menu'
-import { basename, joinPath } from '../../utils/path'
+import { basename, joinPath, parentPath } from '../../utils/path'
 import { isRemoteSession } from '../../utils/remote'
 import FileGrid from './FileGrid.vue'
 import FileList from './FileList.vue'
@@ -502,34 +503,74 @@ function renameItem(item: FileItem) {
 }
 
 function deleteItems(targets: FileItem[]) {
-  const paths = targets.map((t) => joinPath(entriesDir.value, t.name))
+  const dir = entriesDir.value
+  const paths = targets.map((t) => joinPath(dir, t.name))
   dialogs.open({
     kind: 'confirm',
     title: targets.length === 1 ? `删除「${targets[0].name}」？` : `删除 ${targets.length} 项？`,
     confirmText: '删除',
     danger: true,
-    submit: async () => {
-      const results = await Promise.allSettled(paths.map((p) => filesApi.delete(p, true)))
-      // 删除成功的路径同步清除其下（含子目录）的颜色标签与固定项
-      results.forEach((r, i) => {
-        if (r.status === 'fulfilled') {
-          labels.removeTree(paths[i])
-          pins.removeTree(paths[i])
-        }
-      })
-      const failed = results.filter((r) => r.status === 'rejected').length
-      if (failed) toast.error(`${failed} 项删除失败`)
-      else toast.success(targets.length === 1 ? '已删除' : `已删除 ${targets.length} 项`)
-      tabs.bumpRefresh()
-      void load()
+    submit: () => {
+      // 不等批量跑完：确认框立即关，进度交给「操作进度」弹窗（超过 400ms 仍在删才出现）
+      void deleteBatch(paths, targets.length)
     },
   })
+}
+
+/** 批量删除进行中：某项删掉后立刻从当前列表移掉（列表仍属被删目录才移；导航后 load 会整表替换） */
+function removeEntryImmediately(path: string) {
+  if (parentPath(path) !== entriesDir.value) return
+  const name = basename(path)
+  entries.value = entries.value.filter((i) => i.name !== name)
+  props.state.selection = props.state.selection.filter((n) => n !== name)
+}
+
+/** 批量删除：受控并发 + 进度弹窗；单项成功即清标签 / 固定项并从列表消失；失败汇总不逐条 toast */
+async function deleteBatch(paths: string[], count: number) {
+  const outcome = await runBatchOperation({
+    action: '删除',
+    concurrency: 8,
+    items: paths.map((p) => ({
+      run: async () => {
+        // silent：失败不逐条弹 toast（汇总在进度弹窗的停留态里，或收尾补一条）
+        await filesApi.delete(p, true, { silent: true })
+        // 删除成功：同步清除其下（含子目录）的颜色标签与固定项，并让列表项随删随消失
+        labels.removeTree(p)
+        pins.removeTree(p)
+        removeEntryImmediately(p)
+      },
+    })),
+  })
+  // 取消 = 弹窗已关，结果（含在途请求的失败）并进一条提示；没取消而有失败时弹窗留在原地显示汇总，
+  // 只有弹窗没来得及出现（整批瞬失败）才补一条 toast
+  const { done, failed, firstError, cancelled, dialogShown } = outcome
+  const reason = firstError ? `：${firstError}` : ''
+  if (cancelled) {
+    if (failed > 0)
+      toast.error(
+        done > 0 ? `已删除 ${done} 项，${failed} 项删除失败，已取消${reason}` : `${failed} 项删除失败，已取消${reason}`
+      )
+    else toast.info(done > 0 ? `已删除 ${done} 项，已取消` : '已取消')
+  } else if (failed > 0) {
+    if (!dialogShown) toast.error(`${failed} 项删除失败${reason}`)
+  } else {
+    toast.success(count === 1 ? '已删除' : `已删除 ${done} 项`)
+  }
+  tabs.bumpRefresh()
+  // 本窗格直接走网络：列表刚被随删随改过，普通 load 会命中删前的缓存把它顶回来
+  void load({ fresh: true })
+}
+
+/** 复制请求的进度弹窗元信息：首次请求与覆盖确认后的重试同一套 */
+function copyProgressMeta(sources: string[], dir: string) {
+  return { action: '复制', total: sources.length, from: parentPath(sources[0] ?? ''), to: dir }
 }
 
 /** 单次复制（force = 覆盖同名冲突），返回是否成功 */
 async function copyOnce(sources: string[], dir: string, force: boolean): Promise<boolean> {
   try {
-    await filesApi.copy(sources, dir, force)
+    // 整批一个请求、云端异步执行拿不到进度：不确定态进度条；不可取消（请求发出就停不下来）
+    await runTrackedOperation(copyProgressMeta(sources, dir), () => filesApi.copy(sources, dir, force))
     toast.success(sources.length === 1 ? '已复制' : `已复制 ${sources.length} 项`)
     tabs.bumpRefresh()
     dirs.invalidate(dir)
@@ -543,7 +584,11 @@ async function copyOnce(sources: string[], dir: string, force: boolean): Promise
 /** 执行移动（菜单/拖拽/粘贴共用），含冲突提示与缓存失效，返回是否成功 */
 async function performMove(sources: string[], dir: string): Promise<boolean> {
   try {
-    await filesApi.move(sources, dir)
+    // 整批一个请求、云端异步执行拿不到进度：不确定态进度条；不可取消（请求发出就停不下来）
+    await runTrackedOperation(
+      { action: '移动', total: sources.length, from: parentPath(sources[0] ?? ''), to: dir },
+      () => filesApi.move(sources, dir)
+    )
     // 颜色标签与固定项跟随移动，迁移到目标目录下的同名路径
     for (const src of sources) {
       const dest = joinPath(dir, basename(src))
@@ -564,7 +609,8 @@ async function performMove(sources: string[], dir: string): Promise<boolean> {
 /** 执行复制（菜单/拖拽/粘贴共用），冲突时询问覆盖，返回是否成功 */
 async function performCopy(sources: string[], dir: string): Promise<boolean> {
   try {
-    await filesApi.copy(sources, dir, false)
+    // 整批一个请求、云端异步执行拿不到进度：不确定态进度条；不可取消（请求发出就停不下来）
+    await runTrackedOperation(copyProgressMeta(sources, dir), () => filesApi.copy(sources, dir, false))
     toast.success(sources.length === 1 ? '已复制' : `已复制 ${sources.length} 项`)
     tabs.bumpRefresh()
     dirs.invalidate(dir)

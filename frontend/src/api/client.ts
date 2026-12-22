@@ -37,6 +37,12 @@ async function parseErrorBody(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message)
 }
 
+/** 单个请求的附加选项 */
+export interface HttpOpts {
+  /** 本请求不弹全局错误 toast（批量操作由调用方汇总展示，避免失败多时 toast 风暴） */
+  silent?: boolean
+}
+
 /** 在途 API 请求数：供前端自更新判断「有请求没跑完，先别重载」 */
 let inFlight = 0
 
@@ -45,7 +51,7 @@ export function apiInFlight(): number {
   return inFlight
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, opts?: HttpOpts): Promise<T> {
   inFlight += 1
   try {
     let res: Response
@@ -53,13 +59,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       res = await fetch(path, init)
     } catch {
       const msg = '网络请求失败：无法连接到 Cirrus 后端'
-      useToastStore().error(msg)
+      if (!opts?.silent) useToastStore().error(msg)
       throw new ApiError(0, 'network', msg)
     }
     if (!res.ok) {
       const err = await parseErrorBody(res)
       // 409 冲突由调用方走「覆盖重试」交互，不弹全局 toast
-      if (!err.isConflict) useToastStore().error(err.message)
+      if (!err.isConflict && !opts?.silent) useToastStore().error(err.message)
       throw err
     }
     if (res.status === 204) return undefined as T
@@ -72,18 +78,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const http = {
-  get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown) =>
-    request<T>(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }),
-  put: <T>(path: string, body?: unknown) =>
-    request<T>(path, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }),
-  del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  get: <T>(path: string, opts?: HttpOpts) => request<T>(path, undefined, opts),
+  post: <T>(path: string, body?: unknown, opts?: HttpOpts) =>
+    request<T>(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+      opts
+    ),
+  put: <T>(path: string, body?: unknown, opts?: HttpOpts) =>
+    request<T>(
+      path,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+      opts
+    ),
+  del: <T>(path: string, opts?: HttpOpts) => request<T>(path, { method: 'DELETE' }, opts),
 }

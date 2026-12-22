@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Trash2, Undo2 } from 'lucide-vue-next'
 import { recycleApi } from '../../api/recycle'
 import type { RecycleItem } from '../../api/types'
+import { runBatchOperation } from '../../composables/operationProgress'
 import { useContextMenuStore } from '../../stores/context'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useTabsStore } from '../../stores/tabs'
@@ -153,25 +154,17 @@ function onItemMenu(e: MouseEvent, it: RecycleItem) {
     anchor.value = items.value.indexOf(it)
   }
   ctx.show(e, [
-    menuItem('还原', Undo2, () => void restoreSelection()),
-    menuItem('彻底删除', Trash2, () => confirmDeleteSelection(), { danger: true }),
+    menuItem('还原', Undo2, () => void restoreSelection(), { disabled: busy.value }),
+    menuItem('彻底删除', Trash2, () => confirmDeleteSelection(), { danger: true, disabled: busy.value }),
   ])
 }
 
 // ---------- 还原 / 彻底删除 ----------
-/** 后端单次最多 100 个 id：分批顺序执行，返回成功的 id */
-async function runBatches(ids: string[], call: (batch: string[]) => Promise<unknown>): Promise<string[]> {
-  const okIds: string[] = []
-  for (let i = 0; i < ids.length; i += 100) {
-    const batch = ids.slice(i, i + 100)
-    try {
-      await call(batch)
-      okIds.push(...batch)
-    } catch {
-      // 失败原因已由 client 统一弹 toast
-    }
-  }
-  return okIds
+/** 后端单次最多 100 个 id：把一串 id 按 100 个切成请求批次 */
+function batchIds(ids: string[]): string[][] {
+  const out: string[][] = []
+  for (let i = 0; i < ids.length; i += 100) out.push(ids.slice(i, i + 100))
+  return out
 }
 
 function removeItems(ids: string[]) {
@@ -181,37 +174,98 @@ function removeItems(ids: string[]) {
   anchor.value = -1
 }
 
+/** 还原 / 彻底删除进行中（含取消后在途批次结算期间）：命令栏与右键菜单的入口都禁用 */
+const busy = ref(false)
+
+/** 按结算结果给一条汇总提示；返回值 = 是否有成功项（要 bumpRefresh） */
+function settleToast(
+  action: string,
+  doneText: string,
+  outcome: { done: number; failed: number; firstError: string | null; cancelled: boolean; dialogShown: boolean },
+  count: number
+): boolean {
+  const { done, failed, firstError, cancelled, dialogShown } = outcome
+  const reason = firstError ? `：${firstError}` : ''
+  if (cancelled) {
+    if (failed > 0)
+      toast.error(
+        done > 0
+          ? `已${doneText} ${done} 项，${failed} 项${action}失败，已取消${reason}`
+          : `${failed} 项${action}失败，已取消${reason}`
+      )
+    else toast.info(done > 0 ? `已${doneText} ${done} 项，已取消` : '已取消')
+  } else if (failed > 0) {
+    // 弹窗停留态已显示失败汇总时不再 toast；只有弹窗没出现（整批瞬失败）才补一条
+    if (!dialogShown) toast.error(`${failed} 项${action}失败${reason}`)
+  } else {
+    toast.success(count === 1 ? `已${doneText}` : `已${doneText} ${done} 项`)
+  }
+  return done > 0
+}
+
 async function restoreSelection() {
   const ids = [...selection.value]
-  if (!ids.length) return
-  const okIds = await runBatches(ids, (b) => recycleApi.restore(b))
-  if (okIds.length) {
-    removeItems(okIds)
-    // 还原回原位置，文件视图要重新拉列表
-    tabs.bumpRefresh()
-    toast.success(okIds.length === 1 ? '已还原' : `已还原 ${okIds.length} 项`)
+  if (!ids.length || busy.value) return
+  busy.value = true
+  try {
+    const outcome = await runBatchOperation({
+      action: '还原',
+      total: ids.length,
+      // 后端单次最多 100 个，批次之间串行（与原来的 runBatches 同序）
+      concurrency: 1,
+      items: batchIds(ids).map((b) => ({
+        weight: b.length,
+        run: async () => {
+          // silent：失败不逐条弹 toast（汇总在进度弹窗的停留态里，或收尾补一条）
+          await recycleApi.restore(b, { silent: true })
+          removeItems(b)
+        },
+      })),
+    })
+    if (settleToast('还原', '还原', outcome, ids.length)) {
+      // 还原回原位置，文件视图要重新拉列表
+      tabs.bumpRefresh()
+    }
+  } finally {
+    busy.value = false
   }
-  if (okIds.length < ids.length) toast.error(`${ids.length - okIds.length} 项还原失败`)
 }
 
 function confirmDeleteSelection() {
   const ids = [...selection.value]
-  if (!ids.length) return
+  if (!ids.length || busy.value) return
   dialogs.open({
     kind: 'confirm',
     title: `彻底删除 ${ids.length} 项？`,
     message: '无法撤销。',
     confirmText: '彻底删除',
     danger: true,
-    submit: async () => {
-      const okIds = await runBatches(ids, (b) => recycleApi.delete(b))
-      if (okIds.length) {
-        removeItems(okIds)
-        toast.success(okIds.length === 1 ? '已彻底删除' : `已彻底删除 ${okIds.length} 项`)
-      }
-      if (okIds.length < ids.length) toast.error(`${ids.length - okIds.length} 项删除失败`)
+    submit: () => {
+      // 不等批量跑完：确认框立即关，进度交给「操作进度」弹窗（超过 400ms 仍在删才出现）
+      void purgeBatch(ids)
     },
   })
+}
+
+async function purgeBatch(ids: string[]) {
+  busy.value = true
+  try {
+    const outcome = await runBatchOperation({
+      action: '彻底删除',
+      total: ids.length,
+      concurrency: 1,
+      items: batchIds(ids).map((b) => ({
+        weight: b.length,
+        run: async () => {
+          await recycleApi.delete(b, { silent: true })
+          removeItems(b)
+        },
+      })),
+    })
+    settleToast('彻底删除', '彻底删除', outcome, ids.length)
+  } finally {
+    busy.value = false
+  }
 }
 
 // ---------- 键盘 ----------
@@ -254,11 +308,11 @@ function onKeydown(e: KeyboardEvent) {
 
     <!-- 命令栏（横幅第 3 行）：还原 / 彻底删除（刷新在横幅第 2 行的导航按钮里，所有页面同一组） -->
     <Teleport to="[data-view-command-slot]">
-      <button class="cb-btn" title="还原" :disabled="!selection.length" @click="restoreSelection">
+      <button class="cb-btn" title="还原" :disabled="!selection.length || busy" @click="restoreSelection">
         <Undo2 :size="15" />
         <span class="cb-label">还原</span>
       </button>
-      <button class="cb-btn" title="彻底删除" :disabled="!selection.length" @click="confirmDeleteSelection">
+      <button class="cb-btn" title="彻底删除" :disabled="!selection.length || busy" @click="confirmDeleteSelection">
         <Trash2 :size="15" />
         <span class="cb-label">彻底删除</span>
       </button>

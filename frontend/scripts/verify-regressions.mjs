@@ -1774,7 +1774,11 @@ async function uploadSection(browser, check, errors) {
 //   顶缘对齐滚动区顶缘，±1px）；不遮滚动条、长刻度不进格子区域；
 // - 回收站：列头是滚动区外的固定行（无底色、滚动不动、右端补齐滚动条宽度后与行逐列对
 //   齐）、选择 / Ctrl+A / 空白清除、游标翻页、剩余天数胶囊分档；Delete 只验证「会弹确认
-//   框」（Esc 关掉，绝不点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）。
+//   框」（Esc 关掉，绝不点「彻底删除」——mock 的删除虽是内存态，脚本也不做破坏性动作）；
+// - 回收站的操作进度弹窗：拦截 /api/recycle* 造假数据与可控延迟（照「操作进度弹窗」一节
+//   的做法），锁定还原 / 彻底删除接进度弹窗的形态与行为——按 100 个 id 切批、计数按批
+//   推进、行随批消失、取消立刻关窗且不再发新批、一批失败停留显示条目数与原因、运行中
+//   命令栏按钮禁用、瞬完不闪窗。
 async function viewsSection(browser, check, errors) {
   console.log('—— 回归：图片页与回收站页 ——')
   let total = 0
@@ -2633,6 +2637,407 @@ async function viewsSection(browser, check, errors) {
       hit('回收站页：脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('views-recycle-error.png') }).catch(() => {})
     }
+  })
+
+  // —— 场景四：还原 / 彻底删除接「操作进度」弹窗（拦截 /api/recycle* 造假数据 + 可控延迟） ——
+  // 做法照「操作进度弹窗」一节（withProgressPage）：假数据、延迟与失败可控、toast 采集，
+  // 不碰 mock 的 115 条。截图统一落 OP_SHOT_DIR（环境变量可改），命名 recycle-progress-*.png。
+  mkdirSync(OP_SHOT_DIR, { recursive: true })
+  const recycleFake = (n) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `rc-${String(i + 1).padStart(4, '0')}`,
+      name: `回收项-${String(i + 1).padStart(3, '0')}.txt`,
+      is_dir: false,
+      size: 1024,
+      trashed_at: '2026-12-20 10:00:00',
+      remaining_days: 13,
+    }))
+
+  async function withRecyclePage(tag, count, run) {
+    await withFreshContext(browser, async (ctx) => {
+      const page = await ctx.newPage()
+      await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+      // 本场景会故意让一批还原回 500：这类「资源加载失败」的 console 噪音不进全局失败
+      page.on('pageerror', (err) => {
+        errors.push(`[pageerror][${tag}] ${String(err.message ?? err).slice(0, 200)}`)
+        hit(`${tag}：页面没有未捕获的异常`, false, String(err).slice(0, 160))
+      })
+      page.on('console', (msg) => {
+        if (msg.type() !== 'error') return
+        if (/Failed to load resource.*status of (4\d\d|500)/.test(msg.text())) return
+        errors.push(`[console.error][${tag}] ${msg.text()}`)
+      })
+      await page.evaluateOnNewDocument(PAGE_INJECT)
+      const calls = { restore: [], del: [] }
+      // failBatchAt：第几个还原批次回 500（1 起）；restoreDelay / deleteDelay：每批延迟
+      const conf = { restoreDelay: 0, deleteDelay: 0, failBatchAt: null }
+      page.setRequestInterception(true)
+      page.on('request', (req) => {
+        const url = new URL(req.url())
+        const p = url.pathname
+        try {
+          if (p === '/api/recycle' && req.method() === 'GET') {
+            // 一页给全量：列表页按 next_cursor=null 处理，不会去翻页
+            return setTimeout(() => {
+              try {
+                req.respond({
+                  status: 200,
+                  contentType: 'application/json',
+                  body: JSON.stringify({ items: recycleFake(count), next_cursor: null }),
+                })
+              } catch {
+                /* 页面已离开，响应无人接 */
+              }
+            }, 60)
+          }
+          if (p === '/api/recycle/restore' && req.method() === 'POST') {
+            let ids = []
+            try {
+              ids = JSON.parse(req.postData() ?? '{}').ids ?? []
+            } catch {
+              /* 按「没有清单」处理，由切批断言报告 */
+            }
+            const fail = conf.failBatchAt != null && calls.restore.length + 1 === conf.failBatchAt
+            calls.restore.push({ ids, t: Date.now() })
+            return setTimeout(() => {
+              try {
+                if (fail)
+                  return req.respond({
+                    status: 500,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ code: 'server_error', message: '云端暂时不可用，请稍后再试' }),
+                  })
+                req.respond({
+                  status: 200,
+                  contentType: 'application/json',
+                  body: JSON.stringify({ ok: true, task_id: null }),
+                })
+              } catch {
+                /* 页面已离开 */
+              }
+            }, conf.restoreDelay)
+          }
+          if (p === '/api/recycle/delete' && req.method() === 'POST') {
+            let ids = []
+            try {
+              ids = JSON.parse(req.postData() ?? '{}').ids ?? []
+            } catch {
+              /* 按「没有清单」处理，由切批断言报告 */
+            }
+            calls.del.push({ ids, t: Date.now() })
+            return setTimeout(() => {
+              try {
+                req.respond({
+                  status: 200,
+                  contentType: 'application/json',
+                  body: JSON.stringify({ ok: true, task_id: null }),
+                })
+              } catch {
+                /* 页面已离开 */
+              }
+            }, conf.deleteDelay)
+          }
+        } catch {
+          /* 页面已离开 */
+        }
+        return req.continue()
+      })
+
+      const h = {
+        page,
+        calls,
+        conf,
+        toastMax: () => page.evaluate(() => window.__toastMax),
+        shot: (name) => page.screenshot({ path: resolve(OP_SHOT_DIR, name) }).catch(() => {}),
+      }
+      try {
+        await run(h)
+      } catch (e) {
+        hit(`${tag}：脚本执行中断`, false, String(e).slice(0, 300))
+        await h.shot(`recycle-progress-${tag}-error.png`)
+      }
+    })
+  }
+
+  // 进回收站页并等首屏行出来
+  async function gotoRecycle(h) {
+    await h.page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 90000 })
+    await goView(h.page, '回收站')
+    await h.page.waitForFunction(
+      () => document.querySelectorAll('main > div.cirrus-glass [data-recycle-row]').length > 0,
+      { timeout: 20000 }
+    )
+    await sleep(200)
+  }
+  const recycleRows = (h) =>
+    h.page.evaluate(() => document.querySelectorAll('main > div.cirrus-glass [data-recycle-row]').length)
+  const recyclePill = (h) =>
+    h.page.evaluate(() => {
+      const slot = document.querySelector('[data-view-header-slot]')
+      const pill = [...(slot?.querySelectorAll('span') ?? [])].find((s) => s.textContent.includes('已选'))
+      return pill?.textContent.replace(/\s+/g, ' ').trim() ?? null
+    })
+  const recycleActions = (h) =>
+    h.page.evaluate(() => {
+      const cmd = document.querySelector('[data-view-command-slot]')
+      const find = (t) =>
+        [...(cmd?.querySelectorAll('button') ?? [])].find((b) => b.textContent.replace(/\s+/g, ' ').trim() === t)
+      return { restore: find('还原')?.disabled ?? null, del: find('彻底删除')?.disabled ?? null }
+    })
+  // 全选（键盘事件要焦点在滚动容器上才会到达视图的 keydown 处理器）
+  async function recycleSelectAll(h) {
+    await h.page.evaluate(() => document.querySelector('main > div.cirrus-glass .overflow-y-auto')?.focus())
+    await h.page.keyboard.down('Control')
+    await h.page.keyboard.press('a')
+    await h.page.keyboard.up('Control')
+    await waitFor(
+      () => recyclePill(h),
+      (v) => v != null,
+      '出现「已选」胶囊'
+    )
+  }
+  const clickRecycleAction = (h, label) =>
+    h.page.evaluate((t) => {
+      const b = [...document.querySelectorAll('[data-view-command-slot] button')].find(
+        (x) => x.textContent.replace(/\s+/g, ' ').trim() === t
+      )
+      if (!b) throw new Error(`找不到命令栏按钮：${t}`)
+      b.click()
+    }, label)
+  // 操作进度弹窗的快照（不存在 = null）；与「操作进度弹窗」一节同款
+  const recycleOpSnap = (h) =>
+    h.page.evaluate(() => {
+      const root = document.querySelector('[data-op-progress]')
+      if (!root) return null
+      const fill = document.querySelector('[data-op-fill]')
+      const count = document.querySelector('[data-op-count]')
+      const titleEl = root.closest('.cirrus-glass-strong')?.querySelector('h2')
+      return {
+        title: titleEl?.textContent.trim() ?? '',
+        count: count?.textContent.trim() ?? null,
+        width: fill ? parseFloat(fill.style.width) : null,
+        indet: !!document.querySelector('.op-indet'),
+        cancel: !!document.querySelector('[data-op-cancel]'),
+        close: !!document.querySelector('[data-op-close]'),
+        fail: document.querySelector('[data-op-fail]')?.textContent.trim() ?? null,
+        reason: document.querySelector('[data-op-fail-reason]')?.textContent.trim() ?? null,
+      }
+    })
+  // 等包含子串的第一条 toast（PAGE_INJECT 记录每条文案出现过的最大同时条数）
+  async function recycleToastContaining(h, sub, timeout = 8000) {
+    const end = Date.now() + timeout
+    while (Date.now() < end) {
+      const m = await h.toastMax()
+      const key = Object.keys(m).find((k) => k.includes(sub))
+      if (key) return { key, max: m[key] }
+      await sleep(80)
+    }
+    return null
+  }
+
+  // V20 还原 250 项（3 批 100+100+50）：标题 / 计数按批推进且单调 / 行随批消失 / 自动关 / 提示
+  await withRecyclePage('V20', 250, async (h) => {
+    h.conf.restoreDelay = 300
+    await gotoRecycle(h)
+    await recycleSelectAll(h)
+    await clickRecycleAction(h, '还原')
+    const snap = await waitFor(
+      () => recycleOpSnap(h),
+      (s) => !!s,
+      '还原的进度弹窗出现',
+      10000
+    )
+    hit('V20 弹窗标题「还原 250 项」', snap.title === '还原 250 项', snap.title)
+    hit('V20 可取消（有取消按钮、无关闭）', snap.cancel && !snap.close, JSON.stringify(snap))
+    // 采样到弹窗关闭：计数按批推进（100/200/250）且单调不减、行数只减不增
+    let okMono = true
+    let grew = false
+    let lastK = 0
+    let lastRows = 250
+    let shot = false
+    const end = Date.now() + 20000
+    while (Date.now() < end) {
+      const s = await recycleOpSnap(h)
+      if (!s) break
+      const k = s.count ? parseInt(s.count, 10) : 0
+      const n = await recycleRows(h)
+      if (k < lastK || n > lastRows) okMono = false
+      if (k > lastK) grew = true
+      lastK = k
+      lastRows = n
+      if (!shot && k >= 100) {
+        shot = true
+        await h.shot('recycle-progress-restore.png')
+      }
+      await sleep(60)
+    }
+    hit('V20 计数按批推进且单调不减、行随批消失', okMono && grew, `末次 k=${lastK} 行=${lastRows}`)
+    hit('V20 中途截图（还原进行到一半）', shot, shot ? '已截' : '没截到')
+    await waitFor(
+      () => recycleOpSnap(h),
+      (s) => s === null,
+      '结束后弹窗自动关闭',
+      10000
+    )
+    const t = await recycleToastContaining(h, '已还原 250 项')
+    hit('V20 提示「已还原 250 项」', !!t, JSON.stringify(await h.toastMax()))
+    hit('V20 行全部消失', (await recycleRows(h)) === 0, `剩 ${await recycleRows(h)}`)
+    const sizes = h.calls.restore.map((c) => c.ids.length)
+    hit(
+      'V20 按 100/100/50 切批（3 个请求）',
+      h.calls.restore.length === 3 && sizes.join(',') === '100,100,50',
+      JSON.stringify(sizes)
+    )
+  })
+
+  // V21 彻底删除 120 项（2 批 100+20）：确认框 → 立即关框 → 进度弹窗接管 → 行消失 → 提示
+  await withRecyclePage('V21', 120, async (h) => {
+    h.conf.deleteDelay = 300
+    await gotoRecycle(h)
+    await recycleSelectAll(h)
+    await h.page.keyboard.press('Delete')
+    await h.page.waitForFunction(
+      () => [...document.querySelectorAll('h2')].some((x) => x.textContent.includes('彻底删除 120 项？')),
+      { timeout: 10000 }
+    )
+    hit('V21 Delete 弹「彻底删除 120 项？」确认框', true)
+    // 确认按钮在弹窗容器里（命令栏同名按钮不在 .cirrus-glass-strong 里）
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '彻底删除'
+      )
+      b?.click()
+    })
+    // 确认框立即关（不等批量跑完），进度弹窗 400ms 后接管
+    await waitFor(
+      () =>
+        h.page.evaluate(
+          () => ![...document.querySelectorAll('h2')].some((x) => x.textContent.includes('彻底删除 120 项？'))
+        ),
+      (v) => v,
+      '确认框确认后立即关闭',
+      5000
+    )
+    hit('V21 确认后确认框立即关闭（不等批量跑完）', true)
+    const snap = await waitFor(
+      () => recycleOpSnap(h),
+      (s) => !!s,
+      '删除的进度弹窗出现',
+      10000
+    )
+    hit('V21 弹窗标题「彻底删除 120 项」', snap.title === '彻底删除 120 项', snap.title)
+    await waitFor(
+      () => recycleOpSnap(h),
+      (s) => s === null,
+      '删除结束弹窗自动关闭',
+      15000
+    )
+    const t = await recycleToastContaining(h, '已彻底删除 120 项')
+    hit('V21 提示「已彻底删除 120 项」', !!t, JSON.stringify(await h.toastMax()))
+    hit('V21 行全部消失', (await recycleRows(h)) === 0, `剩 ${await recycleRows(h)}`)
+    const sizes = h.calls.del.map((c) => c.ids.length)
+    hit(
+      'V21 按 100/20 切批（2 个请求）',
+      h.calls.del.length === 2 && sizes.join(',') === '100,20',
+      JSON.stringify(sizes)
+    )
+  })
+
+  // V22/V24 还原 250 项、每批 1200ms：运行中命令栏按钮禁用；点「取消」立刻关窗、
+  // 不再发新批、在途那批照常结算并计入提示，剩余行留在列表里
+  await withRecyclePage('V22', 250, async (h) => {
+    h.conf.restoreDelay = 1200
+    await gotoRecycle(h)
+    await recycleSelectAll(h)
+    const idle = await recycleActions(h)
+    hit('V24 动作前「还原」「彻底删除」可用', idle.restore === false && idle.del === false, JSON.stringify(idle))
+    await clickRecycleAction(h, '还原')
+    await waitFor(
+      () => recycleOpSnap(h),
+      (s) => !!s,
+      '还原的进度弹窗出现',
+      10000
+    )
+    // 弹窗出现（400ms）时第一批仍在途：选区未动，两按钮只因 busy 禁用
+    const dis = await recycleActions(h)
+    const pill = await recyclePill(h)
+    hit(
+      'V24 运行中命令栏两按钮 disabled（选区未动仍禁用）',
+      dis.restore === true && dis.del === true && pill === '已选 250 项',
+      JSON.stringify({ dis, pill })
+    )
+    await h.page.evaluate(() => document.querySelector('[data-op-cancel]')?.click())
+    // 取消 = 立刻关窗：不等在途的第一批（它还要约 800ms 才结算）
+    await sleep(300)
+    const goneAt = (await recycleOpSnap(h)) === null
+    hit('V22 点「取消」后弹窗立刻关闭（不等在途批次）', goneAt, goneAt ? '' : '300ms 后弹窗还在')
+    const after = h.calls.restore.length
+    await sleep(600)
+    const later = h.calls.restore.length
+    hit('V22 取消后不再发新一批', after === 1 && later === 1, `取消时 ${after} → 0.6s 后 ${later}`)
+    // 在途那批照常结算并移行：提示「已还原 100 项，已取消」
+    const t = await recycleToastContaining(h, '已还原 100 项，已取消', 15000)
+    hit('V22 在途批次照常结算，提示「已还原 100 项，已取消」', !!t, JSON.stringify(await h.toastMax()))
+    hit('V22 已成功的批已移除、剩余 150 行还在', (await recycleRows(h)) === 150, `剩 ${await recycleRows(h)}`)
+  })
+
+  // V23 第二批（100 个）回 500：弹窗停留显示条目数与原因、按钮「关闭」、不补任何 toast；
+  // 点「关闭」收尾——首批与末批已移行，失败批的 100 行留下，也不报成功
+  await withRecyclePage('V23', 250, async (h) => {
+    h.conf.restoreDelay = 260
+    h.conf.failBatchAt = 2
+    await gotoRecycle(h)
+    await recycleSelectAll(h)
+    await clickRecycleAction(h, '还原')
+    const failSnap = await waitFor(
+      () => recycleOpSnap(h),
+      (s) => !!s && !!s.fail,
+      '失败停留态出现',
+      20000
+    )
+    hit('V23 失败行显示条目数「100 项还原失败」', failSnap.fail === '100 项还原失败', failSnap.fail ?? '缺')
+    hit('V23 显示第一条失败原因', (failSnap.reason ?? '').includes('云端'), failSnap.reason ?? '缺')
+    hit('V23 按钮变「关闭」、没有取消', !!failSnap.close && !failSnap.cancel, JSON.stringify(failSnap))
+    await h.shot('recycle-progress-fail.png')
+    const toasts = Object.keys(await h.toastMax())
+    hit(
+      'V23 停留态已显示失败汇总，不再补失败 toast',
+      !toasts.some((k) => k.includes('失败') || k.includes('云端')),
+      JSON.stringify(toasts)
+    )
+    await h.page.evaluate(() => document.querySelector('[data-op-close]')?.click())
+    await waitFor(
+      () => recycleOpSnap(h),
+      (s) => s === null,
+      '点「关闭」后弹窗关闭',
+      10000
+    )
+    hit('V23 有失败不报成功提示', !toasts.some((k) => k.includes('已还原')), JSON.stringify(toasts))
+    hit(
+      'V23 失败批的 100 行还在（250 − 首批 100 − 末批 50）',
+      (await recycleRows(h)) === 100,
+      `剩 ${await recycleRows(h)}`
+    )
+  })
+
+  // V25 瞬完（接口零延迟）：弹窗从未出现，照常提示
+  await withRecyclePage('V25', 8, async (h) => {
+    await gotoRecycle(h)
+    await recycleSelectAll(h)
+    await clickRecycleAction(h, '还原')
+    let appeared = false
+    const end = Date.now() + 700
+    while (Date.now() < end) {
+      if (await recycleOpSnap(h)) {
+        appeared = true
+        break
+      }
+      await sleep(40)
+    }
+    hit('V25 瞬完弹窗从未出现', !appeared, appeared ? '弹窗出现过' : '')
+    const t = await recycleToastContaining(h, '已还原 8 项')
+    hit('V25 照常提示「已还原 8 项」', !!t, JSON.stringify(await h.toastMax()))
+    hit('V25 行全部消失', (await recycleRows(h)) === 0, `剩 ${await recycleRows(h)}`)
   })
 
   console.log(`小计 ${total} 项，失败 ${failed} 项`)
@@ -4305,5 +4710,719 @@ export async function runRegressionChecks({ browser, check, errors }) {
   const remote = await remoteSection(browser, check, errors)
   const remoteEntries = await remoteEntriesSection({ browser, check, errors })
   const accountSessions = await accountSessionSection({ browser, check, errors })
-  return { picker, pins, transfers, escStack, upload, sort, views, accounts, remote, remoteEntries, accountSessions }
+  const progress = await progressSection(browser, check, errors)
+  return {
+    picker,
+    pins,
+    transfers,
+    escStack,
+    upload,
+    sort,
+    views,
+    accounts,
+    remote,
+    remoteEntries,
+    accountSessions,
+    progress,
+  }
+}
+
+// ---------- 第十二节：操作进度弹窗 ----------
+// 批量删除 / 移动 / 复制的「操作进度」弹窗（参照资源管理器）：
+// - 操作开始 400ms 后仍在进行才弹（瞬完的操作不闪）；标题「删除 N 项」、计数 k / N、
+//   确定态进度条随完成数推进（单调不减）、单项删掉即从列表消失；
+// - 取消 = 真取消：不再发新请求、在途的等它们结算，已删的保持删除；Esc 同取消；
+// - 有失败项 → 弹窗留在原地显示「N 项删除失败」与第一条原因，单项失败不再逐条 toast；
+// - 移动 / 复制整批一个请求（云端异步拿不到进度）：不确定态进度条 + 「从 … 到 …」，
+//   没有「取消」按钮、Esc 关不掉；复制 409 → 覆盖确认 → 重试的流程保持不变。
+// 手法：拦截 /api/files/delete|move|copy 用可编排的延迟 / 状态码应答；列表用一棵
+// 会随删除缩减的假树应答（删掉的要真的从树里消失，收尾刷新才不会「复活」）。
+// 截图目录可用 OP_SHOT_DIR 覆盖（验收截图集中到指定目录；默认进系统临时目录）。
+const OP_SHOT_DIR = process.env.OP_SHOT_DIR ?? join(tmpdir(), 'cirrus-op-progress')
+const opShot = (name) => {
+  mkdirSync(OP_SHOT_DIR, { recursive: true })
+  return resolve(OP_SHOT_DIR, name)
+}
+const opSeg = (p) => p.split('/').filter(Boolean)
+const opBase = (p) => opSeg(p).pop() ?? ''
+const opParent = (p) => {
+  const s = opSeg(p)
+  s.pop()
+  return '/' + s.join('/')
+}
+// 操作进度节的假目录树（本节私有，删 / 移 / 复各一套）
+const opDir30 = (n) => Array.from({ length: n }, (_, i) => `d${String(i).padStart(2, '0')}.txt`)
+const opDelTree = (n) => ({ '/': { dirs: ['deldir'], files: [] }, '/deldir': { dirs: [], files: opDir30(n) } })
+const opMoveTree = () => ({
+  '/': { dirs: ['dest'], files: ['m1.txt', 'm2.txt'] },
+  '/dest': { dirs: [], files: [] },
+})
+const opCopyTree = () => ({
+  '/': { dirs: ['dest'], files: ['c1.txt'] },
+  '/dest': { dirs: [], files: ['c1.txt'] },
+})
+
+export async function progressSection(browser, check, errors) {
+  console.log('—— 回归：操作进度弹窗 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+
+  // 搭一个可编排的页面：假树 + 删除 / 移动 / 复制接口的延迟与状态码可控
+  async function withProgressPage(tag, tree, run) {
+    await withFreshContext(browser, async (ctx) => {
+      const page = await ctx.newPage()
+      await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+      // 本节会故意让接口回 4xx / 500：这类「资源加载失败」的 console 噪音不进全局失败
+      page.on('pageerror', (err) => {
+        errors.push(`[pageerror][${tag}] ${String(err.message ?? err).slice(0, 200)}`)
+        hit(`${tag}：页面没有未捕获的异常`, false, String(err).slice(0, 160))
+      })
+      page.on('console', (msg) => {
+        if (msg.type() !== 'error') return
+        if (/Failed to load resource.*status of (4\d\d|500)/.test(msg.text())) return
+        errors.push(`[console.error][${tag}] ${msg.text()}`)
+      })
+      await page.evaluateOnNewDocument(PAGE_INJECT)
+      const fs = JSON.parse(JSON.stringify(tree))
+      const calls = { list: [], del: [], move: [], copy: [] }
+      const conf = { delDelay: 200, moveDelay: 0, copyDelay: 0, copyRetryDelay: 0, copyConflict: false, failDel: null }
+      page.setRequestInterception(true)
+      page.on('request', (req) => {
+        const url = new URL(req.url())
+        const p = url.pathname
+        try {
+          if (p === '/api/files/list') {
+            const dir = url.searchParams.get('path') ?? '/'
+            calls.list.push({ path: dir, t: Date.now() })
+            return setTimeout(() => {
+              try {
+                const d = fs[dir]
+                if (!d)
+                  return req.respond({
+                    status: 404,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ code: 'not_found', message: '文件不存在' }),
+                  })
+                const items = [
+                  ...d.dirs.map((name) => ({ name, kind: 'dir', size: 0, modified: '2026-01-01T00:00:00Z' })),
+                  ...d.files.map((name) => ({ name, kind: 'file', size: 12, modified: '2026-01-01T00:00:00Z' })),
+                ]
+                req.respond({
+                  status: 200,
+                  contentType: 'application/json',
+                  body: JSON.stringify({ path: dir, total: items.length, items }),
+                })
+              } catch {
+                /* 页面已离开，响应无人接 */
+              }
+            }, 60)
+          }
+          if (p === '/api/files/delete' && req.method() === 'POST') {
+            let path = ''
+            try {
+              path = JSON.parse(req.postData() ?? '{}').path ?? ''
+            } catch {
+              /* 按「没有路径」处理，由后续断言报告 */
+            }
+            calls.del.push({ path, t: Date.now() })
+            return setTimeout(() => {
+              try {
+                if (conf.failDel && opBase(path) === conf.failDel.name)
+                  return req.respond({
+                    status: conf.failDel.status,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ code: 'server_error', message: conf.failDel.message }),
+                  })
+                // 真的从假树里删掉：收尾的整表刷新才不会把已删项「复活」
+                const dir = fs[opParent(path)]
+                if (dir) dir.files = dir.files.filter((n) => n !== opBase(path))
+                req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
+              } catch {
+                /* 页面已离开 */
+              }
+            }, conf.delDelay)
+          }
+          if (p === '/api/files/move' && req.method() === 'POST') {
+            calls.move.push({ t: Date.now() })
+            return setTimeout(() => {
+              try {
+                req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
+              } catch {
+                /* 页面已离开 */
+              }
+            }, conf.moveDelay)
+          }
+          if (p === '/api/files/copy' && req.method() === 'POST') {
+            let body = {}
+            try {
+              body = JSON.parse(req.postData() ?? '{}')
+            } catch {
+              /* 按「没有清单」处理 */
+            }
+            calls.copy.push({ body, t: Date.now() })
+            const status = body.allow_file_conflict ? 200 : conf.copyConflict ? 409 : 200
+            const delay = body.allow_file_conflict ? conf.copyRetryDelay : conf.copyDelay
+            return setTimeout(() => {
+              try {
+                req.respond({
+                  status,
+                  contentType: 'application/json',
+                  body: JSON.stringify(
+                    status === 409 ? { code: 'conflict', message: '目标存在同名文件' } : { ok: true }
+                  ),
+                })
+              } catch {
+                /* 页面已离开 */
+              }
+            }, delay)
+          }
+          if (p === '/api/transfers')
+            return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
+        } catch {
+          /* 页面已离开 */
+        }
+        return req.continue()
+      })
+
+      const h = {
+        page,
+        fs,
+        calls,
+        conf,
+        toastMax: () => page.evaluate(() => window.__toastMax),
+        shot: (name) => page.screenshot({ path: opShot(name) }).catch(() => {}),
+      }
+      try {
+        await run(h)
+      } catch (e) {
+        hit(`${tag}：脚本执行中断`, false, String(e).slice(0, 300))
+        await h.shot(`op-progress-${tag}-error.png`)
+      }
+    })
+  }
+
+  // 打开首页等首屏稳定；enterDir 在页内双击进入目录（不重新加载页面——剪贴板是会话内的）
+  async function gotoDir(h, dir) {
+    const page = h.page
+    await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 90000 })
+    await page.waitForFunction(() => document.querySelectorAll('[data-file-item]').length > 0, { timeout: 60000 })
+    const end = Date.now() + 10000
+    while (Date.now() < end && !h.calls.list.some((r) => r.path === dir)) await sleep(50)
+    await sleep(350)
+  }
+  async function enterDir(h, dir, name) {
+    await h.page.evaluate((n) => {
+      document.querySelector(`[data-file-item="${n}"]`)?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    }, name)
+    const end = Date.now() + 10000
+    while (Date.now() < end && !h.calls.list.some((r) => r.path === dir)) await sleep(50)
+    await sleep(350)
+  }
+
+  // 聚焦窗格根（快捷键生效的前提）；随后 Ctrl+A 全选 / Delete 删除 / Ctrl+X 剪切 / Ctrl+V 粘贴
+  async function focusPane(h) {
+    await h.page.evaluate(() => {
+      const root = document.querySelector('[data-pane-root]')
+      root?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      root?.focus()
+    })
+    await sleep(80)
+  }
+  async function key(h, mod, k) {
+    if (mod) await h.page.keyboard.down(mod)
+    await h.page.keyboard.press(k)
+    if (mod) await h.page.keyboard.up(mod)
+  }
+  const itemCount = (h) => h.page.evaluate(() => document.querySelectorAll('[data-file-item]').length)
+
+  // 操作进度弹窗的快照（不存在 = null）
+  const opSnap = (h) =>
+    h.page.evaluate(() => {
+      const root = document.querySelector('[data-op-progress]')
+      if (!root) return null
+      const fill = document.querySelector('[data-op-fill]')
+      const count = document.querySelector('[data-op-count]')
+      const titleEl = root.closest('.cirrus-glass-strong')?.querySelector('h2')
+      return {
+        title: titleEl?.textContent.trim() ?? '',
+        count: count?.textContent.trim() ?? null,
+        width: fill ? parseFloat(fill.style.width) : null,
+        indet: !!document.querySelector('.op-indet'),
+        cancel: !!document.querySelector('[data-op-cancel]'),
+        close: !!document.querySelector('[data-op-close]'),
+        fail: document.querySelector('[data-op-fail]')?.textContent.trim() ?? null,
+        reason: document.querySelector('[data-op-fail-reason]')?.textContent.trim() ?? null,
+        fromto: document.querySelector('[data-op-fromto]')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
+      }
+    })
+  // 等包含子串的第一条 toast（PAGE_INJECT 记录每条文案出现过的最大同时条数）
+  async function toastContaining(h, sub, timeout = 8000) {
+    const end = Date.now() + timeout
+    while (Date.now() < end) {
+      const m = await h.toastMax()
+      const key = Object.keys(m).find((k) => k.includes(sub))
+      if (key) return { key, max: m[key] }
+      await sleep(80)
+    }
+    return null
+  }
+
+  // P1 删除 30 项：标题 / 计数递增 / 进度条与列表单调 / 自动关闭 / 成功提示
+  await withProgressPage('P1', opDelTree(30), async (h) => {
+    await gotoDir(h, '/')
+    await enterDir(h, '/deldir', 'deldir')
+    await focusPane(h)
+    await key(h, 'Control', 'a')
+    await key(h, null, 'Delete')
+    await sleep(200)
+    // 确认框点「删除」（弹窗容器里的按钮；命令栏同名按钮不在 .cirrus-glass-strong 里）
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '删除' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '删除'
+      )
+      b?.click()
+    })
+    const snap = await waitFor(
+      () => opSnap(h),
+      (s) => !!s,
+      '操作进度弹窗出现',
+      10000
+    )
+    hit('P1 弹窗标题「删除 30 项」', snap.title === '删除 30 项', snap.title)
+    hit('P1 可取消（有取消按钮、无关闭）', snap.cancel && !snap.close, JSON.stringify(snap))
+    // 采样到弹窗关闭：计数递增、进度条与列表项单调（到过某个值就不回落）
+    let okMono = true
+    let grew = false
+    let lastK = 0
+    let lastWidth = 0
+    let lastItems = 30
+    let shot = false
+    const end = Date.now() + 20000
+    while (Date.now() < end) {
+      const s = await opSnap(h)
+      if (!s) break
+      const k = s.count ? parseInt(s.count, 10) : 0
+      const w = s.width ?? 0
+      const items = await itemCount(h)
+      if (w < lastWidth - 0.01 || k < lastK || items > lastItems) okMono = false
+      if (k > lastK) grew = true
+      lastK = k
+      lastWidth = w
+      lastItems = items
+      if (!shot && k >= 6 && k <= 24) {
+        shot = true
+        await h.shot('op-progress-delete.png')
+      }
+      await sleep(70)
+    }
+    hit(
+      'P1 计数递增、进度条与列表项单调不减',
+      okMono && grew && lastK >= 1 && lastK <= 30,
+      `末次 k=${lastK} 宽=${lastWidth}% 列表=${lastItems}`
+    )
+    hit('P1 删除进行中列表项逐渐消失（截到中途）', shot, shot ? '已截' : '没截到')
+    await waitFor(
+      () => opSnap(h),
+      (s) => s === null,
+      '结束后弹窗自动关闭',
+      10000
+    )
+    const t = await toastContaining(h, '已删除 30 项')
+    hit('P1 结束提示「已删除 30 项」', !!t, JSON.stringify(await h.toastMax()))
+    hit('P1 结束后列表清空', (await itemCount(h)) === 0, `剩 ${await itemCount(h)} 项`)
+  })
+
+  // P2 点「取消」：弹窗立刻关（不等在途请求）、不再发新请求、在途的照常结算、提示含「已取消」、剩余项还在
+  await withProgressPage('P2', opDelTree(30), async (h) => {
+    // 每个请求 1200ms：第一批 8 个在 1200ms 时结算，worker 随即发出第二批 8 个——
+    // 此时点「取消」，在途的 8 个还要约 1200ms 才结算，正好用来验「立刻关窗」
+    h.conf.delDelay = 1200
+    await gotoDir(h, '/')
+    await enterDir(h, '/deldir', 'deldir')
+    await focusPane(h)
+    await key(h, 'Control', 'a')
+    await key(h, null, 'Delete')
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '删除' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '删除'
+      )
+      b?.click()
+    })
+    await waitFor(
+      () => opSnap(h),
+      (s) => !!s && parseInt(s.count ?? '0', 10) >= 4,
+      '进行到至少 4 项',
+      15000
+    )
+    await h.page.evaluate(() => document.querySelector('[data-op-cancel]')?.click())
+    // 取消 = 立刻关窗：不等在途的第二批 8 个（此刻它们才发出）
+    await sleep(300)
+    const goneAt = (await opSnap(h)) === null
+    hit('P2 点「取消」后弹窗立刻关闭（不等在途请求）', goneAt, goneAt ? '' : '300ms 后弹窗还在')
+    const after = h.calls.del.length
+    await sleep(600)
+    const later = h.calls.del.length
+    hit('P2 取消后删除请求数不再增长', after === later && after < 30, `取消后 ${after} → 0.9s 后 ${later} / 30`)
+    // 在途的 8 个照常结算并计入：提示是「已删除 16 项，已取消」
+    const t = await toastContaining(h, '已删除 16 项，已取消', 15000)
+    hit('P2 在途的 8 个照常结算，提示「已删除 16 项，已取消」', !!t, JSON.stringify(await h.toastMax()))
+    const items = await itemCount(h)
+    const left = h.fs['/deldir'].files.length
+    hit(
+      'P2 剩余项还在（列表与假树一致、非全删）',
+      items === left && left > 0 && left < 30,
+      `列表 ${items} / 树 ${left}`
+    )
+  })
+
+  // P3 进行到一半按 Esc = 取消（若 Esc 只是关弹窗不取消，删除会继续跑完全部 → 树被删光）
+  await withProgressPage('P3', opDelTree(30), async (h) => {
+    h.conf.delDelay = 220
+    await gotoDir(h, '/')
+    await enterDir(h, '/deldir', 'deldir')
+    await focusPane(h)
+    await key(h, 'Control', 'a')
+    await key(h, null, 'Delete')
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '删除' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '删除'
+      )
+      b?.click()
+    })
+    await waitFor(
+      () => opSnap(h),
+      (s) => !!s && parseInt(s.count ?? '0', 10) >= 4,
+      '进行到至少 4 项',
+      15000
+    )
+    await h.page.keyboard.press('Escape')
+    await sleep(700)
+    const after = h.calls.del.length
+    await sleep(600)
+    const later = h.calls.del.length
+    hit('P3 Esc 后删除请求数不再增长', after === later && after < 30, `Esc 后 ${after} → 1.3s 后 ${later} / 30`)
+    await waitFor(
+      () => opSnap(h),
+      (s) => s === null,
+      'Esc 取消后弹窗关闭',
+      10000
+    )
+    const t = await toastContaining(h, '已取消')
+    hit('P3 提示含「已取消」', !!t, JSON.stringify(await h.toastMax()))
+    const left = h.fs['/deldir'].files.length
+    hit('P3 剩余项还在（删除确实停了）', left > 0 && left < 30, `树剩 ${left}`)
+  })
+
+  // P4 快速删除（400ms 内结束）：弹窗从未出现，照常提示成功
+  await withProgressPage('P4', opDelTree(8), async (h) => {
+    h.conf.delDelay = 0
+    await gotoDir(h, '/')
+    await enterDir(h, '/deldir', 'deldir')
+    await focusPane(h)
+    await key(h, 'Control', 'a')
+    await key(h, null, 'Delete')
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '删除' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '删除'
+      )
+      b?.click()
+    })
+    let appeared = false
+    const end = Date.now() + 700
+    while (Date.now() < end) {
+      if (await opSnap(h)) {
+        appeared = true
+        break
+      }
+      await sleep(40)
+    }
+    hit('P4 快速删除弹窗从未出现', !appeared, appeared ? '弹窗出现过' : '')
+    const t = await toastContaining(h, '已删除 8 项')
+    hit('P4 照常提示「已删除 8 项」', !!t, JSON.stringify(await h.toastMax()))
+    hit('P4 列表清空', (await itemCount(h)) === 0, `剩 ${await itemCount(h)} 项`)
+  })
+
+  // P4b 单项删除、接口 1000ms：单项的阈值是 2 秒——真机上单个删除请求 0.6~1.4 秒，
+  // 「0 / 1 项」的进度条没有信息量，弹半秒就关像闪烁；1 秒的请求不弹窗，照常提示
+  await withProgressPage('P4b', opDelTree(1), async (h) => {
+    h.conf.delDelay = 1000
+    await gotoDir(h, '/')
+    await enterDir(h, '/deldir', 'deldir')
+    await focusPane(h)
+    await key(h, 'Control', 'a')
+    await key(h, null, 'Delete')
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '删除' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '删除'
+      )
+      b?.click()
+    })
+    let appeared = false
+    const end = Date.now() + 1700
+    while (Date.now() < end) {
+      if (await opSnap(h)) {
+        appeared = true
+        break
+      }
+      await sleep(40)
+    }
+    hit('P4b 单项删除（1 秒的请求）弹窗从未出现', !appeared, appeared ? '弹窗出现过' : '')
+    const t = await toastContaining(h, '已删除')
+    hit('P4b 照常提示「已删除」', !!t, JSON.stringify(await h.toastMax()))
+    hit('P4b 列表清空', (await itemCount(h)) === 0, `剩 ${await itemCount(h)} 项`)
+  })
+
+  // P5 移动：不确定态 + 「从 … 到 …」、无取消按钮、Esc 关不掉、请求返回后关闭
+  await withProgressPage('P5', opMoveTree(), async (h) => {
+    // 延迟给足：Esc 关不掉的断言要在请求还在途时做完
+    h.conf.moveDelay = 2500
+    await gotoDir(h, '/')
+    // 单击 m1 + shift 单击 m2 → 选中两个文件（目录 dest 在列表前面，不选它才能剪出目录）
+    await h.page.evaluate(() =>
+      document.querySelector('[data-file-item="m1.txt"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    )
+    await sleep(80)
+    await h.page.evaluate(() =>
+      document
+        .querySelector('[data-file-item="m2.txt"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    )
+    await sleep(120)
+    await focusPane(h)
+    await key(h, 'Control', 'x')
+    await sleep(150)
+    await enterDir(h, '/dest', 'dest')
+    await focusPane(h)
+    await key(h, 'Control', 'v')
+    const snap = await waitFor(
+      () => opSnap(h),
+      (s) => !!s,
+      '移动的进度弹窗出现',
+      15000
+    )
+    hit('P5 标题「移动 2 项」', snap.title === '移动 2 项', snap.title)
+    hit('P5 「从 / 到 /dest」一行', snap.fromto === '从 / 到 /dest', snap.fromto ?? '缺')
+    hit('P5 不确定态进度条（无确定填充）', snap.indet && snap.width === null, JSON.stringify(snap))
+    hit('P5 没有取消 / 关闭按钮', !snap.cancel && !snap.close, JSON.stringify(snap))
+    await h.shot('op-progress-move.png')
+    await h.page.keyboard.press('Escape')
+    await sleep(300)
+    hit('P5 Esc 关不掉', !!(await opSnap(h)), (await opSnap(h)) ? '还在' : '被关掉了')
+    await waitFor(
+      () => opSnap(h),
+      (s) => s === null,
+      '移动返回后弹窗关闭',
+      10000
+    )
+    const t = await toastContaining(h, '已移动 2 项')
+    hit('P5 完成提示「已移动 2 项」', !!t, JSON.stringify(await h.toastMax()))
+    hit('P5 只发了一个移动请求', h.calls.move.length === 1, `发了 ${h.calls.move.length} 个`)
+  })
+
+  // P6 一项返回 500：弹窗留在原地显示失败数与原因、按钮变「关闭」、不逐条弹 toast
+  await withProgressPage('P6', opDelTree(12), async (h) => {
+    h.conf.delDelay = 260
+    h.conf.failDel = { name: 'd05.txt', status: 500, message: '云端暂时不可用，请稍后再试' }
+    await gotoDir(h, '/')
+    await enterDir(h, '/deldir', 'deldir')
+    await focusPane(h)
+    await key(h, 'Control', 'a')
+    await key(h, null, 'Delete')
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '删除' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '删除'
+      )
+      b?.click()
+    })
+    const failSnap = await waitFor(
+      () => opSnap(h),
+      (s) => !!s && !!s.fail,
+      '失败停留态出现',
+      20000
+    )
+    hit('P6 失败行「1 项删除失败」', failSnap.fail === '1 项删除失败', failSnap.fail ?? '缺')
+    hit('P6 显示第一条失败原因', (failSnap.reason ?? '').includes('云端'), failSnap.reason ?? '缺')
+    hit('P6 按钮变「关闭」、没有取消', !!failSnap.close && !failSnap.cancel, JSON.stringify(failSnap))
+    await h.shot('op-progress-fail.png')
+    const errToasts = Object.keys(await h.toastMax()).filter((k) => k.includes('失败'))
+    hit('P6 单项失败不逐条弹 toast', errToasts.length === 0, JSON.stringify(errToasts))
+    // 失败停留态下 Esc = 关闭（走 dismiss，不是取消）：弹窗消失，且收尾照常进行——
+    // 走错分支就是「弹窗等关闭、批量等 dismiss」互相等死，后面的列表断言会超时
+    await h.page.keyboard.press('Escape')
+    await waitFor(
+      () => opSnap(h),
+      (s) => s === null,
+      '失败停留态按 Esc 后弹窗关闭',
+      10000
+    )
+    // 11 项删除成功、只有失败的 d05.txt 留下（收尾刷新按假树重列）
+    const left = await h.page.evaluate(() =>
+      [...document.querySelectorAll('[data-file-item]')].map((el) => el.getAttribute('data-file-item')).join(',')
+    )
+    hit('P6 未删的项保留（只剩失败的 d05.txt）', left === 'd05.txt', `剩 ${left}`)
+  })
+
+  // P7 复制 409 → 覆盖确认 → 重试（流程保持不变；重试带 allow_file_conflict）
+  await withProgressPage('P7', opCopyTree(), async (h) => {
+    // 延迟给足：Esc 关不掉的断言要在请求还在途时做完
+    h.conf.copyDelay = 2500
+    h.conf.copyConflict = true
+    await gotoDir(h, '/')
+    await h.page.evaluate(() =>
+      document.querySelector('[data-file-item="c1.txt"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    )
+    await sleep(120)
+    await focusPane(h)
+    await key(h, 'Control', 'c')
+    await sleep(150)
+    await enterDir(h, '/dest', 'dest')
+    await focusPane(h)
+    await key(h, 'Control', 'v')
+    const snap = await waitFor(
+      () => opSnap(h),
+      (s) => !!s,
+      '复制的进度弹窗出现',
+      15000
+    )
+    hit('P7 标题「复制 1 项」', snap.title === '复制 1 项', snap.title)
+    hit(
+      'P7 「从 / 到 /dest」+ 不确定态 + 无取消',
+      snap.fromto === '从 / 到 /dest' && snap.indet && !snap.cancel,
+      JSON.stringify(snap)
+    )
+    await h.page.keyboard.press('Escape')
+    await sleep(300)
+    hit('P7 Esc 关不掉', !!(await opSnap(h)), (await opSnap(h)) ? '还在' : '被关掉了')
+    await waitFor(
+      () => opSnap(h),
+      (s) => s === null,
+      '409 后进度弹窗关闭',
+      10000
+    )
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '覆盖复制' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    // 覆盖确认后的重试同样有进度弹窗（与首次请求同一套），不是确认框一关就没了反馈
+    h.conf.copyRetryDelay = 2500
+    await h.page.evaluate(() => {
+      const b = [...document.querySelectorAll('.cirrus-glass-strong button')].find(
+        (x) => x.textContent.trim() === '覆盖复制'
+      )
+      b?.click()
+    })
+    const retry = await waitFor(
+      () => opSnap(h),
+      (s) => !!s,
+      '重试的进度弹窗出现',
+      10000
+    )
+    hit(
+      'P7 覆盖重试也有进度弹窗「复制 1 项」（不确定态、无取消）',
+      retry.title === '复制 1 项' && retry.indet && !retry.cancel,
+      JSON.stringify(retry)
+    )
+    await waitFor(
+      () => opSnap(h),
+      (s) => s === null,
+      '重试返回后弹窗关闭',
+      10000
+    )
+    hit(
+      'P7 重试带 allow_file_conflict（共 2 次请求）',
+      h.calls.copy.length === 2 && h.calls.copy[1].body.allow_file_conflict === true,
+      JSON.stringify(h.calls.copy.map((c) => c.body))
+    )
+    // 复制成功的 toast 是「已复制」（单项不带数量），与 Ctrl+C 时的「已复制 1 项」可区分
+    const m = await h.toastMax()
+    hit('P7 覆盖复制成功提示「已复制」', (m['已复制'] ?? 0) >= 1, JSON.stringify(Object.keys(m)))
+  })
+
+  // P8 复制 409 → 覆盖确认框被 Esc 取消：确认框关闭、不发重试、不提示。
+  // 这条收尾（dialogs.ts 里盯「这一层还在不在栈里」的 watch）此前对不上栈里的请求、从未生效，
+  // 是 dialogs.open 改 markRaw 之后才第一次工作的——这里是它的行为保护，不是缺陷探测
+  //（取消后的可见表现本来就与「收尾没跑」一样，差别只在那次复制是否永远挂着）。
+  await withProgressPage('P8', opCopyTree(), async (h) => {
+    h.conf.copyConflict = true
+    await gotoDir(h, '/')
+    await h.page.evaluate(() =>
+      document.querySelector('[data-file-item="c1.txt"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    )
+    await sleep(120)
+    await focusPane(h)
+    await key(h, 'Control', 'c')
+    await sleep(150)
+    await enterDir(h, '/dest', 'dest')
+    await focusPane(h)
+    await key(h, 'Control', 'v')
+    await h.page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('.cirrus-glass-strong button')].some(
+          (b) => b.textContent.trim() === '覆盖复制' && !b.disabled
+        ),
+      { timeout: 10000 }
+    )
+    await h.page.keyboard.press('Escape')
+    await sleep(600)
+    const stillConfirm = await h.page.evaluate(() =>
+      [...document.querySelectorAll('.cirrus-glass-strong button')].some((b) => b.textContent.trim() === '覆盖复制')
+    )
+    hit('P8 Esc 后覆盖确认框关闭', !stillConfirm, stillConfirm ? '还在' : '')
+    hit('P8 Esc 取消后没有发重试请求', h.calls.copy.length === 1, `共 ${h.calls.copy.length} 次`)
+    const m = await h.toastMax()
+    hit('P8 Esc 取消后没有成功提示「已复制」', !m['已复制'], JSON.stringify(Object.keys(m)))
+  })
+
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
 }

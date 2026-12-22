@@ -373,6 +373,7 @@ results.accountChecks = regression.accounts
 results.remoteChecks = regression.remote
 results.remoteEntryChecks = regression.remoteEntries
 results.accountSessionChecks = regression.accountSessions
+results.progressChecks = regression.progress
 
 await browser.close()
 
@@ -435,5 +436,6 @@ const failed =
   results.accountChecks.failed > 0 ||
   results.remoteChecks.failed > 0 ||
   results.remoteEntryChecks.failed > 0 ||
-  results.accountSessionChecks.failed > 0
+  results.accountSessionChecks.failed > 0 ||
+  results.progressChecks.failed > 0
 process.exit(failed ? 1 : 0)

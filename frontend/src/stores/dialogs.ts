@@ -67,8 +67,48 @@ export interface AccountRequest {
   saved: () => Promise<void> | void
 }
 
+/** 「操作进度」弹窗的实时状态：由 operationProgress composable 持有并更新，弹窗组件只读渲染 */
+export interface OperationProgressState {
+  /** 操作名（「删除」「移动」…）：标题「删除 3 项」与失败行「N 项删除失败」共用 */
+  action: string
+  /** 总项数（标题与计数分母） */
+  total: number
+  /** 进度条不确定态（整批一个请求、进度无法按项推进时，如移动 / 复制）；此时不显示计数 */
+  indeterminate: boolean
+  /** 「从 … 到 …」小字（移动 / 复制） */
+  from?: string
+  to?: string
+  /** 可取消：显示「取消」按钮，Esc / 关闭 = 取消；不可取消时没有按钮、也关不掉 */
+  cancellable: boolean
+  /** 已完成项数（不确定态不显示） */
+  done: number
+  /** 用户已取消：「取消」按钮隐藏，在途请求结算后弹窗自动关闭 */
+  cancelled: boolean
+  /** > 0 = 失败停留态：弹窗留在原地，显示失败数与第一条原因，按钮变「关闭」 */
+  failedCount: number
+  /** 第一条失败原因 */
+  failMessage: string
+}
+
+/** 「操作进度」弹窗请求：状态对象由发起方（operationProgress）持有，组件只回调意图 */
+export interface OperationProgressRequest {
+  kind: 'progress'
+  state: OperationProgressState
+  /** 用户取消（取消按钮 / Esc / 点背景） */
+  cancel: () => void
+  /** 失败停留态下用户点「关闭」 */
+  dismiss: () => void
+}
+
 export type DialogRequest =
-  PromptRequest | ConfirmRequest | PickerRequest | PreviewRequest | UploadLocalRequest | PropsRequest | AccountRequest
+  | PromptRequest
+  | ConfirmRequest
+  | PickerRequest
+  | PreviewRequest
+  | UploadLocalRequest
+  | PropsRequest
+  | AccountRequest
+  | OperationProgressRequest
 
 /** 栈条目：带自增 id 供叠放渲染时做 key（弹窗栈后开在上，Esc 只关栈顶） */
 interface DialogEntry {

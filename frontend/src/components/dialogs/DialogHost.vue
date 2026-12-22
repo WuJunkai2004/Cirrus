@@ -2,6 +2,7 @@
 import { useDialogsStore } from '../../stores/dialogs'
 import AccountDialog from './AccountDialog.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
+import OperationProgressDialog from './OperationProgressDialog.vue'
 import PickerDialog from './PickerDialog.vue'
 import PreviewModal from './PreviewModal.vue'
 import PromptDialog from './PromptDialog.vue'
@@ -21,5 +22,6 @@ const dialogs = useDialogsStore()
     <PropsDialog v-else-if="entry.req.kind === 'props'" :req="entry.req" />
     <UploadLocalDialog v-else-if="entry.req.kind === 'uploadLocal'" :req="entry.req" />
     <AccountDialog v-else-if="entry.req.kind === 'account'" :req="entry.req" />
+    <OperationProgressDialog v-else-if="entry.req.kind === 'progress'" :req="entry.req" />
   </template>
 </template>
