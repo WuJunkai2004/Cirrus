@@ -2,7 +2,9 @@
 // 写操作只落在专用测试目录里的自建临时目录 /cirrus-test/cirrus-refresh-<随机>/（两个小文件；专用测试目录
 // 没有就建一个）；结束后删除该临时目录，
 // 并在回收站里按「id + 完整名字」双重匹配把自己的条目彻底删除。绝不清空回收站、不做模糊批删。
-// 覆盖两个入口：合成粘贴（multipart）与本机路径上传（直接打开确认弹窗，不碰系统选择器）。
+// 覆盖两个入口：合成粘贴（multipart，两步：先 begin 登记带 sha256 再流式发数据）与本机路径上传（直接打开
+// 确认弹窗，不碰系统选择器，不经 begin）。A 的样本是每次运行都唯一的随机字节：固定全零样本会命中云端
+// 秒传，「请求返回→云端完成」的观察窗口塌掉，完成前的几条负向断言就没有非空窗口可看。
 // 断言的是时机：云端上传完成之前没有提示也没有刷新；完成之后自动重新请求目录、文件出现在
 // 视图里，且只刷新一次、传输列表里只有一行。
 // 前置：调试服务运行在 13900 且已登录（debug 构建直接读磁盘上的 dist，改完前端构建即可）。
@@ -100,9 +102,19 @@ try {
 
   const listReq = [] // 当前目录的列表请求时间
   const uploadResp = [] // 上传接口的响应时间
+  const beginReqs = [] // 登记请求（POST /api/upload/begin）的清单
   page.on('request', (req) => {
     const u = new URL(req.url())
     if (u.pathname === '/api/files/list' && (u.searchParams.get('path') ?? '/') === TMP) listReq.push(Date.now())
+    if (req.method() === 'POST' && u.pathname === '/api/upload/begin') {
+      let files = null
+      try {
+        files = JSON.parse(req.postData() ?? 'null')?.files ?? null
+      } catch {
+        /* 形状不对就留 null */
+      }
+      beginReqs.push({ t: Date.now(), files })
+    }
   })
   page.on('response', (res) => {
     const p = new URL(res.url()).pathname
@@ -151,7 +163,7 @@ try {
       const tr = pinia._s.get('transfer')
       const rows = tr.tasks
         .filter((t) => t.name === n)
-        .map((r) => ({ id: r.id, status: r.status, done: r.done, failed: r.failed }))
+        .map((r) => ({ id: r.id, status: r.status, done: r.done, failed: r.failed, note: r.note ?? null }))
       const root = document.querySelector('[data-pane-root]')
       return {
         rows,
@@ -188,6 +200,9 @@ try {
     }
     const p = await probe(name)
     const resp = uploadResp.find((r) => r.t >= t0) ?? null
+    const begin = beginReqs.find((r) => r.t >= t0) ?? null
+    // 备注从最新一轮的终态行取（终态事件先到、note 可能随后才补上）
+    const fin = p.rows.find((r) => r.done || r.failed) ?? p.rows[0] ?? null
     // 交接发生在响应到达的那一刻：之后就不该再有本地行（留 300ms 余量给轮询粒度）
     const localAfterResp = resp ? (await probe(name)).localRows : 0
     const before = listReq.filter((t) => t > settle && (tDone === null || t < tDone)).length
@@ -206,14 +221,19 @@ try {
       rowCount: [...rowCount],
       localAfterResp,
       rows: p.rows,
+      begin,
+      note: fin?.note ?? null,
     }
   }
 
   const report = (tag, s) => {
     const f = (a, b) => (a === null || b === undefined || b === null ? '-' : `${((b - a) / 1000).toFixed(2)}s`)
+    const sha = s.begin?.files?.[0]?.sha256
+    const shaTxt = s.begin === null ? '无（没有 begin 请求）' : sha ? `有 ${sha}` : '无'
     console.log(
       `  [${tag}] 请求返回→云端完成 ${f(s.resp?.t ?? null, s.tDone)}；云端完成→提示 ${f(s.tDone, s.toasts.find((x) => /上传完成|上传失败/.test(x.text))?.t ?? null)}；` +
-        `云端完成→目录重新请求 ${f(s.tDone, s.after[0] ?? null)}；云端完成→文件出现在视图 ${f(s.tDone, s.tVisible)}`
+        `云端完成→目录重新请求 ${f(s.tDone, s.after[0] ?? null)}；云端完成→文件出现在视图 ${f(s.tDone, s.tVisible)}；` +
+        `登记 sha256=${shaTxt}；备注=${s.note ?? '-'}`
     )
   }
 
@@ -225,12 +245,23 @@ try {
       root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
       root.focus()
       const dt = new DataTransfer()
-      dt.items.add(new File([new ArrayBuffer(3 * 1024 * 1024)], n, { type: 'application/octet-stream' }))
+      // 随机字节：固定全零样本会被云端按哈希秒传，观察窗口塌掉。crypto.getRandomValues 单次最多 65536 字节
+      const buf = new Uint8Array(3 * 1024 * 1024)
+      for (let i = 0; i < buf.length; i += 65536) {
+        crypto.getRandomValues(buf.subarray(i, Math.min(i + 65536, buf.length)))
+      }
+      dt.items.add(new File([buf], n, { type: 'application/octet-stream' }))
       root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
     }, PASTE_NAME)
   )
   report('A', A)
   check('A 上传接口返回 200', A.resp?.status === 200, JSON.stringify(A.resp ?? null))
+  const aSha = A.begin?.files?.find((f) => f && typeof f.sha256 === 'string')?.sha256
+  check(
+    'A 登记请求带 64 位十六进制的 sha256',
+    /^[0-9a-f]{64}$/.test(aSha ?? ''),
+    JSON.stringify(A.begin?.files ?? null)
+  )
   check('A 云端任务成功结束', A.final?.done === true && A.final.status === 'finished', JSON.stringify(A.final))
   check(
     'A 一次上传在传输列表里始终只有一行',

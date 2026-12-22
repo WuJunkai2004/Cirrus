@@ -33,12 +33,19 @@ function failure(status: number, message: string): UploadFailure {
 }
 
 /**
- * 登记一次浏览器上传（第一步）：交清单（相对路径 + 大小），后端对着云端预检——
+ * 登记一次浏览器上传（第一步）：交清单（相对路径 + 大小 + 可选 sha256），后端对着云端预检——
  * 同名同大小的跳过（中断后重新拖入即续传），同名不同大小的 409——并建好任务。
+ * sha256 是浏览器流式算好的文件哈希（hashEntries）：带了的条目后端直接把数据流传上云端、
+ * 不落盘，云端还能按哈希秒传；缺了的条目（算不出来 / 被取消）后端退回落盘路径。
  * 不经 http：409 交给调用方走「覆盖」交互，404（旧后端没有这个接口）由调用方退回
  * 一次请求整批上传的老流程，都不该弹全局提示。
  */
-export async function beginUpload(remoteDir: string, entries: UploadEntry[], force: boolean): Promise<UploadPlan> {
+export async function beginUpload(
+  remoteDir: string,
+  entries: UploadEntry[],
+  force: boolean,
+  sha256?: Map<string, string>
+): Promise<UploadPlan> {
   let res: Response
   try {
     res = await fetch('/api/upload/begin', {
@@ -47,7 +54,15 @@ export async function beginUpload(remoteDir: string, entries: UploadEntry[], for
       body: JSON.stringify({
         path: remoteDir,
         force,
-        files: entries.map((e) => ({ name: relPathOf(e), size: e.file.size })),
+        files: entries.map((e) => {
+          const item: { name: string; size: number; sha256?: string } = {
+            name: relPathOf(e),
+            size: e.file.size,
+          }
+          const hash = sha256?.get(relPathOf(e))
+          if (hash) item.sha256 = hash
+          return item
+        }),
       }),
     })
   } catch {

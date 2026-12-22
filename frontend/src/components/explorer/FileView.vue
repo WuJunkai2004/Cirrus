@@ -38,6 +38,7 @@ import { useSessionStore } from '../../stores/session'
 import { useTabsStore, type FileViewState } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
+import { hashEntries } from '../../utils/hashPool'
 import {
   collectDroppedFiles,
   dragHasFiles,
@@ -776,18 +777,38 @@ function uploadName(list: UploadEntry[]): string {
 async function startUpload(raw: UploadEntry[], force: boolean) {
   const list = uniqueEntries(raw)
   if (!list.length) return
-  // 事件通道在线：先登记（预检 + 续传判定），再流式发数据。行在拖入当下就建出来
-  //（登记要列云端目录，文件夹大时要几秒，不能这几秒里什么反馈都没有），登记响应一到
-  // 就并进后端任务，之后进度按云端确认的字节走。
+  // 事件通道在线：先算哈希、再登记（预检 + 续传判定），然后流式发数据。行在拖入当下就
+  // 建出来（哈希和登记都要时间，不能这段时间里什么反馈都没有），登记响应一到就并进后端
+  // 任务，之后进度按云端确认的字节走。
   // 通道离线、或后端还没有登记接口（404）：退回老流程。
   if (transfer.sseState === 'open') {
     const rowId = transfer.addLocalUpload(
       uploadName(list),
       list.reduce((s, e) => s + e.file.size, 0)
     )
+    // 浏览器先把每个文件的 SHA-256 流式算好（Worker 后台分块算，不占主线程、内存只跟
+    // 分块有关），进度打在本地行上；这期间可以取消这一行。个别文件算不出来就省略它的
+    // 哈希，后端对它退回落盘路径。
+    const job = hashEntries(
+      list.map((e) => ({ key: relPathOf(e), file: e.file })),
+      (done) => transfer.updateLocalUpload(rowId, done)
+    )
+    transfer.registerHashingCancel(rowId, job.cancel)
+    let hashes: Map<string, string>
+    try {
+      const out = await job.result
+      if (out.cancelled) {
+        // 用户取消：行已被标成已取消，槽位作废，不发登记
+        transfer.releaseUploadSlot(rowId)
+        return
+      }
+      hashes = out.hashes
+    } finally {
+      transfer.disposeHashingCancel(rowId)
+    }
     let plan: UploadPlan
     try {
-      plan = await beginUpload(props.state.path, list, force)
+      plan = await beginUpload(props.state.path, list, force, hashes)
     } catch (e) {
       transfer.dropLocalUpload(rowId)
       if (e instanceof ApiError && e.status === 404) return startUploadLegacy(list, force)

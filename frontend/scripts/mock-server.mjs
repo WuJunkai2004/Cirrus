@@ -937,7 +937,8 @@ const server = createServer(async (req, res) => {
 
     // ---------- upload ----------
     if (p === '/api/upload/begin' && req.method === 'POST') {
-      // 上传登记：预检不模拟（不跳过、不冲突），只建任务；数据请求带 ?task= 时沿用同一个任务
+      // 上传登记：预检不模拟（不跳过、不冲突），只建任务；数据请求带 ?task= 时沿用同一个任务。
+      // 清单条目可带 sha256（浏览器流式算好的文件哈希，后端据此直接流传 / 秒传）：mock 不校验哈希
       const body = await readJson()
       const files = (Array.isArray(body.files) ? body.files : []).filter((f) => typeof f?.name === 'string')
       if (!files.length) return bad(res, 400, '清单里没有文件')

@@ -17,6 +17,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@vueuse/core": "^15.1.0",
     "daisyui": "^5.8.3",
+    "hash-wasm": "^4.13.0",
     "lucide-vue-next": "^1.0.0",
     "pinia": "^4.1.0",
     "tailwindcss": "^4.3.5",

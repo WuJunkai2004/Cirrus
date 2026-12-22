@@ -31,6 +31,8 @@ const OUTCOME_DELAY = 500
 const SLOT_TTL = 60_000
 /** 上传数据流断了之后，给后端多久自行把任务收尾（它要把已落盘的文件传完） */
 const BROKEN_GRACE = 30_000
+/** 正在算哈希的上传行 → 停止计算的函数（用户取消这一行时调用；后端还不认识这个 id） */
+const hashingCancels = new Map<string, () => void>()
 
 function pruneSlots() {
   const cutoff = Date.now() - SLOT_TTL
@@ -240,6 +242,20 @@ export const useTransferStore = defineStore('transfer', {
     // ---------- 任务操作 ----------
     async cancelTask(taskId: string) {
       const toast = useToastStore()
+      // 还在算哈希的本地行：直接停计算、不发登记（后端不认识 local- id，调接口没有意义）
+      const hashing = hashingCancels.get(taskId)
+      if (hashing) {
+        hashingCancels.delete(taskId)
+        hashing()
+        const t = this.tasks.find((x) => x.id === taskId)
+        if (t && !t.done) {
+          t.cancelled = true
+          t.status = 'cancelled'
+          t.speed = 0
+        }
+        toast.info('任务已取消')
+        return
+      }
       try {
         await transfersApi.cancel(taskId)
         const t = this.tasks.find((x) => x.id === taskId)
@@ -364,11 +380,19 @@ export const useTransferStore = defineStore('transfer', {
     },
 
     // ---------- 浏览器上传的两步流程（先登记、再流式发数据）的收尾 ----------
+    /** 算哈希期间登记停止计算的入口；哈希结束（无论成败）要注销 */
+    registerHashingCancel(rowId: string, cancel: () => void) {
+      hashingCancels.set(rowId, cancel)
+    },
+    disposeHashingCancel(rowId: string) {
+      hashingCancels.delete(rowId)
+    },
     /**
      * 登记没成（冲突 / 出错 / 全部已在云端）：撤掉拖入当下建的那条本地行，
      * 不留一条没有后端任务的行。
      */
     dropLocalUpload(rowId: string) {
+      hashingCancels.delete(rowId)
       this.releaseUploadSlot(rowId)
       this.tasks = this.tasks.filter((t) => t.id !== rowId)
     },
