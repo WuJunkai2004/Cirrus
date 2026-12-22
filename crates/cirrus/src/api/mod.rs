@@ -60,6 +60,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(downloads::serve).delete(downloads::remove),
         )
         .route("/api/upload", post(upload::multipart))
+        .route("/api/upload/begin", post(upload::begin))
         .route("/api/upload/local", post(upload::local))
         .route("/api/transfers", get(transfers::list))
         .route("/api/transfers/{id}", delete(transfers::cancel))

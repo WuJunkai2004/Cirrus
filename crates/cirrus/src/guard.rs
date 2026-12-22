@@ -243,8 +243,8 @@ pub fn required_access(method: &Method, path: &str) -> Access {
         {
             Access::LocalOnly
         }
-        // 浏览器上传。
-        "/api/upload" if post => Access::Upload,
+        // 浏览器上传（先登记清单再流式发数据，两步同一档）。
+        "/api/upload" | "/api/upload/begin" if post => Access::Upload,
         // 传输任务与事件流。
         "/api/transfers" if read => Access::Web,
         "/api/events" if read => Access::Web,
@@ -1180,6 +1180,7 @@ mod tests {
             (Method::POST, "/api/downloads/local", LocalOnly),
             // 上传。
             (Method::POST, "/api/upload", Upload),
+            (Method::POST, "/api/upload/begin", Upload),
             (Method::POST, "/api/upload/local", LocalOnly),
             // 传输任务与事件流。
             (Method::GET, "/api/transfers", Web),

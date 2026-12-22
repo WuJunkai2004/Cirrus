@@ -7,7 +7,7 @@ use cloud139::ClientError;
 use serde_json::json;
 
 /// API 层错误，可从 [`ClientError`] 转换，最终渲染为 JSON。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,

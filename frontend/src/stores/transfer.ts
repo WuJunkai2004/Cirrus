@@ -29,6 +29,8 @@ let outcomeTimer: number | null = null
 const OUTCOME_DELAY = 500
 /** 槽位泄漏兜底：超过时限还没认领的槽位不再认领（避免误认别人的任务） */
 const SLOT_TTL = 60_000
+/** 上传数据流断了之后，给后端多久自行把任务收尾（它要把已落盘的文件传完） */
+const BROKEN_GRACE = 30_000
 
 function pruneSlots() {
   const cutoff = Date.now() - SLOT_TTL
@@ -255,8 +257,11 @@ export const useTransferStore = defineStore('transfer', {
       this.tasks = this.tasks.filter((t) => !t.done && !t.failed && !t.cancelled)
     },
 
-    // ---------- 本地上传（multipart XHR 进度，随后端 SSE 接管） ----------
-    /** 发起本地上传：建一条本地任务行（只跟踪浏览器 → 本地服务的进度），并登记待认领槽位 */
+    // ---------- 本地上传（本地任务行 + 待认领槽位，随后端 SSE 接管） ----------
+    /**
+     * 发起本地上传：建一条本地任务行并登记待认领槽位。老流程里它跟踪浏览器 → 本地服务的
+     * XHR 进度；两步流程里它在拖入当下就给反馈（登记期间不更新进度），登记响应一到就并入后端任务。
+     */
     addLocalUpload(name: string, total: number): string {
       const id = `local-${uid()}`
       this.tasks.push({
@@ -356,6 +361,26 @@ export const useTransferStore = defineStore('transfer', {
         t.status = 'failed'
         t.error = error ?? '上传失败'
       }
+    },
+
+    // ---------- 浏览器上传的两步流程（先登记、再流式发数据）的收尾 ----------
+    /**
+     * 登记没成（冲突 / 出错 / 全部已在云端）：撤掉拖入当下建的那条本地行，
+     * 不留一条没有后端任务的行。
+     */
+    dropLocalUpload(rowId: string) {
+      this.releaseUploadSlot(rowId)
+      this.tasks = this.tasks.filter((t) => t.id !== rowId)
+    },
+    /**
+     * 上传数据流意外断了（网络错误、页面被关）：后端一般已感知断开、让任务失败收尾；
+     * 连接半开（睡眠 / 拔网线）时它感知不到，等一会儿还没到终态就取消掉，
+     * 不留永远进行中的任务（它会挡住前端自更新）。
+     */
+    async settleBrokenUpload(taskId: string) {
+      await new Promise((r) => setTimeout(r, BROKEN_GRACE))
+      const t = this.tasks.find((x) => x.id === taskId)
+      if (t && !t.done && !t.failed && !t.cancelled) await this.cancelTask(taskId)
     },
   },
 })

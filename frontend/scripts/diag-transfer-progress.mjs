@@ -1,16 +1,20 @@
 // 一次性端到端：传输进度是否单调——三条「每个文件开工时才登记总量」的链路，改完预登记额度后跑：
-//   ① multipart 上传（浏览器拖文件 / 粘贴上传，一次一批）
+//   ① multipart 上传（旧形态：一次请求整批落盘再传，POST /api/upload 不带 task）
 //   ② 本机目录上传（POST /api/upload/local，库自己递归整棵目录）
 //   ③ 多选「下载到…」（POST /api/downloads/local，条目之间）
 // 逐个登记时每传完一个文件「已传」都恰好追平「总量」，进度条反复跳到 100% 再回落；
 // 现在整批的大小开工前就登记，总量从头到尾不变、百分比单调不减。
 // ① 顺带锁定「目录拖拽上传时不同子目录的同名文件不互相覆盖」（临时落盘路径曾经撞车）。
-// 写操作只落在 /cirrus-test/cirrus-transfer-<时间戳>/（自建目录，样本是自己造的随机字节，约 1.5 MiB）；
-// ③ 对云端只读、落到本机临时目录。结束删自建目录，并把自己的回收站条目按「id + 完整名字」
-// 彻底删除。绝不清空回收站、不做模糊批删。
-// 前置：调试服务运行在 13900 且已登录。
+// ④ 浏览器上传的新形态（先 POST /api/upload/begin 登记，再 POST /api/upload?task= 流式发数据）：
+//    服务器边收边传——盯着它暂存目录的峰值，任何时刻不超过暂存额度；发到一半断开后再拖入
+//    同一批，已传的被跳过、只传剩下的；同名不同大小的冲突；登记后不发数据的任务到点作废。
+//    改 api/upload.rs 的 begin / stream / Staging 后跑。
+// 写操作只落在 /cirrus-test/cirrus-transfer-<时间戳>/（自建目录，样本是自己造的随机字节；
+// ①~③ 约 1.5 MiB，④ 约 100 MiB）；③ 对云端只读、落到本机临时目录。结束删自建目录，并把自己的
+// 回收站条目按「id + 完整名字」彻底删除。绝不清空回收站、不做模糊批删。
+// 前置：调试服务运行在 13900 且已登录，且与本脚本在同一台机器上（④ 要看它的缓存目录）。
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,6 +33,11 @@ const TERMINAL = ['finished', 'failed', 'cancelled']
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /** 8~50 KiB 的随机内容（不可压缩、不会撞上云端秒传）。 */
 const sample = () => randomBytes(8 * 1024 + Math.floor(Math.random() * 42 * 1024))
+const MIB = 1024 * 1024
+/** 后端的暂存额度（crates/cirrus/src/api/upload.rs 的 STAGING_BUDGET）：④ 的暂存峰值按它判。 */
+const STAGING_BUDGET = 64 * MIB
+/** 调试服务的缓存目录（state.rs：默认 %LOCALAPPDATA%\cirrus，可用 CIRRUS_CACHE_DIR 覆盖）。 */
+const CACHE_DIR = process.env.CIRRUS_CACHE_DIR ?? join(process.env.LOCALAPPDATA ?? '', 'cirrus')
 
 const results = []
 const check = (name, ok, detail = '') => {
@@ -193,6 +202,90 @@ const cloudBytes = async (path) => {
   return Buffer.from(await res.arrayBuffer())
 }
 
+// ---------- ④ 流式上传的辅助 ----------
+
+/** 一个任务到目前为止的最后一帧快照（SSE 事件流里） */
+const latest = (taskId) => events.filter((e) => e.id === taskId).at(-1)
+
+/** 上传登记（照前端 beginUpload）：交清单，回 `{ task_id, name, skip }` */
+const begin = (dir, files, force = false) =>
+  api('POST', '/api/upload/begin', {
+    path: dir,
+    force,
+    files: files.map((f) => ({ name: f.name, size: f.data.length })),
+  })
+
+/** 目录下所有文件的大小之和（目录不在 = 0） */
+function dirBytes(path) {
+  let total = 0
+  const walk = (p) => {
+    for (const name of readdirSync(p)) {
+      const full = join(p, name)
+      if (statSync(full).isDirectory()) walk(full)
+      else total += statSync(full).size
+    }
+  }
+  try {
+    walk(path)
+  } catch {
+    /* 目录还没建 / 已清掉 */
+  }
+  return total
+}
+
+/**
+ * 流式发数据（照前端 uploadMultipart：path / force 文本字段 + 文件字段，relPath 作 filename）。
+ * 每发完一个文件停一下再发下一个，让服务器来得及落盘；服务器暂存额度用完时会停止读
+ * 请求体，这里的 yield 自然被背压卡住。`abortAt` 给出时，累计发出那么多字节后掐断请求
+ * （模拟浏览器断网 / 关机）。
+ */
+async function streamData(dir, files, taskId, { abortAt = Infinity } = {}) {
+  const controller = new AbortController()
+  const encoder = new TextEncoder()
+  const boundary = `----cirrusdiag${TS}`
+  let sent = 0
+  async function* parts() {
+    yield encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="path"\r\n\r\n${dir}\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="force"\r\n\r\nfalse\r\n`
+    )
+    for (const f of files) {
+      yield encoder.encode(
+        `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${f.name}"\r\n` +
+          'Content-Type: application/octet-stream\r\n\r\n'
+      )
+      yield f.data
+      yield encoder.encode('\r\n')
+      sent += f.data.length
+      if (sent >= abortAt) {
+        controller.abort()
+        return
+      }
+      await sleep(250)
+    }
+    yield encoder.encode(`--${boundary}--\r\n`)
+  }
+  let res
+  try {
+    res = await fetch(`${API}/api/upload?task=${encodeURIComponent(taskId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+      body: ReadableStream.from(parts()),
+      duplex: 'half',
+      signal: controller.signal,
+    })
+  } catch {
+    return { status: 0, aborted: controller.signal.aborted, sent, json: null }
+  }
+  let json = null
+  try {
+    json = await res.json()
+  } catch {
+    /* 非 JSON */
+  }
+  return { status: res.status, aborted: false, sent, json }
+}
+
 let created = false
 let localTarget = null
 try {
@@ -336,6 +429,198 @@ try {
     checkMonotonic('③ 覆盖下载', forced, dlTotal)
     const leftovers = readdirSync(localTarget).filter((n) => n.startsWith('.cirrus-'))
     check('③ 覆盖下载：没有留下 .cirrus-old-* / 暂存残留', leftovers.length === 0, leftovers.join('、'))
+  }
+
+  // ---------- ④ 流式上传：先登记、再边收边传 ----------
+  {
+    const STREAM_DIR = `${TMP}/stream`
+    const RESUME_DIR = `${TMP}/stream2`
+    const CONFLICT_DIR = `${TMP}/conflict`
+    console.log(`\n[④ 流式上传：${STREAM_DIR}]`)
+    // 80 个 1 MiB 的随机文件（共 80 MiB，超过后端 64 MiB 的暂存额度），分两层目录，含一个中文名。
+    const big = Array.from({ length: 80 }, (_, i) => ({
+      name: i === 0 ? '续 传.bin' : i < 60 ? `f${i}.bin` : `sub/g${i - 60}.bin`,
+      data: randomBytes(MIB),
+    }))
+    const bigTotal = big.reduce((s, f) => s + f.data.length, 0)
+    const beginBig = await begin(STREAM_DIR, big)
+    check(
+      '④ 登记 → 200 + task_id，没有要跳过的',
+      beginBig.status === 200 && typeof beginBig.json?.task_id === 'string' && beginBig.json?.skip?.length === 0,
+      `${beginBig.status} ${beginBig.json?.message ?? ''}`
+    )
+    if (beginBig.json?.task_id) {
+      const taskId = beginBig.json.task_id
+      await sleep(700)
+      const seeded = latest(taskId)
+      check(
+        '④ 登记时任务就预登记了整批的量',
+        seeded && seeded.total === bigTotal && seeded.processed === 0,
+        `${seeded?.processed ?? '?'} / ${seeded?.total ?? '?'}（整批 ${bigTotal}）`
+      )
+      // 盯着服务器上这个任务的暂存目录（按任务 id 命名）：任何时刻都不该超过额度。
+      const taskDir = join(CACHE_DIR, 'uploads', taskId)
+      let peak = 0
+      let sawFiles = false
+      const watch = setInterval(() => {
+        const bytes = dirBytes(taskDir)
+        if (bytes > 0) sawFiles = true
+        peak = Math.max(peak, bytes)
+      }, 100)
+      const sent = await streamData(STREAM_DIR, big, taskId)
+      const atSendEnd = latest(taskId)
+      clearInterval(watch)
+      check(
+        '④ 数据请求 → 200，回的是同一个任务',
+        sent.status === 200 && sent.json?.task_id === taskId,
+        `${sent.status} ${sent.error ?? sent.json?.message ?? ''}`
+      )
+      check(
+        '④ 边收边传：数据还没发完，云端已经在传了（没等整批落盘）',
+        atSendEnd && atSendEnd.status === 'running' && atSendEnd.processed >= 8 * MIB && atSendEnd.processed < bigTotal,
+        `发完的那一刻已传 ${((atSendEnd?.processed ?? 0) / MIB).toFixed(1)} / ${(bigTotal / MIB).toFixed(0)} MiB`
+      )
+      check(
+        '④ 服务器暂存目录的峰值不超过暂存额度',
+        sawFiles && peak <= STAGING_BUDGET + MIB,
+        `峰值 ${(peak / MIB).toFixed(1)} MiB（额度 ${STAGING_BUDGET / MIB} MiB，整批 ${(bigTotal / MIB).toFixed(0)} MiB）`
+      )
+      check(
+        '④ 暂存峰值明显小于整批：不是先收完再传',
+        peak < bigTotal - 8 * MIB,
+        `峰值 ${(peak / MIB).toFixed(1)} MiB / 整批 ${(bigTotal / MIB).toFixed(0)} MiB`
+      )
+      const run = await waitTask(taskId)
+      printRows(run.rows, run.t0)
+      checkMonotonic('④ 流式上传', run, bigTotal)
+      check('④ 收尾后暂存目录已清空', dirBytes(taskDir) === 0, `${(dirBytes(taskDir) / MIB).toFixed(1)} MiB`)
+      check(
+        '④ 中文文件名的文件落在自己的子路径上',
+        (await list(STREAM_DIR)).some((item) => item.name === '续 传.bin' && item.size === MIB),
+        ''
+      )
+      // 整批都在云端了：再登记一次不建任务、全部跳过。
+      const again = await begin(STREAM_DIR, big)
+      check(
+        '④ 整批已在云端：再登记不建任务、全部跳过',
+        again.status === 200 && again.json?.task_id === null && again.json?.skip?.length === big.length,
+        `${again.status} 跳过 ${again.json?.skip?.length ?? '?'} / ${big.length}`
+      )
+    }
+
+    // 发到一半断开（关机 / 断网）：已落盘的照传、任务按中断收尾；再拖入同一批只传剩下的。
+    console.log(`\n[④ 中断续传：${RESUME_DIR}]`)
+    const resumeBatch = Array.from({ length: 12 }, (_, i) => ({ name: `r${i}.bin`, data: randomBytes(MIB) }))
+    const first = await begin(RESUME_DIR, resumeBatch)
+    check(
+      '④ 续传：登记 → 200 + task_id',
+      first.status === 200 && typeof first.json?.task_id === 'string',
+      `${first.status} ${first.json?.message ?? ''}`
+    )
+    if (first.json?.task_id) {
+      const cut = await streamData(RESUME_DIR, resumeBatch, first.json.task_id, { abortAt: 5 * MIB })
+      check('④ 续传：请求在发到第 5 个文件后被掐断', cut.aborted === true, `发出 ${cut.sent} 字节`)
+      const run = await waitTask(first.json.task_id)
+      check(
+        '④ 续传：任务以失败收尾，原因写明已传几项、怎么续',
+        run.last?.status === 'failed' && /重新拖入.*可续传/.test(run.last?.error ?? ''),
+        run.last?.error ?? run.last?.status ?? '超时'
+      )
+      const uploaded = Number((run.last?.error ?? '').match(/已传 (\d+)\//)?.[1] ?? 0)
+      check(
+        '④ 续传：断开前落完盘的都传上了云端（没被整个丢掉）',
+        uploaded >= 1 && uploaded < resumeBatch.length,
+        `已传 ${uploaded}/${resumeBatch.length}`
+      )
+      const again = await begin(RESUME_DIR, resumeBatch)
+      check(
+        '④ 续传：再登记时已传的被跳过，只为剩下的建任务',
+        again.status === 200 &&
+          typeof again.json?.task_id === 'string' &&
+          again.json?.skip?.length === uploaded &&
+          resumeBatch.slice(0, uploaded).every((f) => again.json.skip.includes(f.name)),
+        `跳过 ${again.json?.skip?.length ?? '?'}（已传 ${uploaded}）`
+      )
+      if (again.json?.task_id) {
+        const rest = resumeBatch.filter((f) => !again.json.skip.includes(f.name))
+        const sent = await streamData(RESUME_DIR, rest, again.json.task_id)
+        check(
+          '④ 续传：只发剩下的那些',
+          sent.status === 200 && rest.length === resumeBatch.length - uploaded,
+          `发了 ${rest.length} 个，${sent.status}`
+        )
+        const resumed = await waitTask(again.json.task_id)
+        check(
+          '④ 续传：续传任务成功收尾，备注写明跳过了几项',
+          resumed.last?.status === 'finished' && new RegExp(`${uploaded} 项已存在`).test(resumed.last?.note ?? ''),
+          `${resumed.last?.status} ${resumed.last?.note ?? resumed.last?.error ?? ''}`
+        )
+      }
+      const onCloud = await list(RESUME_DIR)
+      check(
+        '④ 续传：12 个文件都在云端、大小都对',
+        onCloud.length === resumeBatch.length &&
+          resumeBatch.every((f) => onCloud.some((item) => item.name === f.name && item.size === f.data.length)),
+        `${onCloud.length} 项`
+      )
+    }
+
+    // 同名不同大小的冲突：没带 force 409 且不建任务；带 force 才建。
+    console.log(`\n[④ 同名冲突：${CONFLICT_DIR}]`)
+    const small = { name: '撞名.bin', data: randomBytes(10 * 1024) }
+    const firstUp = await begin(CONFLICT_DIR, [small])
+    if (firstUp.json?.task_id) {
+      await streamData(CONFLICT_DIR, [small], firstUp.json.task_id)
+      await waitTask(firstUp.json.task_id)
+    }
+    const bigger = { name: '撞名.bin', data: randomBytes(20 * 1024) }
+    const clash = await begin(CONFLICT_DIR, [bigger])
+    check(
+      '④ 同名不同大小：没带 force → 409，不建任务',
+      clash.status === 409 && /同名文件/.test(clash.json?.message ?? ''),
+      `${clash.status} ${clash.json?.message ?? ''}`
+    )
+    const forced = await begin(CONFLICT_DIR, [bigger], true)
+    check(
+      '④ 同名不同大小：带 force → 200 + task_id',
+      forced.status === 200 && typeof forced.json?.task_id === 'string',
+      `${forced.status} ${forced.json?.message ?? ''}`
+    )
+    if (forced.json?.task_id) {
+      await streamData(CONFLICT_DIR, [bigger], forced.json.task_id)
+      const run = await waitTask(forced.json.task_id)
+      check('④ 带 force 的上传：任务成功', run.last?.status === 'finished', run.last?.error ?? run.last?.status)
+    }
+    // 清单自检：重复的文件 400；撞上云端已有的目录，force 也 409。
+    const dup = await begin(STREAM_DIR, [
+      { name: 'a.bin', data: Buffer.alloc(1) },
+      { name: 'a.bin', data: Buffer.alloc(1) },
+    ])
+    check('④ 清单里有重复的文件 → 400', dup.status === 400, `${dup.status} ${dup.json?.message ?? ''}`)
+    const onFolder = await begin(STREAM_DIR, [{ name: 'sub', data: Buffer.alloc(1) }], true)
+    check(
+      '④ 清单里的文件撞上云端已有的目录 → 409（force 也不行）',
+      onFolder.status === 409 && /同名目录/.test(onFolder.json?.message ?? ''),
+      `${onFolder.status} ${onFolder.json?.message ?? ''}`
+    )
+    // 登记后一直不发数据：到点作废，暂存目录清掉，之后也不能再收数据。
+    console.log('\n[④ 登记后不发数据（等 60 秒）]')
+    const ghost = await begin(STREAM_DIR, [{ name: '过期.bin', data: Buffer.alloc(10) }])
+    if (typeof ghost.json?.task_id === 'string') {
+      const ghostDir = join(CACHE_DIR, 'uploads', ghost.json.task_id)
+      const run = await waitTask(ghost.json.task_id, 90_000)
+      check('④ 登记后 60 秒没人传数据：任务作废', run.last?.status === 'cancelled', run.last?.status ?? '超时')
+      const late = await streamData(STREAM_DIR, [{ name: '过期.bin', data: Buffer.alloc(10) }], ghost.json.task_id)
+      // 服务器在读请求体之前就回了 409：客户端这边可能拿到状态码，也可能先撞上连接被关
+      check(
+        '④ 作废后的任务不能再收数据',
+        late.status === 409 || late.status === 0,
+        `${late.status} ${late.json?.message ?? ''}`
+      )
+      check('④ 作废任务的暂存目录已清掉', !existsSync(ghostDir), '')
+    } else {
+      check('④ 登记后不发数据：登记成功', false, `${ghost.status} ${ghost.json?.message ?? ''}`)
+    }
   }
 } catch (e) {
   check('脚本执行中断', false, String(e).slice(0, 300))

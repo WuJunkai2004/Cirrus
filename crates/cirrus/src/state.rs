@@ -63,6 +63,8 @@ pub struct AppState {
     pub transfers: Mutex<HashMap<Uuid, Arc<Transfer>>>,
     /// 已生成的同步计划（`SyncPlan` 不可 Clone，执行时 `remove` 取走）。
     pub sync_plans: Mutex<HashMap<Uuid, crate::api::sync::StoredSyncPlan>>,
+    /// 浏览器上传登记时定下的计划（`POST /api/upload/begin`），数据请求认领任务时取走。
+    pub upload_plans: Mutex<HashMap<Uuid, crate::api::upload::UploadPlan>>,
     /// 云端目录列表 TTL 缓存（进目录零等待的关键）。
     pub list_cache: crate::list_cache::ListCache,
     /// SSE 广播。
@@ -99,6 +101,9 @@ impl AppState {
                 tracing::warn!("无法创建缓存目录 {}：{e}", dir.display());
             }
         }
+        // 上传暂存目录里只剩得上次进程被杀 / 崩溃时留下的半截文件（正常收尾都会删）：
+        // 启动时没有在途请求，整个清空，别让它们一直占着磁盘。
+        clear_dir_contents(&uploads_dir);
         let credentials_path = config_dir.join("credentials.toml");
         let webdav_settings = RwLock::new(settings.webdav.clone());
         let remote = Arc::new(crate::remote::RemoteGate::new(
@@ -121,6 +126,7 @@ impl AppState {
             refresh_lock: AsyncMutex::new(()),
             transfers: Mutex::new(HashMap::new()),
             sync_plans: Mutex::new(HashMap::new()),
+            upload_plans: Mutex::new(HashMap::new()),
             list_cache: crate::list_cache::ListCache::new(),
             events_tx,
             last_cache_trim: Mutex::new(None),
@@ -260,14 +266,25 @@ impl AppState {
     /// 自己逐级建出来，新文件夹里不可能有东西，不能因此拒掉整批上传。
     /// 其余错误（未登录、网络故障）原样上抛——判不了「不存在」就不放行。
     pub async fn fresh_dir_names(self: &Arc<Self>, dir: &str) -> ApiResult<HashSet<String>> {
+        Ok(self
+            .fresh_dir_items(dir)
+            .await?
+            .into_iter()
+            .map(|item| item.name)
+            .collect())
+    }
+
+    /// [`Self::fresh_dir_names`] 的完整条目版（带大小与类型，上传登记时判
+    /// 「同名条目是不是上次传上去的」要用）。
+    pub async fn fresh_dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<Vec<FileItem>> {
         let items = match self.fetch_dir_items(dir).await {
             Ok((_, items)) => items,
             // 库解析不到这个路径时抛 FileNotFound（→ 404 not_found）。
             Err(e) if e.status == StatusCode::NOT_FOUND && e.code == "not_found" => Vec::new(),
             Err(e) => return Err(e),
         };
-        let items = self.list_cache.filter_tombstones(dir, Arc::new(items));
-        Ok(items.iter().map(|item| item.name.clone()).collect())
+        let filtered = self.list_cache.filter_tombstones(dir, Arc::new(items));
+        Ok(Arc::try_unwrap(filtered).unwrap_or_else(|items| (*items).clone()))
     }
 
     /// 向云端翻页拉全一个目录的条目（不经缓存）。返回 (库归一化路径, 全量条目)。
@@ -432,6 +449,26 @@ impl AppState {
     }
 }
 
+/// 清空一个目录里的全部内容（目录本身保留）；单项失败只跳过。
+fn clear_dir_contents(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = result
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("清理暂存目录项 {} 失败：{e}", path.display());
+        }
+    }
+}
+
 /// 把单个缓存目录裁剪到上限的约 80%：按文件修改时间从旧到新删除。
 ///
 /// 纯同步磁盘 IO，只应在阻塞线程里调用；单个文件删除失败
@@ -483,5 +520,42 @@ fn trim_dir(dir: &Path, max_bytes: u64) {
             "缓存目录 {} 删除后仍超限（可能有文件正被占用无法删除）",
             dir.display()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 启动时清空上传暂存目录：上次进程被杀留下的半截文件不占磁盘；
+    /// 目录本身保留，别的缓存目录不动。
+    #[test]
+    fn build_clears_leftover_upload_staging() {
+        let root = std::env::temp_dir().join(format!("cirrus-state-{}", Uuid::new_v4().simple()));
+        let cache = root.join("cache");
+        std::fs::create_dir_all(cache.join("uploads/旧任务/槽位")).unwrap();
+        std::fs::write(cache.join("uploads/旧任务/槽位/半截.bin"), [0u8; 16]).unwrap();
+        std::fs::write(cache.join("uploads/散落的文件"), [0u8; 4]).unwrap();
+        std::fs::create_dir_all(cache.join("thumbs")).unwrap();
+        std::fs::write(cache.join("thumbs/保留.png"), [0u8; 3]).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState::build(
+            0,
+            config::AppSettings::default(),
+            root.join("config"),
+            cache.clone(),
+            tx,
+        );
+        assert!(state.uploads_dir.is_dir(), "暂存目录本身保留");
+        assert!(
+            std::fs::read_dir(&state.uploads_dir)
+                .unwrap()
+                .next()
+                .is_none(),
+            "暂存目录里的残留全部清掉"
+        );
+        assert!(cache.join("thumbs/保留.png").is_file(), "别的缓存目录不动");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

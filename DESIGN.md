@@ -45,7 +45,7 @@ Cirrus/
 
 - axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延 +1，最多 +20，启动时打印 URL）；设置页开启「远程访问」时改绑 `0.0.0.0`（在线换绑，不重启进程）。环境变量 `CIRRUS_NO_PUBLIC_LISTEN` 可强制恒绑回环（测试 / 诊断实例用）。
 - 依赖 `cloud139`（**vendored 本地补丁版** `vendor/cloud139`）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
-- 上传流：浏览器 → POST multipart → 后端流式转发 139；进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
+- 上传流：浏览器先 `POST /api/upload/begin` 交清单（预检云端：同名同大小的跳过、同名不同大小的 409），再 `POST /api/upload?task=` 流式发 multipart；后端**边收边传**（暂存额度 64 MiB，用完暂停读请求体），进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
 - 下载：单文件 `GET /api/files/download` 取对象存储的预签名直链，浏览器直连、不经服务中转；目录 `POST /api/downloads` + `GET /api/downloads/{id}` 边拉云端边打包流式下发（进度 = 已推给浏览器的字节）；「下载到…」走 `POST /api/downloads/local`；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
 - **请求来源分类**（`guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 认证出一种身份——**主人**（固定用户名 `admin` + 访问密码，全权限；账号名禁用 `admin` 保留给主人）或**账号**（账号名 + 账号密码，要有 `web` 权限），认证结果是 `Session` 随请求传递：账号会话按权限受限（路由 → 访问级别映射见 `guard.rs::required_access`，权限不够或碰管理类接口 403 `forbidden`）、限定在自己根文件夹内（越界 403 `out_of_scope`）、传输任务按发起账号隔离；依赖本机桌面的接口对远程一律 403 `local_only`（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open`）。`GET /api/auth/status` 带 `session` 字段（`{kind, name, root, permissions}`）。例外：`/dav` 只认带 WebDAV 权限账号的密码（不要访问密码、不套本机规则与跨站规则），但来源分类照常先行。vite dev 代理转发时改写 `Origin`。
 - **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
@@ -109,7 +109,8 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | GET | /api/downloads/{id} | 流式下发：浏览器一连上就认领（`pending` → `running`，一个任务只能取一次，再次 409），文件原样透传、目录边从云端拉边打包成 zip（不压缩，`Content-Length` 精确）；进度 = 已推给浏览器的文件字节。中途出错（云端读失败 / 浏览器断开 / 取消）就掐断连接，浏览器不会把半个文件当完整的存下 |
 | DELETE | /api/downloads/{id} | 取消/移除 |
 | POST | /api/downloads/local | `{paths:[], local_dir, overwrite?}` → `{task_id}`：下载到已存在的本机文件夹（后台任务，进度走 SSE）；同名默认跳过并以备注收尾，覆盖 = 挪开旧目标（`.cirrus-old-*`）→ 下载 → 就位 → 删旧，失败回滚改回原名 |
-| POST | /api/upload | multipart：字段 `path`(远程目录)/`force` + 文件 parts；先落临时盘再后台 cloud.upload |
+| POST | /api/upload/begin | `{path, force?, files:[{name, size}]}` → `{task_id, name, skip}`：浏览器上传第一步。对着目标目录的实时列表预检——同名同大小的在 `skip` 里（上次传上去的，不用再发），同名不同大小 / 同名目录没带 `force` 时 409，受限账号撞任何同名条目 403；有要传的才登记任务（`task_id`，按清单预登记总量），全部跳过时 `task_id` 为 `null`。登记后 60 秒没人传数据作废 |
+| POST | /api/upload | multipart：字段 `path`(远程目录)/`force` + 文件 parts。带 `?task=<id>`（新前端）：边收边传，服务器暂存不超过额度，文件名 / 字节数必须与清单相符；不带（旧前端）：先整批落临时盘再后台 cloud.upload |
 | POST | /api/upload/local | `{local_path, remote_dir, force?}` 后端直读本机文件上传（需 UI 确认） |
 | POST | /api/dialog/pick | `{kind:"files"|"folder", multiple?, dir?, title?}` → `{paths}`（取消为空数组）；弹模态系统对话框、出现在用户桌面，全进程同时只允许一个（第二个请求 409） |
 | GET | /api/transfers | 全部任务快照数组（按创建时间升序；`TransferEvent[]`） |

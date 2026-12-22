@@ -41,6 +41,15 @@ function parentOf(path) {
   const idx = path.lastIndexOf('/')
   return idx <= 0 ? '/' : path.slice(0, idx)
 }
+/** 上传子路径是否安全（照 crates/cirrus 的 api/upload.rs::sub_path_in_scope）：相对路径、不含点段 */
+function safeUploadSubPath(raw) {
+  return (
+    raw.length > 0 &&
+    !raw.startsWith('/') &&
+    !raw.includes('\\') &&
+    raw.split('/').every((seg) => seg !== '.' && seg !== '..')
+  )
+}
 function baseName(path) {
   const t = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
   const idx = t.lastIndexOf('/')
@@ -605,6 +614,33 @@ const server = createServer(async (req, res) => {
     if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('web-delete'))) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
+    if (isPost && p === '/api/upload/begin') {
+      // 上传登记（照 crates/cirrus 的 api/upload.rs::begin）：要 web-upload；目标目录与每个
+      // 文件的子路径都要落在根文件夹内；没有 web-delete 的账号落点已有同名条目就拒
+      if (!perms.includes('web-upload')) {
+        return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+      }
+      const body = await readJson()
+      const target = String(body.path ?? '').trim() || '/'
+      if (!inSessionRoot(target)) {
+        return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
+      }
+      const files = Array.isArray(body.files) ? body.files : []
+      if (files.some((f) => !safeUploadSubPath(String(f?.name ?? '')))) {
+        return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
+      }
+      if (!perms.includes('web-delete')) {
+        for (const f of files) {
+          const full = resolvePathScope(`${target}/${f.name}`)
+          const existing = dirs.get(parentOf(full))?.get(baseName(full))
+          // 同名同大小 = 上次传上去的，后端跳过、不碰云端：不算撞
+          if (existing && !(existing.kind === 'file' && existing.size === Number(f.size))) {
+            return { status: 403, code: 'forbidden', message: `云端已有同名条目：${full}，该账号不能覆盖` }
+          }
+        }
+      }
+      return null
+    }
     if (isPost && p === '/api/upload') {
       if (!perms.includes('web-upload')) {
         return { status: 403, code: 'forbidden', message: '账号没有此权限' }
@@ -618,11 +654,7 @@ const server = createServer(async (req, res) => {
       if (!inSessionRoot(target)) {
         return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
       }
-      const safeSubPath = (raw) =>
-        raw.length > 0 &&
-        !raw.startsWith('/') &&
-        !raw.includes('\\') &&
-        raw.split('/').every((seg) => seg !== '.' && seg !== '..')
+      const safeSubPath = safeUploadSubPath
       const fileNameOf = (raw) => {
         let decoded = raw
         try {
@@ -905,12 +937,29 @@ const server = createServer(async (req, res) => {
     }
 
     // ---------- upload ----------
+    if (p === '/api/upload/begin' && req.method === 'POST') {
+      // 上传登记：预检不模拟（不跳过、不冲突），只建任务；数据请求带 ?task= 时沿用同一个任务
+      const body = await readJson()
+      const files = (Array.isArray(body.files) ? body.files : []).filter((f) => typeof f?.name === 'string')
+      if (!files.length) return bad(res, 400, '清单里没有文件')
+      const name = files.length === 1 ? baseName(files[0].name) : `上传 ${files.length} 个文件`
+      const total = files.reduce((s, f) => s + (Number(f.size) || 0), 0)
+      const task = makeTask(name, total, 'upload')
+      task.status = 'pending'
+      return ok(res, { task_id: task.id, name, skip: [] })
+    }
     if (p === '/api/upload' && req.method === 'POST') {
       const body = await readBody()
       // 粗略解析 multipart 中的 filename 只为取任务名；与真实后端一致：每个请求一个任务
       const text = body.toString('latin1')
       const names = [...text.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
       if (!names.length) return bad(res, 400, '未找到文件字段')
+      // 登记过的任务（?task=）：数据是流给它的，不再另建
+      const bound = q.get('task')
+      if (bound && transfers.has(bound)) {
+        transfers.get(bound).status = 'running'
+        return ok(res, { task_id: bound })
+      }
       const name = names.length === 1 ? decodeURIComponent(names[0]) : `上传 ${names.length} 个文件`
       const task = makeTask(name, 15 * 1024 * 1024, 'upload')
       return ok(res, { task_id: task.id })

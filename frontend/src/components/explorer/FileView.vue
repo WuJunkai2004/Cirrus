@@ -25,7 +25,7 @@ import { ApiError } from '../../api/client'
 import { pickLocalFiles, pickLocalFolder } from '../../api/dialog'
 import { downloadsApi } from '../../api/downloads'
 import { filesApi } from '../../api/files'
-import { uploadMultipart, type UploadEntry } from '../../api/uploads'
+import { beginUpload, relPathOf, uploadMultipart, type UploadEntry, type UploadPlan } from '../../api/uploads'
 import type { FileItem } from '../../api/types'
 import { hasOpenModal } from '../common/modalStack'
 import { useClipStore } from '../../stores/clip'
@@ -757,9 +757,77 @@ async function pickAndUploadFolder() {
   dialogs.open({ kind: 'uploadLocal', localPaths: [dir], remoteDir: props.state.path })
 }
 
-async function startUpload(list: UploadEntry[], force: boolean) {
+/** 拖放 / 粘贴的条目按相对路径去重（后端的清单不许重名） */
+function uniqueEntries(list: UploadEntry[]): UploadEntry[] {
+  const seen = new Set<string>()
+  return list.filter((e) => {
+    const key = relPathOf(e)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/** 上传任务行的名字：单个文件用它的文件名，多个是「N 个文件」 */
+function uploadName(list: UploadEntry[]): string {
+  return list.length === 1 ? relPathOf(list[0]) : `${list.length} 个文件`
+}
+
+async function startUpload(raw: UploadEntry[], force: boolean) {
+  const list = uniqueEntries(raw)
+  if (!list.length) return
+  // 事件通道在线：先登记（预检 + 续传判定），再流式发数据。行在拖入当下就建出来
+  //（登记要列云端目录，文件夹大时要几秒，不能这几秒里什么反馈都没有），登记响应一到
+  // 就并进后端任务，之后进度按云端确认的字节走。
+  // 通道离线、或后端还没有登记接口（404）：退回老流程。
+  if (transfer.sseState === 'open') {
+    const rowId = transfer.addLocalUpload(
+      uploadName(list),
+      list.reduce((s, e) => s + e.file.size, 0)
+    )
+    let plan: UploadPlan
+    try {
+      plan = await beginUpload(props.state.path, list, force)
+    } catch (e) {
+      transfer.dropLocalUpload(rowId)
+      if (e instanceof ApiError && e.status === 404) return startUploadLegacy(list, force)
+      if (e instanceof ApiError && e.isConflict && !force) {
+        dialogs.open({
+          kind: 'confirm',
+          title: '存在同名文件',
+          message: `${e.message}，是否覆盖上传？`,
+          confirmText: '覆盖上传',
+          submit: () => startUpload(list, true),
+        })
+        return
+      }
+      toast.error(e instanceof Error ? e.message : '上传失败')
+      return
+    }
+    if (!plan.task_id) {
+      transfer.dropLocalUpload(rowId)
+      toast.info(`已在云端，跳过 ${plan.skip.length} 项`)
+      return
+    }
+    transfer.adoptUpload(rowId, plan.task_id)
+    const skip = new Set(plan.skip)
+    const sending = list.filter((e) => !skip.has(relPathOf(e)))
+    try {
+      // 响应只代表本地服务收完了数据；完成提示与目录刷新都等任务的终态事件
+      await uploadMultipart(props.state.path, sending, force, undefined, plan.task_id)
+    } catch {
+      // 数据流断了：任务怎么收尾由后端定（见 settleBrokenUpload），这里不重复提示
+      void transfer.settleBrokenUpload(plan.task_id)
+    }
+    return
+  }
+  return startUploadLegacy(list, force)
+}
+
+/** 老流程：一次请求整批发给后端，它落完盘再上传（事件通道离线、或旧后端） */
+async function startUploadLegacy(list: UploadEntry[], force: boolean) {
   const total = list.reduce((s, e) => s + e.file.size, 0)
-  const name = list.length === 1 ? (list[0].relPath ?? list[0].file.name) : `${list.length} 个文件`
+  const name = uploadName(list)
   const rowId = transfer.addLocalUpload(name, total)
   try {
     // 响应只代表本地服务收下了文件，云端上传在后台任务里继续：
@@ -783,7 +851,7 @@ async function startUpload(list: UploadEntry[], force: boolean) {
         title: '存在同名文件',
         message: `「${name}」在当前目录已存在，是否覆盖上传？`,
         confirmText: '覆盖上传',
-        submit: () => startUpload(list, true),
+        submit: () => startUploadLegacy(list, true),
       })
     } else {
       const msg = e instanceof Error ? e.message : '上传失败'

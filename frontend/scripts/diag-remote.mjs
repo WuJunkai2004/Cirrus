@@ -870,6 +870,11 @@ async function accountChecks() {
   /** 以账号身份经穿透代理发一个 JSON 请求 */
   const accJson = (a, method, path, value) =>
     json(method, path, value, { ...withHost, ...asBasic(a.password, a.name) }, TUNNEL_PORT)
+  r = await accJson(webAcc, 'POST', '/api/upload/begin', {
+    path: `${ACC_ROOT}/`,
+    files: [{ name: 'no-permission.txt', size: 3 }],
+  })
+  check('没有 web-upload：POST /api/upload/begin → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
   /** 删除类的四条写路由，请求体都指向根内的样本路径 */
   const deleteRoutes = [
     ['rename', '/api/files/rename', { source: `${ACC_ROOT}/a.txt`, target_name: 'b.txt' }],
@@ -916,6 +921,23 @@ async function accountChecks() {
       '只上传账号上传：离线实例判不了同名 → 不放行、不建任务',
       !up.reset && !denied(up) && up.status !== 200 && own.length === 0,
       `${up.status} ${up.text.slice(0, 60)}；任务 ${own.length} 个`
+    )
+    // 登记接口（新前端的第一步）同样先预检：离线实例列不了云端 → 判不了就不登记、不建任务。
+    const beg = await accJson(uploadAcc, 'POST', '/api/upload/begin', {
+      path: `${ACC_ROOT}/`,
+      files: [{ name: 'acc-task.txt', size: 3 }],
+    })
+    const list2 = await raw('GET', '/api/transfers', asAccount(uploadAcc))
+    let own2 = []
+    try {
+      own2 = JSON.parse(list2.text) ?? []
+    } catch {
+      /* 形态问题由断言报告 */
+    }
+    check(
+      '只上传账号登记上传：离线实例判不了同名 → 不登记、不建任务',
+      !beg.reset && beg.status !== 200 && own2.length === 0,
+      `${beg.status} ${beg.text.slice(0, 60)}；任务 ${own2.length} 个`
     )
   }
 

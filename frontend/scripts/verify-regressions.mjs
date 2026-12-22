@@ -949,7 +949,10 @@ async function escStackSection(browser, check, errors) {
 // 用户反馈：粘贴上传后当前文件夹不自动出现新文件，要手动刷新。现在的约定：
 // - POST /api/upload 只代表本地服务收下文件；「上传完成」提示与目录刷新都等后台任务的
 //   终态事件（实时事件里从非终态进入终态，或一上来就是终态的新任务）；
-// - 本地任务行用响应里的 task_id 并入后端任务——SSE 广播先于响应到达（竞态）也只留一行；
+// - 浏览器上传先经 POST /api/upload/begin 登记：响应一到任务行就按后端 task_id 建好
+//   （事件通道在线时的常态，没有本地行），SSE 快照随后覆盖它；
+// - 事件通道离线 / 旧后端（begin 404）才退回「本地任务行 + 响应里的 task_id 并入后端
+//   任务」——SSE 广播先于响应到达（竞态）也只留一行；
 // - GET /api/transfers 重放的历史任务绝不触发刷新；多个任务几乎同时完成合并成一次提示与刷新；
 // - 失败 / 取消也刷新一次，失败提示带原因。
 // 手法：拦截 /api/files/list、/api/upload（+ /local）、/api/dialog/pick（绝不能让系统
@@ -1064,6 +1067,28 @@ async function uploadSection(browser, check, errors) {
                 /* 页面已离开，响应无人接 */
               }
             }, 80)
+          }
+          // 上传登记（新协议第一步）：照后端的形态回「登记成功、没有要跳过的」，任务 id 与
+          // 数据请求的响应同一个——时序仍由下面的 uploadDelay / SSE 推送编排
+          if (p === '/api/upload/begin' && req.method() === 'POST') {
+            let files = []
+            try {
+              files = JSON.parse(req.postData() ?? '{}').files ?? []
+            } catch {
+              /* 按「没有文件」处理，由后续断言报告 */
+            }
+            const name = files.length === 1 ? String(files[0].name).split('/').pop() : `上传 ${files.length} 个文件`
+            return req
+              .respond({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                  task_id: conf.uploadBody.task_id ?? null,
+                  name,
+                  skip: [],
+                }),
+              })
+              .catch(() => {})
           }
           if (p === '/api/upload' && req.method() === 'POST') {
             conf.onUpload?.()

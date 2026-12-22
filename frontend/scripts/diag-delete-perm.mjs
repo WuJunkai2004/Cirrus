@@ -1,8 +1,9 @@
 // 一次性诊断：网页侧「删除」权限（web-delete）在**真实 139 账号**上的行为——只上传账号上传时的
-// 覆盖闸（目标位置已有同名条目 → 整个请求 403、一个都不传）、目录上传的落点、删除类路由的
-// 权限归类、回收站的根限定、老账号（只有 web-manage）的兼容。脱网单测与 diag-remote.mjs 只能
-// 测到判定逻辑，闸门要靠云端列表判「存在与否」，所以必须在真账号上跑。改 api/upload.rs 的
-// 覆盖闸、state.rs 的 fresh_dir_names、guard.rs 的归类、config.rs 的隐含链后跑一遍：
+// 覆盖闸（目标位置已有同名条目 → 整个请求 403、一个都不传；两步上传的登记接口同此，且同名同大小
+// 的算上次传上去的、跳过不算撞）、目录上传的落点、删除类路由的权限归类、回收站的根限定、老账号
+// （只有 web-manage）的兼容。脱网单测与 diag-remote.mjs 只能测到判定逻辑，闸门要靠云端列表判
+// 「存在与否」，所以必须在真账号上跑。改 api/upload.rs 的覆盖闸 / begin、state.rs 的
+// fresh_dir_names / fresh_dir_items、guard.rs 的归类、config.rs 的隐含链后跑一遍：
 //
 //   npm --prefix frontend run build            // 实例要用当前的前端产物（debug 构建运行时读 dist）
 //   cargo build -p cirrus                      // 测的是 target/debug/cirrus.exe（与用户的 exe 同一个文件：
@@ -94,9 +95,9 @@ const asBasic = (username, password) => ({
 
 /**
  * multipart 上传（与前端 api/uploads.ts 同形态：path / force / files 字段）。
- * `files` 的每一项是 [文件名（可带相对子路径）, 内容]。
+ * `files` 的每一项是 [文件名（可带相对子路径）, 内容]。`task` 给了就是流给登记过的任务（?task=）。
  */
-function upload(remoteDir, files, { force = false, account } = {}) {
+function upload(remoteDir, files, { force = false, account, task } = {}) {
   const boundary = '----cirrusdiagdeleteperm'
   const parts = [
     `--${boundary}\r\nContent-Disposition: form-data; name="path"\r\n\r\n${remoteDir}\r\n`,
@@ -110,7 +111,7 @@ function upload(remoteDir, files, { force = false, account } = {}) {
   }
   parts.push(`--${boundary}--\r\n`)
   const body = Buffer.from(parts.join(''), 'utf8')
-  return raw('POST', '/api/upload', {
+  return raw('POST', task ? `/api/upload?task=${encodeURIComponent(task)}` : '/api/upload', {
     viaProxy: Boolean(account),
     headers: {
       'content-type': `multipart/form-data; boundary=${boundary}`,
@@ -176,6 +177,37 @@ async function uploadAndWait(remoteDir, files, opts = {}) {
   }
   const task = id ? await waitTask(id, opts.account) : null
   return { res, task }
+}
+/**
+ * 新前端的两步上传：先登记（POST /api/upload/begin），建了任务就把没被跳过的文件流给它
+ * （POST /api/upload?task=），等任务结束。返回 { res, plan, data, task }。
+ */
+async function beginStream(remoteDir, files, { force = false, account, feedAs } = {}) {
+  const res = await raw('POST', '/api/upload/begin', {
+    viaProxy: Boolean(account),
+    headers: {
+      'content-type': 'application/json',
+      ...(account ? asBasic(account.name, account.password) : {}),
+    },
+    body: JSON.stringify({
+      path: remoteDir,
+      force,
+      files: files.map(([name, content]) => ({ name, size: Buffer.byteLength(content) })),
+    }),
+  })
+  let plan = null
+  try {
+    plan = JSON.parse(res.text)
+  } catch {
+    /* 形态问题由断言报告 */
+  }
+  if (res.reset || res.status !== 200 || !plan?.task_id) return { res, plan, data: null, task: null }
+  const rest = files.filter(([name]) => !plan.skip.includes(name))
+  // `feedAs`：换一个身份去喂数据（任务只认登记它的会话）
+  const data = await upload(remoteDir, rest, { force, account: feedAs ?? account, task: plan.task_id })
+  // 数据没被收下（身份不对等）：任务没人喂，到点自己作废，这里不等它
+  if (data.reset || data.status !== 200) return { res, plan, data, task: null }
+  return { res, plan, data, task: await waitTask(plan.task_id, account) }
 }
 
 // ---------- 主流程 ----------
@@ -489,6 +521,89 @@ try {
       '被拒的操作一个都没生效（目录内容原样）',
       Array.isArray(got) && got.includes(`${P}u-new.txt`) && !got.includes(`${P}renamed.txt`),
       String(got)
+    )
+
+    // ---------- A2. 同一套闸门在两步上传上（新前端先登记、再流式发数据）----------
+    console.log('—— A2 只上传账号：登记接口的覆盖闸 ——')
+    const outOfScope = (r) => !r.reset && r.status === 403 && r.text.includes('"out_of_scope"')
+    const tasksBeforeA2 = (await taskIds(A)).length
+    let a1 = await beginStream(TMP, [[`${P}seed.txt`, 'tamper']], { account: A })
+    check(
+      '登记已存在的名字（大小不同）→ 403 forbidden，提示不能覆盖',
+      denied(a1.res) && /同名/.test(a1.res.text) && /不能覆盖/.test(a1.res.text),
+      `${a1.res.status} ${a1.res.text.slice(0, 100)}`
+    )
+    check(
+      '被拒的登记没有建出任务',
+      (await taskIds(A)).length === tasksBeforeA2,
+      `${tasksBeforeA2} → ${(await taskIds(A)).length} 个任务`
+    )
+    let a2 = await beginStream(TMP, [[`${P}seed.txt`, 'tamper']], { account: A, force: true })
+    check('登记带 force 也不豁免 → 403 forbidden', denied(a2.res), `${a2.res.status} ${a2.res.text.slice(0, 80)}`)
+    let a3 = await beginStream(
+      TMP,
+      [
+        [`${P}u-b-multi.txt`, 'fresh'],
+        [`${P}seed.txt`, 'tamper'],
+      ],
+      { account: A }
+    )
+    check('多文件里有一个撞名 → 整个登记 403', denied(a3.res), `${a3.res.status} ${a3.res.text.slice(0, 80)}`)
+    got = await names(TMP)
+    check('整批被拒：没撞名的那一个也没传', Array.isArray(got) && !got.includes(`${P}u-b-multi.txt`), String(got))
+    let a4 = await beginStream(TMP, [[`sub/${P}u-in-sub.txt`, 'xx']], { account: A })
+    check('子路径里的同名 → 403 forbidden', denied(a4.res), `${a4.res.status} ${a4.res.text.slice(0, 80)}`)
+    // 以 `..` 开头的子路径（独立的点段）才是越界；点段夹在目录名中间的是合法相对路径，
+    // 后端会接着去列那个目录，库以「非法或不安全的名称」拒掉——同样不建任务。
+    let a5 = await beginStream(TMP, [[`../${P}escape.txt`, 'x']], { account: A })
+    check('子路径带点段 → 403 out_of_scope', outOfScope(a5.res), `${a5.res.status} ${a5.res.text.slice(0, 60)}`)
+    let a6 = await beginStream('/cirrus-test', [[`${P}escape.txt`, 'x']], { account: A })
+    check(
+      '目标目录在根文件夹之外 → 403 out_of_scope',
+      outOfScope(a6.res),
+      `${a6.res.status} ${a6.res.text.slice(0, 60)}`
+    )
+
+    // 新名字：登记 200，数据流过去，任务成功，文件落在目录里。
+    let a7 = await beginStream(TMP, [[`${P}u-b-new.txt`, 'fresh']], { account: A })
+    check(
+      '登记新名字 → 200 且任务成功',
+      !a7.res.reset && a7.res.status === 200 && a7.task?.status === 'finished',
+      `${a7.res.status} ${a7.res.text.slice(0, 80)} 任务 ${a7.task?.status ?? '无'}${a7.task?.error ? ' ' + a7.task.error : ''}`
+    )
+    got = await names(TMP)
+    check('新文件出现在目录里', Array.isArray(got) && got.includes(`${P}u-b-new.txt`), String(got))
+
+    // 同名同大小 = 上次传上去的：不算撞，登记时跳过、不建任务、不碰云端（续传不受闸门影响）。
+    const tasksBefore8 = (await taskIds(A)).length
+    let a8 = await beginStream(TMP, [[`${P}u-b-new.txt`, 'again']], { account: A })
+    check(
+      '同名同大小（上次传的）→ 登记成功、全部跳过、不建任务',
+      !a8.res.reset &&
+        a8.res.status === 200 &&
+        a8.plan?.task_id === null &&
+        JSON.stringify(a8.plan?.skip) === JSON.stringify([`${P}u-b-new.txt`]),
+      `${a8.res.status} ${a8.res.text.slice(0, 100)}`
+    )
+    check(
+      '全部跳过的登记没有建出任务',
+      (await taskIds(A)).length === tasksBefore8,
+      `${tasksBefore8} → ${(await taskIds(A)).length} 个任务`
+    )
+
+    // 任务只认登记它的会话：别的账号拿不到、也喂不进数据。
+    let a9 = await beginStream(TMP, [[`${P}u-b-fed.txt`, 'fresh']], { account: A, feedAs: accounts.full })
+    check(
+      '别的账号拿这个任务 id 喂数据 → 任务不存在（404），数据不收',
+      a9.data && a9.data.status === 404 && /不存在/.test(a9.data.text),
+      `${a9.data?.status ?? '?'} ${a9.data?.text.slice(0, 60)}`
+    )
+    // 上面那次没喂进去：任务还在等数据，由登记它的账号重新登记一份、自己喂。
+    let a10 = await beginStream(TMP, [[`${P}u-b-fed.txt`, 'fresh']], { account: A })
+    check(
+      '登记它的账号自己喂数据 → 任务成功',
+      a10.task?.status === 'finished',
+      `${a10.res.status} 任务 ${a10.task?.status ?? '无'}${a10.task?.error ? ' ' + a10.task.error : ''}`
     )
 
     // ---------- B. 删除账号（web + web-delete，根 = 自建目录）----------
