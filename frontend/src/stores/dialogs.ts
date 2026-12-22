@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
 import type { AccountView, FileItem, GalleryItem } from '../api/types'
 
 export interface PromptRequest {
@@ -87,7 +88,9 @@ export const useDialogsStore = defineStore('dialogs', {
     /** 打开一层弹窗；已有弹窗时叠在上面 */
     open(req: DialogRequest) {
       dialogSeq += 1
-      this.stack.push({ id: dialogSeq, req })
+      // markRaw：请求对象是静态载荷 + 回调，包一层响应式代理会让「按请求引用关自己那层」
+      // 的身份比对（close / 监听确认框被取消）永远对不上
+      this.stack.push({ id: dialogSeq, req: markRaw(req) })
     },
     /**
      * 关掉弹窗。不带参数 = 关掉栈顶那层（按钮 / Esc 都只从栈顶发起）；
