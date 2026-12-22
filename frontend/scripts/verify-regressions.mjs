@@ -507,7 +507,10 @@ async function pinsSection(browser, check, errors) {
 // 有的已结束任务 total = 0、processed = 0（如整次没有内容要传的同步）。现在的约定统一
 // 走 stores/transfer.ts::transferProgress：已成功结束一律 100%；终态且 total <= 0 不画
 // 条、不显示百分比和字节数（保留状态文字 / 备注 / 错误）；失败 / 取消有字节保留实际进度；
-// 进行中显示实际进度。
+// 进行中且总量已出显示实际进度；进行中且总量还没出（保存目录要先列整棵树、下载到本机 /
+// 同步「立即运行」要先做计划）是不确定态——条在动（滑动小节）、无百分比无字节、取消
+// 按钮照常，总量一到恢复确定态。任务坞右下角的合计胶囊：只累计确定量；全是没确定量的行
+// 时画同款滑动小节。
 async function transfersSection(browser, check, errors) {
   console.log('—— 回归：传输进度显示 ——')
   let total = 0
@@ -517,30 +520,87 @@ async function transfersSection(browser, check, errors) {
     if (!ok) failed += 1
     check(name, ok, detail)
   }
+  const now = Date.now()
+  const mk = (id, kind, status, totalBytes, processed, extra = {}) => ({
+    id,
+    kind,
+    name: id,
+    target: '',
+    total: totalBytes,
+    processed,
+    confirmed: false,
+    status,
+    error: null,
+    note: null,
+    createdAt: now,
+    ...extra,
+  })
+
+  // 一个任务块（名称 span 的上两级 = 行根）的形状：文本、确定条的内联宽度、
+  // 不确定小节（tf-indet / dock-indet）及其动画名、行内取消按钮
+  const block = (page, scopeSel, title) =>
+    page.evaluate(
+      (scopeSel, title) => {
+        const scope = scopeSel ? document.querySelector(scopeSel) : document
+        if (!scope) return null
+        const span = [...scope.querySelectorAll('span[title]')].find(
+          (s) => s.title === title && s.textContent.trim() === title
+        )
+        if (!span) return null
+        const el = span.parentElement.parentElement
+        const bar = el.querySelector('[style*="width"]')
+        const indet = el.querySelector('.tf-indet,.dock-indet')
+        return {
+          text: el.textContent.replace(/\s+/g, ' ').trim(),
+          width: bar ? bar.style.width : null,
+          indet: !!indet,
+          anim: indet ? getComputedStyle(indet).animationName : '',
+          hasCancel: !!el.querySelector('button[title="取消"]'),
+        }
+      },
+      scopeSel,
+      title
+    )
+  async function waitBlock(page, scopeSel, title, timeout = 10000) {
+    const end = Date.now() + timeout
+    while (Date.now() < end) {
+      const b = await block(page, scopeSel, title)
+      if (b) return b
+      await sleep(50)
+    }
+    throw new Error(`等待超时：${scopeSel ?? '页面'} 里没找到 ${title}`)
+  }
+
+  // 右下角胶囊条（收起态）里的合计条形状：滑动小节（没确定量）或内联宽度的确定条
+  const pillBar = (page) =>
+    page.evaluate(() => {
+      const pill = [...document.querySelectorAll('button')]
+        .filter((b) => /个任务|^传输$/.test(b.textContent.trim()))
+        .sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y)[0]
+      if (!pill) return null
+      const track = pill.querySelector('div.rounded-full')
+      const inner = track?.firstElementChild
+      return {
+        text: pill.textContent.replace(/\s+/g, ' ').trim(),
+        hasTrack: !!track,
+        indet: !!inner?.classList.contains('dock-indet'),
+        anim: inner ? getComputedStyle(inner).animationName : '',
+        width: inner instanceof HTMLElement ? inner.style.width : null,
+      }
+    })
+
   await withFreshContext(browser, async (ctx) => {
     const page = await ctx.newPage()
     await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
     wireErrors(page, '传输', hit, errors)
 
-    const now = Date.now()
-    const mk = (id, kind, status, totalBytes, processed, extra = {}) => ({
-      id,
-      kind,
-      name: id,
-      target: '',
-      total: totalBytes,
-      processed,
-      confirmed: false,
-      status,
-      error: null,
-      note: null,
-      createdAt: now,
-      ...extra,
-    })
     // 与真实后端 /api/transfers 的字段一致；T-done-empty 就是真实账号上存在的那种条目。
     // T-running2 供「取消 / 清空已完成」的行为断言用；T-extra-* 纯粹把列表撑高，
     // 让传输页滚动区真的能滚（列头固定的断言要滚得动）。
-    const TASKS = [
+    // T-running-zero：进行中但总量还没出来（后端要先列整棵树 / 做计划）；置位
+    // zeroTotalArrived 后同一个任务 id 带上总量重放，模拟「总量到了」。
+    let zeroTotalArrived = false
+    const TASKS = () => [
       mk('T-done-empty', 'sync', 'finished', 0, 0, { note: '3 项已存在，已跳过' }),
       mk('T-done-full', 'upload', 'finished', 1000, 1000),
       mk('T-done-short', 'download', 'finished', 1000, 990),
@@ -549,6 +609,9 @@ async function transfersSection(browser, check, errors) {
       mk('T-cancelled', 'upload', 'cancelled', 0, 0),
       mk('T-running', 'download', 'running', 1000, 250),
       mk('T-running2', 'download', 'running', 2000, 500),
+      zeroTotalArrived
+        ? mk('T-running-zero', 'download', 'running', 8000, 2000)
+        : mk('T-running-zero', 'download', 'running', 0, 0),
       ...Array.from({ length: 16 }, (_, i) => mk(`T-extra-${i + 1}`, 'upload', 'finished', 1000, 1000)),
     ]
 
@@ -557,7 +620,7 @@ async function transfersSection(browser, check, errors) {
       const url = new URL(req.url())
       try {
         if (url.pathname === '/api/transfers' && req.method() === 'GET')
-          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(TASKS) })
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(TASKS()) })
         // 取消任务的 DELETE：应答成功，让 store 把任务置为已取消（真实后端同语义）
         if (url.pathname.startsWith('/api/transfers/') && req.method() === 'DELETE')
           return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
@@ -570,77 +633,67 @@ async function transfersSection(browser, check, errors) {
       return req.continue()
     })
 
-    // 取某个作用域里一个任务块的文本与条宽（任务块 = 名称 span 的上两级）
-    const block = (scopeSel, title) =>
-      page.evaluate(
-        (scopeSel, title) => {
-          const scope = scopeSel ? document.querySelector(scopeSel) : document
-          if (!scope) return null
-          const span = [...scope.querySelectorAll('span[title]')].find(
-            (s) => s.title === title && s.textContent.trim() === title
-          )
-          if (!span) return null
-          const el = span.parentElement.parentElement
-          const bar = el.querySelector('[style*="width"]')
-          return { text: el.textContent.replace(/\s+/g, ' ').trim(), width: bar ? bar.style.width : null }
-        },
-        scopeSel,
-        title
-      )
-    async function waitBlock(scopeSel, title, timeout = 10000) {
-      const end = Date.now() + timeout
-      while (Date.now() < end) {
-        const b = await block(scopeSel, title)
-        if (b) return b
-        await sleep(50)
-      }
-      throw new Error(`等待超时：${scopeSel ?? '页面'} 里没找到 ${title}`)
-    }
-
-    // 对一个作用域（传输页整个文档 / 传输坞面板）断言全部 7 种任务形状
+    // 对一个作用域（传输页整个文档 / 传输坞面板）断言全部 8 种任务形状
     async function assertAll(label, scopeSel) {
-      let b = await waitBlock(scopeSel, 'T-done-empty')
+      let b = await waitBlock(page, scopeSel, 'T-done-empty')
       hit(
         `${label} 已完成且无字节：没有 0%、没有字节数，保留「已完成」与备注`,
         !b.text.includes('0%') &&
           !b.text.includes('0 B') &&
           b.text.includes('已完成') &&
           b.text.includes('已跳过') &&
-          b.width === null,
+          b.width === null &&
+          !b.indet,
         b.text
       )
-      b = await waitBlock(scopeSel, 'T-done-full')
+      b = await waitBlock(page, scopeSel, 'T-done-full')
       hit(
         `${label} 已完成（processed = total）：100%`,
         b.text.includes('100%') && b.width === '100%',
         `${b.text} | 条宽 ${b.width}`
       )
-      b = await waitBlock(scopeSel, 'T-done-short')
+      b = await waitBlock(page, scopeSel, 'T-done-short')
       hit(
         `${label} 已完成但字节数略少：仍按 100%`,
         b.text.includes('100%') && b.width === '100%',
         `${b.text} | 条宽 ${b.width}`
       )
-      b = await waitBlock(scopeSel, 'T-failed-empty')
+      b = await waitBlock(page, scopeSel, 'T-failed-empty')
       hit(
         `${label} 失败且无字节：不画条、没有百分比，保留错误`,
         !b.text.includes('%') &&
           !b.text.includes('0 B') &&
           b.text.includes('失败') &&
           b.text.includes('网络错误') &&
-          b.width === null,
+          b.width === null &&
+          !b.indet,
         b.text
       )
-      b = await waitBlock(scopeSel, 'T-failed-part')
+      b = await waitBlock(page, scopeSel, 'T-failed-part')
       hit(
         `${label} 失败有进度：显示实际 40%`,
         b.text.includes('40%') && b.width === '40%',
         `${b.text} | 条宽 ${b.width}`
       )
-      b = await waitBlock(scopeSel, 'T-cancelled')
-      hit(`${label} 已取消且无字节：没有百分比`, !b.text.includes('%') && b.text.includes('已取消'), b.text)
-      b = await waitBlock(scopeSel, 'T-running')
+      b = await waitBlock(page, scopeSel, 'T-cancelled')
+      hit(
+        `${label} 已取消且无字节：没有百分比、不画条`,
+        !b.text.includes('%') && b.text.includes('已取消') && b.width === null && !b.indet,
+        b.text
+      )
+      b = await waitBlock(page, scopeSel, 'T-running')
       hit(`${label} 进行中：显示实际 25%`, b.text.includes('25%') && b.width === '25%', `${b.text} | 条宽 ${b.width}`)
+      b = await waitBlock(page, scopeSel, 'T-running-zero')
+      hit(
+        `${label} 进行中且总量未出（total = 0）：不确定态小节在动、没有 0% 与字节、取消按钮照常`,
+        b.indet &&
+          /indet-move/.test(b.anim) &&
+          !/(^|\D)0%/.test(b.text) &&
+          !b.text.includes('0 B') &&
+          b.width === null &&
+          b.hasCancel,
+        `${b.text} | 条宽 ${b.width} | 小节动画 ${b.anim} | 取消按钮 ${b.hasCancel}`
+      )
       const whole = await page.evaluate(
         (s) => (document.querySelector(s) ?? document.body).textContent.replace(/\s+/g, ' '),
         scopeSel ?? 'body'
@@ -667,7 +720,7 @@ async function transfersSection(browser, check, errors) {
           .find((b) => b.textContent.trim() === '传输' || b.title === '传输')
           .click()
       )
-      await waitBlock(null, 'T-done-empty')
+      await waitBlock(page, null, 'T-done-empty')
       await sleep(300)
       await assertAll('传输页', null)
       await page.screenshot({ path: tmpShot('transfer-view.png') })
@@ -692,7 +745,18 @@ async function transfersSection(browser, check, errors) {
 
       // 页头（横幅第 2 行）：进行中数量胶囊
       const pillText = await page.$eval('[data-view-header-slot]', (el) => el.textContent.replace(/\s+/g, ' '))
-      hit('传输页页头：进行中数量胶囊', pillText.includes('2 个进行中'), pillText)
+      hit('传输页页头：进行中数量胶囊', pillText.includes('3 个进行中'), pillText)
+
+      // 右下角胶囊条（收起态）：有确定量的行时照旧显示确定量的合计
+      //（T-running + T-running2 = 750 / 3000 = 25%；总量未出的 T-running-zero 不进合计）
+      {
+        const p = await pillBar(page)
+        hit(
+          '胶囊条有确定量：确定条 25%、不是滑动小节',
+          !!p && p.hasTrack && !p.indet && p.width === '25%' && !/indet-move/.test(p.anim),
+          p ? `${p.text} | 条宽 ${p.width} | 小节 ${p.indet} | 动画 ${p.anim}` : '找不到胶囊条'
+        )
+      }
 
       // 展开传输坞：胶囊条在右下角（取匹配「N 个任务 / 传输」的按钮里最靠下的那个），
       // 展开后给面板打上 #dock-panel 标，断言只在这个作用域里做
@@ -708,10 +772,63 @@ async function transfersSection(browser, check, errors) {
           .sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y)[0]
         pill.parentElement.firstElementChild.id = 'dock-panel'
       })
-      await waitBlock('#dock-panel', 'T-done-empty')
+      await waitBlock(page, '#dock-panel', 'T-done-empty')
       await sleep(400)
       await assertAll('传输坞', '#dock-panel')
       await page.screenshot({ path: tmpShot('transfer-dock.png') })
+
+      // 总量到位：置位后点横幅导航列的「刷新」（重新拉一遍 GET /api/transfers，同一任务 id
+      // 就地更新），T-running-zero 恢复确定态——25%、字节出现、滑动小节消失；胶囊照旧确定条
+      zeroTotalArrived = true
+      await page.evaluate(() => {
+        document.querySelector('[data-header-row] button[title="刷新"]').click()
+      })
+      {
+        const end = Date.now() + 10000
+        let recovered = null
+        while (Date.now() < end) {
+          recovered = await block(page, null, 'T-running-zero')
+          if (recovered && !recovered.indet && recovered.width === '25%') break
+          await sleep(50)
+        }
+        hit(
+          '总量到位后恢复确定态：25% 与字节出现、不再是滑动小节',
+          !!recovered &&
+            !recovered.indet &&
+            recovered.width === '25%' &&
+            recovered.text.includes('25%') &&
+            /\d+(\.\d+)? KB \/ \d+(\.\d+)? KB/.test(recovered.text) &&
+            recovered.hasCancel,
+          recovered ? `${recovered.text} | 条宽 ${recovered.width} | 小节 ${recovered.indet}` : '超时未变化'
+        )
+        const p = await pillBar(page)
+        hit(
+          '胶囊条总量到位后照旧：确定条、不是滑动小节',
+          !!p && p.hasTrack && !p.indet && !!p.width && !/indet-move/.test(p.anim),
+          p ? `${p.text} | 条宽 ${p.width} | 小节 ${p.indet}` : '找不到胶囊条'
+        )
+      }
+
+      // 取消 T-running-zero（刚从不确定态恢复的那行）：取消按钮照常可用，
+      // 终态且 total 有值按已传/总量收尾、不再有滑动小节
+      await page.evaluate(() => {
+        const span = [...document.querySelectorAll('span[title]')].find((s) => s.title === 'T-running-zero')
+        span.closest('.tf-row').querySelector('button[title="取消"]').click()
+      })
+      {
+        const end = Date.now() + 5000
+        let row = null
+        while (Date.now() < end) {
+          row = await block(page, null, 'T-running-zero')
+          if (row && row.text.includes('已取消') && !row.hasCancel && !row.indet) break
+          await sleep(50)
+        }
+        hit(
+          '取消总量未出过的行：变「已取消」、按钮消失、没有滑动小节',
+          !!row && row.text.includes('已取消') && !row.hasCancel && !row.indet,
+          row ? row.text : '超时未变化'
+        )
+      }
 
       // 收起传输坞：面板卸载，后续点击只作用于传输页的行
       await page.evaluate(() => {
@@ -774,6 +891,101 @@ async function transfersSection(browser, check, errors) {
     } catch (e) {
       hit('脚本执行中断', false, String(e).slice(0, 300))
       await page.screenshot({ path: tmpShot('transfer-error.png') }).catch(() => {})
+    }
+  })
+
+  // 第二个隐身上下文：进行中的行只有不确定态（总量都没出来）——胶囊条画滑动小节；
+  // 取消其一后仍剩不确定态的行，胶囊照旧滑动小节。
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 })
+    wireErrors(page, '传输坞合计', hit, errors)
+    const TASKS2 = [
+      mk('Z-a', 'download', 'running', 0, 0),
+      mk('Z-b', 'download', 'running', 0, 0),
+      mk('Z-done', 'sync', 'finished', 0, 0, { note: '整次没有内容要传' }),
+    ]
+    page.setRequestInterception(true)
+    page.on('request', (req) => {
+      const url = new URL(req.url())
+      try {
+        if (url.pathname === '/api/transfers' && req.method() === 'GET')
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(TASKS2) })
+        if (url.pathname.startsWith('/api/transfers/') && req.method() === 'DELETE')
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
+        if (url.pathname === '/api/events')
+          return req.respond({ status: 200, contentType: 'text/event-stream', body: '' })
+      } catch {
+        /* 页面已离开，响应无人接 */
+      }
+      return req.continue()
+    })
+
+    try {
+      await page.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 90000 })
+      await page.waitForFunction(
+        () =>
+          [...document.querySelectorAll('aside button')].some(
+            (b) => b.textContent.trim() === '传输' || b.title === '传输'
+          ),
+        { timeout: 60000 }
+      )
+      await page.evaluate(() =>
+        [...document.querySelectorAll('aside button')]
+          .find((b) => b.textContent.trim() === '传输' || b.title === '传输')
+          .click()
+      )
+      const zb = await waitBlock(page, null, 'Z-a')
+      hit(
+        '传输页只有不确定态的行：行内滑动小节、没有 0% 与字节、取消按钮照常',
+        zb.indet && /indet-move/.test(zb.anim) && !/(^|\D)0%/.test(zb.text) && !zb.text.includes('0 B') && zb.hasCancel,
+        `${zb.text} | 条宽 ${zb.width} | 小节动画 ${zb.anim}`
+      )
+      // 胶囊条（收起态）：没有任何确定量 → 滑动小节、无内联宽度
+      await page.waitForFunction(
+        () => [...document.querySelectorAll('button')].some((b) => /个任务/.test(b.textContent.trim())),
+        {
+          timeout: 10000,
+        }
+      )
+      {
+        const p = await pillBar(page)
+        hit(
+          '胶囊条只有不确定态的行：滑动小节在动、没有确定条',
+          !!p && p.hasTrack && p.indet && /indet-move/.test(p.anim) && !p.width && p.text.includes('2 个任务'),
+          p ? `${p.text} | 条宽 ${p.width} | 小节 ${p.indet} | 动画 ${p.anim}` : '找不到胶囊条'
+        )
+      }
+      await page.screenshot({ path: tmpShot('transfer-pill-indet.png') })
+
+      // 取消 Z-a：行变「已取消」且不画条；仍剩一条不确定态的行 → 胶囊照旧滑动小节
+      await page.evaluate(() => {
+        const span = [...document.querySelectorAll('span[title]')].find((s) => s.title === 'Z-a')
+        span.closest('.tf-row').querySelector('button[title="取消"]').click()
+      })
+      {
+        const end = Date.now() + 5000
+        let row = null
+        while (Date.now() < end) {
+          row = await block(page, null, 'Z-a')
+          if (row && row.text.includes('已取消') && !row.hasCancel && !row.indet) break
+          await sleep(50)
+        }
+        hit(
+          '取消不确定态的行（total = 0）：变「已取消」、不画条也没有滑动小节',
+          !!row && row.text.includes('已取消') && !row.hasCancel && !row.indet && row.width === null,
+          row ? row.text : '超时未变化'
+        )
+        const p = await pillBar(page)
+        hit(
+          '取消后仍剩不确定态的行：胶囊条照旧滑动小节',
+          !!p && p.hasTrack && p.indet && /indet-move/.test(p.anim) && !p.width,
+          p ? `${p.text} | 条宽 ${p.width} | 小节 ${p.indet}` : '找不到胶囊条'
+        )
+      }
+    } catch (e) {
+      hit('脚本执行中断', false, String(e).slice(0, 300))
+      await page.screenshot({ path: tmpShot('transfer-pill-error.png') }).catch(() => {})
     }
   })
   console.log(`小计 ${total} 项，失败 ${failed} 项`)

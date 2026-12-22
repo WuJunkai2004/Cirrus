@@ -110,7 +110,7 @@ function deriveFlags(status: string) {
 export interface TransferProgressView {
   /** 是否显示进度条（不确定态也显示条，但不带百分比与字节） */
   show: boolean
-  /** 不确定态：有事在做但没有可显示的量（算哈希期间），条在动、无百分比无字节 */
+  /** 不确定态：有事在做但没有可显示的量（算哈希期间；后端任务总量出来之前），条在动、无百分比无字节 */
   indeterminate: boolean
   /** 条宽与百分比文字（0~100） */
   percent: number
@@ -122,8 +122,11 @@ const HIDDEN_BAR: TransferProgressView = { show: false, indeterminate: false, pe
 
 export function transferProgress(t: TransferTaskView): TransferProgressView {
   const ended = t.done || t.failed || t.cancelled
-  // 算哈希的本地行：条在动，但没有可显示的量——无百分比、无字节，也永远到不了 100%
-  if (!ended && t.indeterminate) return { show: true, indeterminate: true, percent: 0, processed: 0, total: 0 }
+  // 进行中但没有可显示的量：算哈希的本地行；后端任务在总量出来之前（保存目录要先列
+  // 整棵树、下载到本机 / 同步「立即运行」要先做计划）total 还是 0——条在动，无百分比
+  // 无字节，也到不了 100%；总量一到走下面的确定态分支
+  if (!ended && (t.indeterminate || t.total <= 0))
+    return { show: true, indeterminate: true, percent: 0, processed: 0, total: 0 }
   // 终态且没有字节信息（含哈希期间就被取消的行）：不画条，绝不能显示成 0%
   if (ended && (t.total <= 0 || t.indeterminate)) return HIDDEN_BAR
   // 已成功结束：一律按 100% 显示（成功收尾时 processed 可能略小于 total）
@@ -154,8 +157,9 @@ export const useTransferStore = defineStore('transfer', {
       let total = 0
       for (const t of state.tasks) {
         if (t.done || t.failed || t.cancelled) continue
-        // 算哈希的行没有可累计的量：不进合计（否则胶囊条会先冲高再回落）
-        if (t.indeterminate) continue
+        // 没有确定量的行（算哈希；后端任务总量出来之前）不进合计：合计只累计确定量，
+        // 全是没有确定量的行时 total 为 0，胶囊据此画滑动小节（TransferDock）
+        if (t.indeterminate || t.total <= 0) continue
         processed += t.processed
         total += t.total
       }

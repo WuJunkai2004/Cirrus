@@ -84,7 +84,7 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
               <span v-if="prog(t).show && !prog(t).indeterminate">
                 {{ formatBytes(prog(t).processed) }} / {{ formatBytes(prog(t).total) }}
               </span>
-              <span v-if="t.speed > 1">{{ formatSpeed(t.speed) }}</span>
+              <span v-if="t.speed > 1 && !prog(t).indeterminate">{{ formatSpeed(t.speed) }}</span>
               <span v-if="t.error" class="truncate text-error">{{ t.error }}</span>
               <span v-if="t.done && t.note" class="truncate text-dim" :title="t.note">{{ t.note }}</span>
             </div>
@@ -104,7 +104,10 @@ function statusText(t: { done: boolean; failed: boolean; cancelled: boolean; sta
         {{ transfer.activeCount ? `${transfer.activeCount} 个任务` : '传输' }}
       </span>
       <div v-if="transfer.activeCount" class="h-1.5 w-20 overflow-hidden rounded-full bg-base-content/8">
+        <!-- 没有任何确定量（全是不确定态的行：算哈希 / 后端总量未出）时画滑动小节——有事在做，但不显示假合计 -->
+        <div v-if="transfer.overall.total <= 0" class="dock-indet h-full rounded-full bg-primary" />
         <div
+          v-else
           class="h-full rounded-full bg-primary transition-[width] duration-300"
           :style="{ width: `${percent(transfer.overall.processed, transfer.overall.total)}%` }"
         />

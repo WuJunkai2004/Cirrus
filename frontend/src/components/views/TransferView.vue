@@ -138,9 +138,9 @@ function subText(t: TransferTaskView) {
             <span v-else class="text-faint">—</span>
           </div>
 
-          <!-- 速度 -->
+          <!-- 速度：不确定态的行没有可显示的量，速度一并隐藏 -->
           <div class="tf-col-speed text-right text-xs text-dim tabular-nums">
-            <span v-if="t.speed > 1">{{ formatSpeed(t.speed) }}</span>
+            <span v-if="t.speed > 1 && !prog(t).indeterminate">{{ formatSpeed(t.speed) }}</span>
             <span v-else class="text-faint">—</span>
           </div>
 
