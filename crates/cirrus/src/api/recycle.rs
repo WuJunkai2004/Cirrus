@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
+use cloud139::{EntryKind, TrashItem, TrashListOptions, TrashPage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use crate::util::format_cloud_time;
 
 /// 列表每页的默认条数与上限。云端限制每页 1~100 条（真机实测，超出直接报错）。
 const DEFAULT_LIMIT: i32 = 100;
@@ -58,35 +60,35 @@ pub async fn list(
     let limit = normalize_limit(q.limit).map_err(ApiError::bad_request)?;
     let client = state.client().await?;
     // 空游标视同第一页（官方前端在游标为空时也置 null）。
-    let cursor = q.cursor.filter(|cursor| !cursor.is_empty());
-    let page = state
+    let options = TrashListOptions::default().with_page_size(limit);
+    let options = match q.cursor.filter(|cursor| !cursor.is_empty()) {
+        Some(cursor) => options.with_cursor(cursor),
+        None => options,
+    };
+    let page: TrashPage = state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(
-                client
-                    .personal()
-                    .recycle_list_page(cursor.as_deref(), limit),
-            )
+            tokio::runtime::Handle::current()
+                .block_on(client.personal().list_trash_with_options(options))
         })
         .await??;
-    let items: Vec<Value> = page
-        .items
-        .iter()
-        .map(|item| {
-            json!({
-                "id": item.id,
-                "name": item.name,
-                "is_dir": item.is_dir,
-                "size": item.size,
-                "trashed_at": item.trashed_at,
-                "remaining_days": item.remaining_days,
-                "parent_id": item.parent_id,
-            })
-        })
-        .collect();
+    let items: Vec<Value> = page.items.iter().map(recycle_item_json).collect();
     Ok(Json(json!({
         "items": items,
         "next_cursor": page.next_cursor,
     })))
+}
+
+/// 回收站条目的接口形态。时间与目录列表条目的 `modified` 同一格式（东八区墙钟），
+/// 云端没给大小时按 0（与目录一致）。
+fn recycle_item_json(item: &TrashItem) -> Value {
+    json!({
+        "id": item.id,
+        "name": item.name,
+        "is_dir": item.kind == EntryKind::Folder,
+        "size": item.size.unwrap_or(0),
+        "trashed_at": format_cloud_time(item.trashed_at),
+        "remaining_days": item.remaining_days,
+    })
 }
 
 /// `POST /api/recycle/restore`：批量还原到删除前的原位置。
@@ -99,7 +101,7 @@ pub async fn restore(
     let ids = dto.ids;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.personal().recycle_restore(&ids))
+            tokio::runtime::Handle::current().block_on(client.personal().restore_from_trash(&ids))
         })
         .await??;
     // 还原的条目会回到各自的原目录：整体清掉列表缓存，并解除相关墓碑。
@@ -107,7 +109,8 @@ pub async fn restore(
     Ok(Json(json!({ "ok": true, "task_id": null })))
 }
 
-/// `POST /api/recycle/delete`：批量彻底删除（不可恢复）。
+/// `POST /api/recycle/delete`：批量彻底删除（不可恢复）。库会先翻回收站核对整批 id，
+/// 有一个不在回收站（已还原 / 已删除）就整批不提交。
 pub async fn delete(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<RecycleIdsDto>,
@@ -117,7 +120,7 @@ pub async fn delete(
     let ids = dto.ids;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.personal().recycle_delete(&ids))
+            tokio::runtime::Handle::current().block_on(client.personal().purge_from_trash(&ids))
         })
         .await??;
     Ok(Json(json!({ "ok": true, "task_id": null })))

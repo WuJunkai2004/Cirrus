@@ -386,7 +386,6 @@ function addRecycle(name, isDir, size, ageDays, remainingDays) {
     size,
     trashed_at: iso(ageDays),
     remaining_days: remainingDays,
-    parent_id: null,
   })
 }
 addRecycle('旧项目归档', true, 0, 1, 3)

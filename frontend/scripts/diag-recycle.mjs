@@ -102,7 +102,7 @@ try {
   )
   const sample = first.json?.items?.[0]
   if (sample) {
-    const keys = ['id', 'name', 'is_dir', 'size', 'trashed_at', 'remaining_days', 'parent_id']
+    const keys = ['id', 'name', 'is_dir', 'size', 'trashed_at', 'remaining_days']
     const missing = keys.filter((k) => !(k in sample))
     check('抽样的条目字段齐全', missing.length === 0, missing.join(', ') || JSON.stringify(sample))
   } else {

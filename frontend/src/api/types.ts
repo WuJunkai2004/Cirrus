@@ -303,8 +303,6 @@ export interface RecycleItem {
   trashed_at: string
   /** 剩余保留天数；云端未返回时为 null */
   remaining_days: number | null
-  /** 删除前所在父目录的 ID；云端未返回时为 null */
-  parent_id: string | null
 }
 
 /** `GET /api/recycle?cursor=&limit=`：一页列表 */

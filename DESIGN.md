@@ -101,9 +101,9 @@ cloud139 v4.2.1 实际能力：**仅个人云**；一切操作基于**云端路�
 | POST | /api/files/move | `{sources:[], target_dir}` |
 | POST | /api/files/copy | `{sources:[], target_dir, allow_file_conflict?}` |
 | POST | /api/files/delete | `{path, recursive?}`（移入回收站） |
-| GET | /api/recycle | `?cursor=&limit=`（默认 100、上限 100——云端限制每页 1~100 条）→ `{items:[{id,name,is_dir,size,trashed_at,remaining_days,parent_id}], next_cursor}`；条目名不带路径 |
+| GET | /api/recycle | `?cursor=&limit=`（默认 100、上限 100——云端限制每页 1~100 条）→ `{items:[{id,name,is_dir,size,trashed_at,remaining_days}], next_cursor}`；条目名不带路径 |
 | POST | /api/recycle/restore | `{ids}`（非空且 ≤ 100）批量还原到删除前原位置；成功后整体清列表缓存 |
-| POST | /api/recycle/delete | `{ids}`（非空且 ≤ 100）彻底删除，不可恢复；没有「清空回收站」接口 |
+| POST | /api/recycle/delete | `{ids}`（非空且 ≤ 100）彻底删除，不可恢复；库先核对整批 id 都在回收站，有一个不在就整批 404、不提交；没有「清空回收站」接口 |
 | GET | /api/files/download | `?path=`（单个文件）→ `{url}`：对象存储的预签名直链（约 15 分钟有效，不绑定 IP）。前端让浏览器直连对象存储取字节，不经过本服务、不产生任务行；目录 / 空 / 根 → 400，不存在 → 404 |
 | POST | /api/downloads | `{remote_path}` → `{task_id}`：只登记一个 `pending` 任务（60 秒内没人取则作废） |
 | GET | /api/downloads/{id} | 流式下发：浏览器一连上就认领（`pending` → `running`，一个任务只能取一次，再次 409），文件原样透传、目录边从云端拉边打包成 zip（不压缩，`Content-Length` 精确）；进度 = 已推给浏览器的文件字节。中途出错（云端读失败 / 浏览器断开 / 取消）就掐断连接，浏览器不会把半个文件当完整的存下 |
