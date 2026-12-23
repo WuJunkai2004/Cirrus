@@ -14,7 +14,9 @@
 //! 6. 监控防抖：停歇 5 秒触发、两次运行至少间隔 30 秒；
 //! 7. 调度：启动错峰首跑 + 每 15 秒检查，触发前先推进 next_run。
 
-mod handlers;
+// handlers 里的登记桩要被 api::contract 引用（仅测试编译），模块本身保持
+// 对 crate 内可见即可。
+pub(crate) mod handlers;
 mod model;
 mod run;
 mod schedule;

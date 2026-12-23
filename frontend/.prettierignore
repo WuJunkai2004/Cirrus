@@ -2,3 +2,5 @@ dist
 node_modules
 package-lock.json
 public
+# Rust 写盘的机器产物（serde_json pretty 格式，Rust 侧逐字节比对它，不由 prettier 管）
+src/api/contract.schema.json

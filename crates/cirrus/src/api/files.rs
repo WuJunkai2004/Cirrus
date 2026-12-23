@@ -353,3 +353,7 @@ pub async fn delete(
     state.list_cache.hide(&parent, &[&name]);
     Ok(Json(json!({"ok": true})))
 }
+
+/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
+#[cfg(test)]
+pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}

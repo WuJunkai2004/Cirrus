@@ -1,0 +1,377 @@
+{
+  "$defs": {
+    "ErrorBody": {
+      "description": "所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。",
+      "properties": {
+        "code": {
+          "description": "业务错误码（如 `bad_request` / `forbidden` / `not_logged_in`）。",
+          "type": "string"
+        },
+        "message": {
+          "description": "面向用户的原因说明（全中文）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorBody",
+      "type": "object"
+    },
+    "OkResult": {
+      "description": "`POST /api/system/quit`、`POST /api/system/clear-cache` 的响应。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    },
+    "OpenMode": {
+      "description": "打开窗口的方式。",
+      "oneOf": [
+        {
+          "const": "app",
+          "description": "已启动 PWA。",
+          "type": "string"
+        },
+        {
+          "const": "browser",
+          "description": "打开了默认浏览器。",
+          "type": "string"
+        }
+      ]
+    },
+    "OpenResult": {
+      "description": "`POST /api/system/open` 的响应：打开（或聚焦）应用窗口的结果。",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/OpenMode"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "mode"
+      ],
+      "title": "OpenResult",
+      "type": "object"
+    },
+    "RecycleIdsDto": {
+      "description": "`POST /api/recycle/restore`、`POST /api/recycle/delete` 的请求体。",
+      "properties": {
+        "ids": {
+          "description": "要操作的回收站条目 id（非空，一次最多 100 个）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "title": "RecycleIdsDto",
+      "type": "object"
+    },
+    "RecycleItem": {
+      "description": "回收站条目（`GET /api/recycle` 的 `items` 元素）。云端可能保留多个同名条目。",
+      "properties": {
+        "id": {
+          "description": "同一账号下用于还原或彻底删除的条目标识。",
+          "type": "string"
+        },
+        "is_dir": {
+          "description": "是否目录。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "条目名称，不含原路径。",
+          "type": "string"
+        },
+        "remaining_days": {
+          "description": "剩余保留天数；云端没给时为 null。",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "文件大小（字节）；云端没给时按 0。",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trashed_at": {
+          "description": "移入回收站的时间（东八区墙钟，与目录列表的 `modified` 同一格式）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "is_dir",
+        "size",
+        "trashed_at",
+        "remaining_days"
+      ],
+      "type": "object"
+    },
+    "RecycleList": {
+      "description": "`GET /api/recycle` 的响应：回收站的一页（游标翻页）。",
+      "properties": {
+        "items": {
+          "description": "本页条目。",
+          "items": {
+            "$ref": "#/$defs/RecycleItem"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "原样传给下一次查询的游标；已到末页时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "title": "RecycleList",
+      "type": "object"
+    },
+    "RecycleMutationResult": {
+      "description": "`POST /api/recycle/restore`、`POST /api/recycle/delete` 的响应：\n操作同步完成，`task_id` 恒为 null（形态与传输类响应保持一致）。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "task_id"
+      ],
+      "title": "RecycleMutationResult",
+      "type": "object"
+    },
+    "SystemInfo": {
+      "description": "`GET /api/system/info` 的响应：版本 / 端口 / 目录 / 凭据状态 / 桌面集成状态。",
+      "properties": {
+        "account": {
+          "description": "登录的 139 账号；未登录时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "app_installed": {
+          "description": "是否已安装为应用（PWA）。",
+          "type": "boolean"
+        },
+        "base_url": {
+          "description": "本机访问入口（`http://127.0.0.1:<port>`）。",
+          "type": "string"
+        },
+        "cache_dir": {
+          "type": "string"
+        },
+        "config_dir": {
+          "type": "string"
+        },
+        "enable_thumbs": {
+          "description": "缩略图代理的总开关（设置项，截图 / 缩略图接口都看它）。",
+          "type": "boolean"
+        },
+        "log_path": {
+          "description": "日志文件路径；无法写日志时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "logged_in": {
+          "description": "139 凭据是否已配置且可用。",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "恒为 `Cirrus`。",
+          "type": "string"
+        },
+        "port": {
+          "description": "本次实际监听的端口（首选端口被占用时自动 +1 过的最终值）。",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tray": {
+          "description": "托盘图标是否已创建（当前平台不支持时为 false）。",
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "port",
+        "base_url",
+        "config_dir",
+        "cache_dir",
+        "logged_in",
+        "enable_thumbs",
+        "tray",
+        "app_installed",
+        "account",
+        "log_path"
+      ],
+      "title": "SystemInfo",
+      "type": "object"
+    },
+    "SystemSettings": {
+      "description": "`GET /api/system/settings` 的响应：启动相关的应用设置（落在 config.toml）。",
+      "properties": {
+        "auto_open": {
+          "description": "启动后打开窗口（命令行 `--hidden` 可临时关闭）。",
+          "type": "boolean"
+        },
+        "autostart": {
+          "description": "登录系统时自动启动到托盘；只有托盘可用（`/api/system/info` 的 `tray`）时可开启。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "auto_open",
+        "autostart"
+      ],
+      "title": "SystemSettings",
+      "type": "object"
+    },
+    "SystemSettingsDto": {
+      "description": "`PUT /api/system/settings` 的请求体：两个字段都可省略，省略按 false 处理。",
+      "properties": {
+        "auto_open": {
+          "default": false,
+          "type": "boolean"
+        },
+        "autostart": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "SystemSettingsDto",
+      "type": "object"
+    },
+    "TaskIdResult": {
+      "description": "`POST /api/downloads`（登记浏览器保存的目录下发任务）的响应。",
+      "properties": {
+        "task_id": {
+          "description": "新建传输任务的 id，可凭它取流（`GET /api/downloads/{id}`）或取消。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "TaskIdResult",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-cirrus-error": "ErrorBody",
+  "x-cirrus-routes": [
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/downloads",
+      "type": "TaskIdResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/recycle",
+      "type": "RecycleList"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/recycle/delete",
+      "type": "RecycleIdsDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/recycle/delete",
+      "type": "RecycleMutationResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/recycle/restore",
+      "type": "RecycleIdsDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/recycle/restore",
+      "type": "RecycleMutationResult"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/system/clear-cache",
+      "type": "OkResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/system/info",
+      "type": "SystemInfo"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/system/open",
+      "type": "OpenResult"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/system/quit",
+      "type": "OkResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/system/settings",
+      "type": "SystemSettings"
+    },
+    {
+      "dir": "req",
+      "method": "PUT",
+      "path": "/api/system/settings",
+      "type": "SystemSettingsDto"
+    },
+    {
+      "dir": "res",
+      "method": "PUT",
+      "path": "/api/system/settings",
+      "type": "SystemSettings"
+    }
+  ]
+}

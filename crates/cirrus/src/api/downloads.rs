@@ -39,6 +39,8 @@ use uuid::Uuid;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
 use crate::state::AppState;
+
+use super::dto;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::util;
 use crate::zip_stream::{ZipEntry, ZipStream};
@@ -59,7 +61,7 @@ pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
     Json(dto): Json<CreateDownloadDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::TaskIdResult>> {
     let path = dto.remote_path.trim().to_string();
     if path.is_empty() || path == "/" {
         return Err(ApiError::bad_request("remote_path 不能为空或根目录"));
@@ -79,7 +81,9 @@ pub async fn create(
             }
         });
     }
-    Ok(Json(json!({"task_id": transfer.id.to_string()})))
+    Ok(Json(dto::TaskIdResult {
+        task_id: transfer.id.to_string(),
+    }))
 }
 
 // ---------- 下发计划 ----------
@@ -929,6 +933,13 @@ async fn remove_any(path: &Path) -> std::io::Result<()> {
     } else {
         tokio::fs::remove_file(path).await
     }
+}
+
+/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
+#[cfg(test)]
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // POST /api/downloads
+    c.response::<dto::TaskIdResult>("POST /api/downloads");
 }
 
 #[cfg(test)]

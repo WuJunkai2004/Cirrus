@@ -146,3 +146,7 @@ pub async fn execute(
     let transfer = run::execute_preview(state, id, plan_id).await?;
     Ok(Json(json!({ "task_id": transfer.id.to_string() })))
 }
+
+/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
+#[cfg(test)]
+pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}

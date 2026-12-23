@@ -224,6 +224,10 @@ pub async fn gallery(
     })))
 }
 
+/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
+#[cfg(test)]
+pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

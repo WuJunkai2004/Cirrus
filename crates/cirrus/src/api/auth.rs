@@ -107,3 +107,7 @@ fn extract_authorization(raw: &str) -> String {
     }
     raw.to_string()
 }
+
+/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
+#[cfg(test)]
+pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}

@@ -22,6 +22,11 @@ tower-http = { version = "0.6", features = ["trace", "fs"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 接口契约的 schema 来源：带 JsonSchema 的类型经 api/contract.rs（仅测试编译）
+# 汇总成 frontend/src/api/contract.schema.json，再由 frontend/scripts/gen-api.mjs
+# 生成前端 TS。不要开 preserve_order 特性（它会全局打开 serde_json/preserve_order，
+# 改变整个程序的 JSON 键序）。
+schemars = { version = "1", features = ["chrono04", "uuid1"] }
 toml = "1"
 # 远程访问的 IP / CIDR 白名单（reqwest 传递依赖里已有，无新增编译单元）
 ipnet = "2.12"

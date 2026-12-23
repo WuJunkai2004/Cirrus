@@ -150,3 +150,7 @@ fn find_main_window() -> Option<WindowOwner> {
     .ok()?;
     WindowOwner::from_hwnd(hwnd)
 }
+
+/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
+#[cfg(test)]
+pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}

@@ -2,6 +2,10 @@
 
 pub mod accounts;
 pub mod auth;
+// 接口契约的汇总与 schema 落盘：只在测试里编译（`cargo test` 的
+// schema_file_is_up_to_date 兼作写盘器，见 contract.rs 顶部说明）。
+#[cfg(test)]
+mod contract;
 pub mod dialog;
 pub mod downloads;
 pub mod events;
@@ -16,6 +20,9 @@ pub mod system;
 pub mod transfers;
 pub mod upload;
 pub mod webdav;
+
+// 跨 handler 共用的接口形态（进契约，见 `contract`）。
+pub mod dto;
 
 use std::borrow::Cow;
 use std::sync::Arc;

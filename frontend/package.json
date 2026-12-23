@@ -9,9 +9,11 @@
     "preview": "vite preview",
     "mock": "node scripts/mock-server.mjs",
     "icons": "node scripts/render-icons.mjs",
-    "verify": "node scripts/verify.mjs",
+    "verify": "node scripts/gen-api.mjs --check && node scripts/verify.mjs",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "gen:api": "node scripts/gen-api.mjs",
+    "gen:api:check": "node scripts/gen-api.mjs --check"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -27,6 +29,7 @@
     "@types/node": "^26.6.12",
     "@vitejs/plugin-vue": "^6.1.1",
     "@vue/tsconfig": "^0.9.1",
+    "json-schema-to-typescript": "^16.0.0",
     "prettier": "^3.10.3",
     "puppeteer-core": "^26.1.0",
     "typescript": "~6.0.3",
