@@ -11,6 +11,8 @@ npm run dev          # Vite dev server（5173），/api 代理到 127.0.0.1:1390
 npm run build        # 类型闸门 + vue-tsc 类型检查 + vite build → dist/
 npm run check:types  # 类型严格化闸门（build 与 verify 的第一步，见根 AGENTS.md「类型闸门」）
 npm run check:types:selftest  # 闸门的变异自测（改 scripts/check-types.mjs 后必跑）
+npm run gen:api        # 改了 Rust 的接口之后跑：重新生成 src/api/contract.generated.ts 与 contract.schema.json
+npm run gen:api:check  # 只校验生成物是否最新（verify 的第一步；cargo test 里也有一道）
 npm run mock         # 无真实后端时用：mock API @ 127.0.0.1:13901
 #   窗口 2（Git Bash）：
 #   CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
@@ -30,10 +32,13 @@ npm run format:check # 只检查不改
 ```
 src/
 ├── api/              # REST 封装 + SSE（统一走 client.ts 的 http）
+│   │                 #   接口类型从 api/types.ts 拿：它只重导出 Rust 生成的 contract.generated.ts
+│   │                 #   （加几个从生成类型派生的意图类型），不手写任何接口形态；两个生成物不要手改
 ├── stores/           # pinia：tabs（标签页 + 分屏树）、transfer、session、auth、settings、
 │   │                 #   dirs、gallery、syncTasks、dialogs、context、labels、pins、clip、toast、ui
 ├── composables/      # useTitlebarArea（窗口控件几何）、useAppUpdate（PWA 自更新）等
 ├── utils/            # path / format / dnd（拖拽递归）/ menu（右键菜单项）/ remote 等
+├── workers/          # 后台 Web Worker（上传登记前算 SHA-256 的 hashWorker）
 ├── components/
 │   ├── titlebar/     # 标签条（WCO 标题栏、多标签、拖拽重排）
 │   ├── sidebar/      # 导航窗格（页面入口 + 固定文件夹）

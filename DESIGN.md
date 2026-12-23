@@ -91,51 +91,53 @@ Cirrus/
 
 vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个人云**；列表（分页，响应原生带官方缩略图直链 `FileItem.thumbnails`）/ 元数据、目录操作（mkdir / rename / move / copy / remove，删除进回收站）、上传（本地路径；或「已知长度 + SHA-256」的字节流直传 `upload_stream`，不落盘、秒传时云端不读输入）、下载（库侧：落盘任务，或 `open_file_with_options` → `OpenedFile` 流式读——可 Range、不落盘，另可取对象存储直链 `download_url[_by_id]`）、回收站（列出 / 还原 / 彻底删除，上游 5.1 起有）、单向同步；部分能力有按文件 ID 的变体（`open_file_by_id` / `download_url_by_id`），回收站条目按 id 操作；**无** 搜索 / 分享 / 相册 / 最近 / 家庭云 / 配额（对照 `PersonalDrive` 全部公开方法核实）。Cirrus 自己实现的、库没有的：浏览器保存目录的流式 zip（`zip_stream.rs`）、`/api/thumb` 的磁盘缓存代理、图片页聚合（`api/gallery.rs`）、目录列表 TTL 缓存与墓碑。Cirrus 的浏览器保存不落服务器的盘：单文件把直链交给浏览器直连（`GET /api/files/download`），目录 `POST /api/downloads` 流式 zip 下发；「下载到…」的本机落盘是另一条任务式接口（`POST /api/downloads/local`）。凭据 = 浏览器 Cookie `authorization` 值 + refresh_token 自动续期（调用方负责持久化）。
 
+**字段的形态不在本文档里维护。** 单一来源是 Rust：各 handler 的响应结构体与请求 DTO（`crates/cirrus/src/api/`，`api/contract.rs` 汇总），`npm --prefix frontend run gen:api` 据此生成前端的 `src/api/contract.generated.ts`（TS 类型，每个字段的注释随行——单位、取值、何时为 null）与 `contract.schema.json`（另带「路由 → 类型」表）。下表只写路由与语义；要看一个接口收什么、回什么，读生成物。错误一律 `{code, message}` 加状态码。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | /api/auth/status | `{logged_in, account, token_expire_time, refresh_due, session}`；`session = {kind: local\|owner\|account, name, root, permissions}`（本机 / 主人 = 全部权限、根 `/`；账号会话的 `account` / `token_expire_time` 为 null、`refresh_due = false`） |
-| POST | /api/auth/login | `{token}`，接受原始 authorization 值或完整 Cookie 串（后端解析出 authorization） |
+| GET | /api/auth/status | 登录状态与当前会话。会话三种：本机 / 主人（全部权限、根 `/`）、账号（权限与根文件夹受限；不外泄 139 的信息，也看不到到期时间） |
+| POST | /api/auth/login | 贴入凭据：接受原始 authorization 值或完整 Cookie 串（后端解析出 authorization） |
 | POST | /api/auth/logout | 清除凭据 |
-| GET | /api/files/list | `?path=&page=&page_size=`（默认 `/`、1、500，size 上限 500）→ `{path,total,items:[{name,kind,size,modified,content_hash,content_hash_algorithm,thumb_url}]}`；`thumb_url` 为官方 CDN 缩略图直链（预签名有时效） |
-| POST | /api/files/mkdir | `{path}`（mkdir_all 语义） |
-| POST | /api/files/rename | `{source, target_name, force?}` |
-| POST | /api/files/move | `{sources:[], target_dir}` |
-| POST | /api/files/copy | `{sources:[], target_dir, allow_file_conflict?}` |
-| POST | /api/files/delete | `{path, recursive?}`（移入回收站） |
-| GET | /api/recycle | `?cursor=&limit=`（默认 100、上限 100——云端限制每页 1~100 条）→ `{items:[{id,name,is_dir,size,trashed_at,remaining_days}], next_cursor}`；条目名不带路径 |
-| POST | /api/recycle/restore | `{ids}`（非空且 ≤ 100）批量还原到删除前原位置；成功后整体清列表缓存 |
-| POST | /api/recycle/delete | `{ids}`（非空且 ≤ 100）彻底删除，不可恢复；库先核对整批 id 都在回收站，有一个不在就整批 404、不提交；没有「清空回收站」接口 |
-| GET | /api/files/download | `?path=`（单个文件）→ `{url}`：对象存储的预签名直链（约 15 分钟有效，不绑定 IP）。前端让浏览器直连对象存储取字节，不经过本服务、不产生任务行；目录 / 空 / 根 → 400，不存在 → 404 |
-| POST | /api/downloads | `{remote_path}` → `{task_id}`：只登记一个 `pending` 任务（60 秒内没人取则作废） |
+| GET | /api/files/list | `?path=&page=&page_size=`（默认 `/`、1、500，size 上限 500）；条目带官方 CDN 缩略图直链（预签名有时效） |
+| POST | /api/files/mkdir | 建目录（mkdir_all 语义） |
+| POST | /api/files/rename | 改名 |
+| POST | /api/files/move | 移动一批条目到目标目录 |
+| POST | /api/files/copy | 复制一批条目到目标目录 |
+| POST | /api/files/delete | 移入回收站 |
+| GET | /api/recycle | `?cursor=&limit=`（默认 100、上限 100——云端限制每页 1~100 条），游标翻页；条目名不带路径 |
+| POST | /api/recycle/restore | 批量还原到删除前原位置（非空且 ≤ 100 个）；成功后整体清列表缓存 |
+| POST | /api/recycle/delete | 批量彻底删除，不可恢复；库先核对整批 id 都在回收站，有一个不在就整批 404、不提交；没有「清空回收站」接口 |
+| GET | /api/files/download | `?path=`（单个文件）：给对象存储的预签名直链（约 15 分钟有效，不绑定 IP）。前端让浏览器直连对象存储取字节，不经过本服务、不产生任务行；目录 / 空 / 根 → 400，不存在 → 404 |
+| POST | /api/downloads | 浏览器保存目录：只登记一个 `pending` 任务（60 秒内没人取则作废） |
 | GET | /api/downloads/{id} | 流式下发：浏览器一连上就认领（`pending` → `running`，一个任务只能取一次，再次 409），文件原样透传、目录边从云端拉边打包成 zip（不压缩，`Content-Length` 精确）；进度 = 已推给浏览器的文件字节。中途出错（云端读失败 / 浏览器断开 / 取消）就掐断连接，浏览器不会把半个文件当完整的存下 |
 | DELETE | /api/downloads/{id} | 取消/移除 |
-| POST | /api/downloads/local | `{paths:[], local_dir, overwrite?}` → `{task_id}`：下载到已存在的本机文件夹（后台任务，进度走 SSE）；同名默认跳过并以备注收尾，覆盖 = 挪开旧目标（`.cirrus-old-*`）→ 下载 → 就位 → 删旧，失败回滚改回原名 |
-| POST | /api/upload/begin | `{path, force?, files:[{name, size, sha256?}]}` → `{task_id, name, skip}`：浏览器上传第一步。`sha256`（64 位十六进制，大小写都收、后端统一小写）是浏览器流式算好的内容哈希：带了的文件数据请求走**流式直传**（不落盘，云端可秒传），没带的走落盘暂存，同一清单可混；形状不对整个请求 400、不建任务。对着目标目录的实时列表预检——同名同大小的在 `skip` 里（上次传上去的，不用再发），同名不同大小 / 同名目录没带 `force` 时 409，受限账号撞任何同名条目 403；有要传的才登记任务（`task_id`，按清单预登记总量），全部跳过时 `task_id` 为 `null`。登记后 60 秒没人传数据作废 |
+| POST | /api/downloads/local | 下载到已存在的本机文件夹（后台任务，进度走 SSE）；同名默认跳过并以备注收尾，覆盖 = 挪开旧目标（`.cirrus-old-*`）→ 下载 → 就位 → 删旧，失败回滚改回原名 |
+| POST | /api/upload/begin | 浏览器上传第一步，交清单（目标目录、是否强制、每个文件的名字 / 大小 / 可选的内容哈希）。哈希（64 位十六进制，大小写都收、后端统一小写）带了的文件，数据请求走**流式直传**（不落盘，云端可秒传），没带的走落盘暂存，同一清单可混；形状不对整个请求 400、不建任务。对着目标目录的实时列表预检——同名同大小的跳过（上次传上去的，不用再发），同名不同大小 / 同名目录没带 `force` 时 409，受限账号撞任何同名条目 403；有要传的才登记任务（按清单预登记总量），全部跳过时任务 id 为 `null`。登记后 60 秒没人传数据作废 |
 | POST | /api/upload | multipart：字段 `path`(远程目录)/`force` + 文件 parts。带 `?task=<id>`（新前端）：边收边传——清单带 `sha256` 的文件字节经内存管道直传云端、不落盘（字段超长立即 400；该文件上传失败且剩余 > 64 MiB 时中断整个数据请求），没带哈希的落盘暂存（额度 64 MiB）；文件名 / 字节数必须与清单相符；不带（旧前端）：先整批落临时盘再后台 cloud.upload |
-| POST | /api/upload/local | `{local_path, remote_dir, force?}` 后端直读本机文件上传（需 UI 确认） |
-| POST | /api/dialog/pick | `{kind:"files"|"folder", multiple?, dir?, title?}` → `{paths}`（取消为空数组）；弹模态系统对话框、出现在用户桌面，全进程同时只允许一个（第二个请求 409） |
-| GET | /api/transfers | 全部任务快照数组（按创建时间升序；`TransferEvent[]`） |
+| POST | /api/upload/local | 后端直读本机文件上传（需 UI 确认） |
+| POST | /api/dialog/pick | 系统选择器（选文件或文件夹，可多选、可指定初始目录与标题）：弹模态系统对话框、出现在用户桌面，全进程同时只允许一个（第二个请求 409）；取消得到空列表 |
+| GET | /api/transfers | 全部任务快照（数组，按创建时间升序）；账号会话只看得到自己发起的 |
 | DELETE | /api/transfers/{id} | 取消任务 |
-| GET | /api/events | SSE：transfer 事件 `{id,kind,name,total,processed,confirmed,status,error,note}`（≥250ms 节流）；同步任务的运行（kind=sync）也在其中 |
-| POST | /api/sync/plan | `{source:{type:local|cloud,path}, dest:{...}, options}` → plan（存 state，返回 plan_id + actions） |
-| POST | /api/sync/execute | `{plan_id}` → 后台任务执行，SSE 进度 |
-| GET / POST | /api/sync/tasks | 全部任务 `{tasks:[SyncTaskView]}` / 新建任务（body = SyncTaskDef，校验失败 400）；持久化在 `<config_dir>/sync-tasks.toml` |
+| GET | /api/events | SSE：每条事件是一份任务快照（与任务列表里的条目同一个类型；≥250ms 节流）；同步任务的运行（kind=sync）也在其中；事件流同样按会话过滤 |
+| POST | /api/sync/plan | 按一对端点（本地 / 云端）与选项生成计划（存 state） |
+| POST | /api/sync/execute | 按计划后台执行，SSE 进度 |
+| GET / POST | /api/sync/tasks | 全部任务 / 新建任务（校验失败 400）；持久化在 `<config_dir>/sync-tasks.toml` |
 | PUT / DELETE | /api/sync/tasks/{id} | 替换任务定义（目录 / 方向 / 计划 / 监控立即生效）/ 删除任务 |
-| POST | /api/sync/tasks/{id}/run | 手动运行一次 → `{task_id}`（正在运行时 409） |
-| POST | /api/sync/tasks/{id}/preview | 只读扫描 → `{plan_id, actions}` |
-| POST | /api/sync/tasks/{id}/execute | `{plan_id}` → `{task_id}`：执行此前预览的计划，结果记入任务的 `last_run` |
+| POST | /api/sync/tasks/{id}/run | 手动运行一次（正在运行时 409） |
+| POST | /api/sync/tasks/{id}/preview | 只读扫描，得到计划与动作列表 |
+| POST | /api/sync/tasks/{id}/execute | 按计划 id 执行此前预览的计划，结果记入任务的 `last_run` |
 | GET | /api/preview | `?path=`：图片/媒体文件下载到缓存后带 Range 服务（视频拖动） |
 | GET | /api/thumb | `?path=&v=`：缩略图代理（磁盘缓存 + 浏览器 7 天强缓存；优先官方缩略图直链落盘，失败且是图片才下载原图本地缩放，可开关）。网格与图片页统一走此端点，**不直连 CDN 直链** |
-| GET | /api/gallery | `?path=/`：跨目录汇总图片与视频 → `{items:[{path,parent,name,size,modified,media}], dirs, truncated}`，按修改时间倒序（目录数上限 1000，超限 `truncated` 为真） |
-| GET | /api/system/info | 版本/端口/缓存目录/凭据状态 + `tray`（托盘是否可用）/ `app_installed`（是否已装 PWA）/ `log_path` |
-| GET / PUT | /api/system/settings | `{auto_open, autostart}`；PUT 改「开机自启」会同步创建 / 删除启动项快捷方式，落盘失败回滚副作用 |
-| POST | /api/system/open | 打开（或聚焦）窗口 → `{ok, mode:"app"|"browser"}`：已安装 PWA 时启动其快捷方式（聚焦已有窗口），否则开浏览器 |
+| GET | /api/gallery | `?path=/`：跨目录汇总图片与视频，按修改时间倒序（目录数上限 1000，超限 `truncated` 为真）；账号会话忽略传入的 path、恒从它的根开始 |
+| GET | /api/system/info | 版本、监听端口、访问入口与各类目录、凭据状态、缩略图开关、托盘是否可用、是否已装 PWA、日志路径 |
+| GET / PUT | /api/system/settings | 「启动时打开窗口」「开机自启」两个开关；PUT 改「开机自启」会同步创建 / 删除启动项快捷方式，落盘失败回滚副作用 |
+| POST | /api/system/open | 打开（或聚焦）窗口：已安装 PWA 时启动其快捷方式（聚焦已有窗口），否则开浏览器 |
 | POST | /api/system/quit | 优雅退出（与托盘菜单「退出」同一出口） |
 | POST | /api/system/clear-cache | 清空临时缓存目录 |
-| GET / PUT | /api/system/webdav | WebDAV 服务开关：`{enabled}`；PUT 只认 `{enabled}`，开启时没有一个带 WebDAV 权限的账号 → 400；立即生效（先构建新快照、再落盘、后替换），关闭时 `/dav` 回 404 |
-| GET / POST | /api/system/accounts | 全部账号 `{accounts:[AccountView]}` / 新建 ← `{name, password, root?, permissions?}`（`root` 缺省 `/`；`permissions` 缺省 `["dav-read"]`）→ `AccountView`；校验失败 400 |
-| PUT / DELETE | /api/system/accounts/{id} | 部分更新（省略 = 不改；密码省略 / null / 空串 = 不改）/ 删除 → `{ok:true}`。`AccountView = {id, name, root, permissions, password_set}`（不外泄哈希；`permissions` 已补齐隐含项、按固定顺序排列）。名字大小写不敏感唯一、`root` 归一化并拒绝点段、上限 64；服务开启时不允许删掉 / 改掉最后一个 WebDAV 账号（400）；只有本机 / 主人会话能到（账号会话 403）；增删改即时生效 |
-| GET / PUT | /api/system/remote | 远程访问：`{enabled, allowed_ips:[], allowed_hosts:[], password_set}`；PUT 可带 `password`（省略 / 空 = 不改），开启需已有密码、且白名单至少一条（IP 或域名）；开 ↔ 关即换绑监听地址（`0.0.0.0` ↔ `127.0.0.1`），换绑失败返回 500 且不落盘 |
+| GET / PUT | /api/system/webdav | WebDAV 服务开关；PUT 只认开关，开启时没有一个带 WebDAV 权限的账号 → 400；立即生效（先构建新快照、再落盘、后替换），关闭时 `/dav` 回 404 |
+| GET / POST | /api/system/accounts | 全部账号 / 新建（名字 + 密码；根文件夹缺省 `/`、权限缺省只有 WebDAV 读）；校验失败 400 |
+| PUT / DELETE | /api/system/accounts/{id} | 部分更新（省略 = 不改；密码省略 / null / 空串 = 不改）/ 删除。账号视图不外泄哈希，`permissions` 已补齐隐含项、按固定顺序排列。名字大小写不敏感唯一、`root` 归一化并拒绝点段、上限 64；服务开启时不允许删掉 / 改掉最后一个 WebDAV 账号（400）；只有本机 / 主人会话能到（账号会话 403）；增删改即时生效 |
+| GET / PUT | /api/system/remote | 远程访问的设置与状态；PUT 是整份替换，可带新密码（省略 / 空 = 不改），开启需已有密码、且白名单至少一条（IP 或域名）；开 ↔ 关即换绑监听地址（`0.0.0.0` ↔ `127.0.0.1`），换绑失败返回 500 且不落盘 |
 
 同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
 
