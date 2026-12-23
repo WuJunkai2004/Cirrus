@@ -86,7 +86,7 @@ npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 crates/cirrus     axum 后端：REST API + SSE 进度 + WebDAV + 远程访问闸门 + 桌面集成
 frontend          Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa
 vendor/cloud139   139 客户端库（submodule：fork 的 cirrus 分支 = 上游 + 少量功能提交）
-DESIGN.md         总体设计与 API 契约
+specs/            设计与 API 契约（DESIGN.md）、下一轮计划（NEXT.md）、未来计划（todo.md）
 ```
 
 进度链路：`Cloud139::with_progress` 工厂 → 任务注册表 → broadcast → SSE `/api/events`（≥250ms 节流）。所有 cloud139 调用经 `spawn_blocking + block_on` 桥接（规避 rustc #102472 Send 泛化问题）。

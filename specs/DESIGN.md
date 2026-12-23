@@ -7,7 +7,6 @@ Rust 后端 + PWA 前端的本地第三方 139 云盘客户端。**默认仅监�
 ```
 Cirrus/
 ├── Cargo.toml              # workspace
-├── DESIGN.md
 ├── crates/
 │   └── cirrus/             # 主程序（纯 bin crate）
 │       ├── Cargo.toml
@@ -22,6 +21,7 @@ Cirrus/
 │           ├── remote.rs   # 主服务远程访问闸门（白名单 / 连接重置 / Basic 认证出主人或账号会话）
 │           └── events.rs   # SSE 事件（传输进度）
 ├── vendor/cloud139/        # 139 客户端库（submodule → fork 的 cirrus 分支，path 依赖）
+├── specs/                  # DESIGN.md 设计与 API 契约、NEXT.md 下一轮计划、todo.md 未来计划
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
     ├── vite.config.ts      # dev 代理 /api → 127.0.0.1
     ├── src/
