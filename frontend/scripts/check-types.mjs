@@ -23,7 +23,7 @@
  * - 非空断言只认「标识符 / `)` / `]` 紧跟 `!` 再接 `.` `[` `(`」这一种形状：`let el!: T`、
  *   `return foo!`、`!` 之后换行再取用的都不报。
  * - any / object 不报的写法位置：条件类型的真分支（`T extends X ? any : never`）、
- *   `satisfies any`、元组元素 `[any]`、`x is any`、`?? any`。
+ *   `satisfies any`、元组元素 `[any]`、`x is any`。
  * - `as unknown as` 断成两行的不报。
  * - .vue 的 JS 字符串里恰好有 `<!-- … -->` 的那一段会跟着被剔掉（HTML 注释是朴素扫描，
  *   不看字符串边界）。

@@ -14,7 +14,8 @@
     "format:check": "prettier --check .",
     "gen:api": "node scripts/gen-api.mjs",
     "gen:api:check": "node scripts/gen-api.mjs --check",
-    "check:types": "node scripts/check-types.mjs"
+    "check:types": "node scripts/check-types.mjs",
+    "check:types:selftest": "node scripts/check-types.selftest.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
