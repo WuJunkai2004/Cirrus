@@ -14,6 +14,7 @@ npm run check:types:selftest  # 闸门的变异自测（改 scripts/check-types.
 npm run gen:api        # 改了 Rust 的接口之后跑：重新生成 src/api/contract.generated.ts 与 contract.schema.json
 npm run gen:api:check  # 只校验生成物是否最新（verify 的第一步；cargo test 里也有一道）
 npm run mock         # 无真实后端时用：mock API @ 127.0.0.1:13901
+npm run mock:probe   # mock 对契约的全面体检（改 scripts/mock-server.mjs 或改接口之后跑；自己起临时实例）
 #   窗口 2（Git Bash）：
 #   CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
 npm run verify       # 无头浏览器冒烟（需 mock + dev 已启动）

@@ -1,6 +1,8 @@
 // 无头浏览器验证：需要 mock server (13901) + vite dev (5173) 已启动。
 // 用法：node scripts/verify.mjs
 // 前端地址可用 CIRRUS_VERIFY_BASE 覆盖（默认 http://127.0.0.1:5173 不变）。
+// 开头会对每个设置了的地址重置 mock 的契约自检报告（POST /api/__contract/reset），
+// 收尾做 SSE 健康检查并断言报告零违规（见文件尾）。
 import puppeteer from 'puppeteer-core'
 import { existsSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
@@ -8,6 +10,16 @@ import { fileURLToPath } from 'node:url'
 import { runRegressionChecks } from './verify-regressions.mjs'
 
 const BASE = (process.env.CIRRUS_VERIFY_BASE ?? 'http://127.0.0.1:5173').replace(/\/+$/, '')
+
+// 参与契约收尾检查的前端地址：BASE 恒在；其余没设就跳过（对应回归节不跑，mock 实例也不存在）
+const CONTRACT_BASES = [
+  BASE,
+  process.env.CIRRUS_VERIFY_REMOTE_BASE,
+  process.env.CIRRUS_VERIFY_ACCOUNT_BASE,
+  process.env.CIRRUS_VERIFY_ACCOUNT_DELETE_BASE,
+]
+  .filter(Boolean)
+  .map((b) => b.replace(/\/+$/, ''))
 
 const CHROME_PATHS = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -26,6 +38,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const shot = (name) => resolve(here, `../verify-${name}.png`)
 
 const errors = []
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const browser = await puppeteer.launch({
   executablePath,
   headless: true,
@@ -44,6 +57,17 @@ const results = {}
 // 通过 / 失败计数由 verify-picker-pins.mjs 返回，写进 results 并计入退出码
 const check = (name, ok, detail = '') =>
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? '  — ' + detail : ''}`)
+
+// mock 对自己的响应按契约自检（违规记录在它的报告里）：每次运行从干净的报告开始。
+// 地址是前端 dev 的，/api 经 vite 代理转到 mock，报告端点同样走得通。
+for (const base of CONTRACT_BASES) {
+  try {
+    const r = await fetch(base + '/api/__contract/reset', { method: 'POST' })
+    if (!r.ok) console.error(`[contract] 重置契约报告失败（${base}）：HTTP ${r.status}（mock 没有报告端点？）`)
+  } catch (e) {
+    console.error(`[contract] 重置契约报告失败（${base}）：${e?.message ?? e}`)
+  }
+}
 
 // 1. 首页
 await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 30000 })
@@ -380,6 +404,86 @@ await browser.close()
 results.consoleErrors = errors
 console.log(JSON.stringify(results, null, 2))
 
+// —— 收尾：SSE 健康检查 + mock 的契约自检报告（对每个设置了的地址，process.exit 之前）——
+// 放在收尾是因为：SSE 健康检查会登记一个真实任务行，别影响前面各节的断言；
+// 报告要等全部请求发完才完整。回归节用的是 FakeEventSource 替身，mock 的真实推送
+// 坏掉在这里才守得住。
+/**
+ * 对一个前端地址做 SSE 健康检查：不经浏览器、直接建一条到 /api/events 的真实连接，
+ * 再触发一个上传登记任务（目标目录用该会话的根），断言几秒内收到至少一条 data: 行。
+ */
+async function sseHealth(base) {
+  const status = await (await fetch(base + '/api/auth/status')).json()
+  const root = status?.session?.root ?? '/'
+  const ac = new AbortController()
+  const lines = []
+  const res = await fetch(base + '/api/events', { signal: ac.signal, headers: { accept: 'text/event-stream' } })
+  if (!res.ok || !res.body) throw new Error(`建流失败：HTTP ${res.status}`)
+  const pump = (async () => {
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim()
+        buf = buf.slice(i + 1)
+        if (line.startsWith('data: ')) lines.push(line.slice(6))
+      }
+    }
+  })()
+  pump.catch(() => {}) // 收尾 abort 会让泵以错误收场，单独吞掉
+  try {
+    const begin = await fetch(base + '/api/upload/begin', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: root, files: [{ name: 'sse-health.txt', size: 1024 }] }),
+    })
+    if (!begin.ok) throw new Error(`触发任务失败：POST /api/upload/begin → HTTP ${begin.status}`)
+    const deadline = Date.now() + 8000
+    while (lines.length === 0 && Date.now() < deadline) await sleep(100)
+    return lines.length > 0
+  } finally {
+    ac.abort()
+  }
+}
+
+let contractFailures = 0
+for (const base of CONTRACT_BASES) {
+  // 1) SSE 健康检查（守住 B：mock 的真实推送——回归节守不住它）
+  let sseOk = false
+  let sseDetail = ''
+  try {
+    sseOk = await sseHealth(base)
+    if (!sseOk) sseDetail = '几秒内没收到任何 data: 行'
+  } catch (e) {
+    sseDetail = e?.message ?? String(e)
+  }
+  check(`SSE 真实推送（${base}）`, sseOk, sseDetail)
+  if (!sseOk) contractFailures++
+  // 2) 契约自检报告：违规必须为 0；校验过的数量与没覆盖到的路由只打印、不计失败
+  try {
+    const r = await fetch(base + '/api/__contract')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const report = await r.json()
+    check(`mock 契约加载（${base}）`, report.schema_ok === true, 'schema_ok = false（契约 / Ajv 加载失败）')
+    if (report.schema_ok !== true) contractFailures++
+    const violations = report.violations ?? []
+    check(`mock 响应符合契约（${base}）`, violations.length === 0, JSON.stringify(violations))
+    if (violations.length > 0) contractFailures++
+    console.log(
+      `契约（${base}）：已校验 ${report.checked_responses} 个响应 / ${report.checked_events} 条事件` +
+        (report.uncovered?.length ? `；未覆盖的路由：${report.uncovered.join('、')}` : '；契约路由全覆盖')
+    )
+  } catch (e) {
+    check(`mock 响应符合契约（${base}）`, false, `取报告失败：${e?.message ?? e}`)
+    contractFailures++
+  }
+}
+
 const failed =
   errors.length > 0 ||
   !results.heroVisible ||
@@ -437,5 +541,6 @@ const failed =
   results.remoteChecks.failed > 0 ||
   results.remoteEntryChecks.failed > 0 ||
   results.accountSessionChecks.failed > 0 ||
-  results.progressChecks.failed > 0
+  results.progressChecks.failed > 0 ||
+  contractFailures > 0
 process.exit(failed ? 1 : 0)

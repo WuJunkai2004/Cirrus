@@ -10,14 +10,177 @@
 // 删除 / 回收站要 web-delete（回收站还要求根为全盘），没有 web-delete 的账号上传
 // 已存在的名字整请求 403，系统 / 同步 / 登录接口一律拒绝、根文件夹之外的路径一律 403。
 // 不设这些变量时行为与从前完全一样。
+//
+// 契约自校验：mock 对自己发出的每个 JSON 响应（json() 是唯一出口，ok / bad 都经它）与每条
+// SSE 事件（sseSend()）按 frontend/src/api/contract.schema.json（Rust 侧生成的接口契约）校验：
+// 2xx 按该路由的响应类型，非 2xx 的 JSON 按 x-cirrus-error 指向的错误体，SSE 事件按
+// GET /api/events 的响应类型（对象就是要发的形状，不论当时有没有连接都校验）。
+// 违规不拦截响应（开发联调不能被卡住），只记录：按「路由 + 类型 + 错误位置」合并计数，
+// 每条新出现的违规 console.warn 一次。报告端点（自己不参与校验）：
+//   GET  /api/__contract        → 报告，形状：
+//     { schema_ok,                    // 契约与 Ajv 是否加载成功（false 时其余字段无意义）
+//       checked_responses,            // 已校验的 JSON 响应数（2xx 与错误响应都算）
+//       checked_events,               // 已校验的 SSE 事件数
+//       violations: [{ route, type, count, errors }],
+//                                     // route = 「METHOD /api/x」或「SSE 事件」，type = 期望的
+//                                     // 类型名，count = 该违规出现的次数，errors = Ajv 的
+//                                     // 「位置 + 原因」（首次出现那份，如
+//                                     // 「/ must have required property 'task_id'」）
+//       routes: [{ route, type, hits }],   // 每条契约响应路由被校验过的次数
+//       uncovered: [route] }               // 一次都没被校验过的契约路由（只列出、不计失败）
+//   POST /api/__contract/reset  → 清空报告（冒烟每次运行从干净状态开始）
 import { deflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
 import { isIPv4, isIPv6 } from 'node:net'
 import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import Ajv2020 from 'ajv/dist/2020.js'
+
+// ---------- 契约自校验 ----------
+const CONTRACT_BASE = '/api/__contract'
+
+// schema 是 draft 2020-12（从 ajv/dist/2020.js 引入），没有 $id：addSchema 起个名字后用
+// 「名字#/$defs/类型」取校验函数。Ajv 8.20 默认 strict 连 x- 前缀的自定义关键字也拒绝
+// （x-cirrus-routes / x-cirrus-error），strictSchema: false 只放宽「未知关键字」这一项。
+const contract = (() => {
+  try {
+    const schema = JSON.parse(
+      readFileSync(fileURLToPath(new URL('../src/api/contract.schema.json', import.meta.url)), 'utf8')
+    )
+    const ajv = new Ajv2020({ allErrors: true, strictSchema: false })
+    ajv.addSchema(schema, 'cirrus-contract')
+    const validators = new Map()
+    const validatorOf = (type) => {
+      let v = validators.get(type)
+      if (!v) {
+        v = ajv.getSchema(`cirrus-contract#/$defs/${type}`)
+        validators.set(type, v)
+      }
+      return v
+    }
+    // 路由 path 里的 {id} 段匹配一段不含 / 的字符（axum 的写法）
+    const toRe = (path) =>
+      new RegExp('^' + path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{[^}]+\\\}/g, '[^/]+') + '/?$')
+    const matchers = schema['x-cirrus-routes'].filter((r) => r.dir === 'res').map((r) => ({ ...r, re: toRe(r.path) }))
+    const eventRoute = matchers.find((m) => m.method === 'GET' && m.path === '/api/events')
+    return {
+      schemaOk: true,
+      errorName: schema['x-cirrus-error'],
+      errorValidator: validatorOf(schema['x-cirrus-error']),
+      eventTypeName: eventRoute?.type ?? '',
+      eventValidator: eventRoute ? validatorOf(eventRoute.type) : null,
+      matchers,
+      // 「当前请求是哪条契约路由」：按方法 + 路径匹配 dir: 'res' 的条目
+      typeOf(method, pathname) {
+        return matchers.find((m) => m.method === method && m.re.test(pathname))
+      },
+      validatorOf,
+    }
+  } catch (err) {
+    // 契约 / Ajv 不可用时 mock 照常工作（开发联调不能被卡住），只是不校验
+    console.warn(`[contract] 契约自校验不可用（${err?.message ?? err}），mock 照常工作但不再校验响应`)
+    return {
+      schemaOk: false,
+      errorName: '',
+      errorValidator: null,
+      eventTypeName: '',
+      eventValidator: null,
+      matchers: [],
+      typeOf: () => undefined,
+      validatorOf: () => null,
+    }
+  }
+})()
+
+const contractReport = {
+  checkedResponses: 0,
+  checkedEvents: 0,
+  violations: new Map(), // key（路由 + 类型 + 错误位置）→ { route, type, count, errors }
+  routeHits: new Map(), // 'METHOD path' → 该契约路由被校验过的响应数
+}
+
+/**
+ * 校验一个响应对象，违规只记录不拦截。
+ * - method / pathname：用来找契约路由（SSE 事件不用，固定按 GET /api/events 的类型）；
+ * - status：2xx 用路由的响应类型，非 2xx 的 JSON 用错误体类型；
+ * - sse = true：这是 sseSend() 要广播的事件，计入事件数。
+ */
+function contractCheck(method, pathname, status, obj, sse = false) {
+  if (!contract.schemaOk) return
+  if (!sse && pathname.startsWith(CONTRACT_BASE)) return // 报告端点自己不参与校验
+  let route = ''
+  let typeName = ''
+  let validate = null
+  if (sse) {
+    route = 'SSE 事件'
+    typeName = contract.eventTypeName
+    validate = contract.eventValidator
+    contractReport.checkedEvents++
+  } else {
+    const matched = contract.typeOf(method, pathname)
+    if (!matched) return // 契约里没有的路由（mock 自己的辅助端点等）不校验
+    route = `${method} ${matched.path}`
+    const isOk = status >= 200 && status < 300
+    typeName = isOk ? matched.type : contract.errorName
+    validate = isOk ? contract.validatorOf(matched.type) : contract.errorValidator
+    contractReport.checkedResponses++
+    contractReport.routeHits.set(route, (contractReport.routeHits.get(route) ?? 0) + 1)
+  }
+  if (!validate || validate(obj)) return
+  const errors = (validate.errors ?? []).map((e) => `${e.instancePath || '/'} ${e.message}`)
+  // 合并时抹平路径里的数组下标：/items/0 与 /items/3 的同一种不符是一条违规，不是两条
+  const key = `${route} → ${typeName} :: ${errors.map((e) => e.replace(/\/\d+(?=\/|\s)/g, '/*')).join(' | ')}`
+  const seen = contractReport.violations.get(key)
+  if (seen) {
+    seen.count++ // 同一条违规合并计数，别刷屏
+    return
+  }
+  contractReport.violations.set(key, { route, type: typeName, count: 1, errors })
+  console.warn(`[contract] ${sse ? 'SSE 事件' : '响应'}不符契约：${route} 期望 ${typeName} —— ${errors.join('；')}`)
+}
+
+/** GET /api/__contract 的报告（形状也是文件头「契约自校验」一节的对外承诺）：
+ *   { schema_ok, checked_responses, checked_events,
+ *     violations: [{ route, type, count, errors }],  // errors = Ajv 的「位置 + 原因」，首次出现那份
+ *     routes: [{ route, type, hits }],               // 每条契约响应路由被校验过的次数
+ *     uncovered: [route] }                           // 一次都没被校验过的路由（只列出、不计失败）
+ */
+function contractReportView() {
+  const routes = contract.matchers
+    .map((m) => ({
+      route: `${m.method} ${m.path}`,
+      type: m.type,
+      hits: contractReport.routeHits.get(`${m.method} ${m.path}`) ?? 0,
+    }))
+    .sort((a, b) => (a.route < b.route ? -1 : a.route > b.route ? 1 : 0))
+  return {
+    schema_ok: contract.schemaOk,
+    checked_responses: contractReport.checkedResponses,
+    checked_events: contractReport.checkedEvents,
+    violations: [...contractReport.violations.values()].map((v) => ({
+      route: v.route,
+      type: v.type,
+      count: v.count,
+      errors: [...v.errors],
+    })),
+    routes,
+    uncovered: routes.filter((r) => r.hits === 0).map((r) => r.route),
+  }
+}
+
+function contractReportReset() {
+  contractReport.checkedResponses = 0
+  contractReport.checkedEvents = 0
+  contractReport.violations.clear()
+  contractReport.routeHits.clear()
+}
 
 const PORT = Number(process.env.CIRRUS_MOCK_PORT) || 13901
 // 真实后端的数据目录在 %LOCALAPPDATA%\cirrus；这里按本机环境拼，不写死某个用户名
 const LOCAL_DATA = join(process.env.LOCALAPPDATA ?? process.env.HOME ?? '.', 'cirrus')
+// 配置目录（真实后端在 %APPDATA%\cirrus）：mock 没有配置文件，只是 /api/system/info 的展示值
+const CONFIG_DATA = join(process.env.APPDATA ?? process.env.HOME ?? '.', 'cirrus')
 
 // ---------- 内存文件树 ----------
 // dirs: Map<dirPath, Map<name, item>>
@@ -25,10 +188,28 @@ const now = Date.now()
 const iso = (offsetDays = 0) => new Date(now - offsetDays * 86400e3).toISOString()
 
 function file(name, size, ageDays = 1) {
-  return { name, kind: 'file', size, modified: iso(ageDays), content_hash: `hash-${name}` }
+  // content_hash 按云端惯例配对算法（cloud139 只认 SHA256 配合法哈希）；缩略图直链没有，恒 null
+  return {
+    name,
+    kind: 'file',
+    size,
+    modified: iso(ageDays),
+    content_hash: `hash-${name}`,
+    content_hash_algorithm: 'SHA256',
+    thumb_url: null,
+  }
 }
 function dir(name, ageDays = 3) {
-  return { name, kind: 'dir', size: 0, modified: iso(ageDays) }
+  // 目录没有内容摘要与缩略图（真实后端发 null，键恒在）
+  return {
+    name,
+    kind: 'dir',
+    size: 0,
+    modified: iso(ageDays),
+    content_hash: null,
+    content_hash_algorithm: null,
+    thumb_url: null,
+  }
 }
 
 const dirs = new Map()
@@ -102,7 +283,15 @@ if (process.env.CIRRUS_MOCK_RICH === '1') {
   addDir('/相册', 0.4)
   addDir('/相册/2025 夏', 0.5)
   /** 与 file() 相同，但直接指定 modified（贴近真实后端的 `YYYY-MM-DD HH:MM:SS` 格式） */
-  const fileAt = (name, size, modified) => ({ name, kind: 'file', size, modified, content_hash: `hash-${name}` })
+  const fileAt = (name, size, modified) => ({
+    name,
+    kind: 'file',
+    size,
+    modified,
+    content_hash: `hash-${name}`,
+    content_hash_algorithm: 'SHA256',
+    thumb_url: null,
+  })
   const addFileAt = (path, size, modified) => {
     ensureDir(parentOf(path)).set(baseName(path), fileAt(baseName(path), size, modified))
   }
@@ -350,8 +539,15 @@ function validHost(raw) {
 // ---------- 应用设置 / 同步任务（内存状态） ----------
 const appSettings = { auto_open: true, autostart: false }
 const syncTasks = []
+// 生成过的一次性同步计划（plan_id → { name, target }）：/api/sync/execute 按它建任务
+const syncPlans = new Map()
 
-/** 和真实后端一致：interval 最小 5 分钟；download 方向不允许开启文件夹监控 */
+/** 同步任务的位置说明（照 crates/cirrus 的 api/sync_tasks/run.rs::target_text）：「源 → 目标」 */
+function syncTargetText(t) {
+  return t.direction === 'download' ? `${t.cloud_dir} → ${t.local_dir}` : `${t.local_dir} → ${t.cloud_dir}`
+}
+
+/** 与真实后端一致：interval 最小 5 分钟；download 方向不允许开启文件夹监控 */
 function normalizeTask(body) {
   const direction = body.direction === 'download' ? 'download' : 'upload'
   if (!String(body.local_dir ?? '').trim()) return { error: '本地目录不能为空' }
@@ -407,7 +603,14 @@ function removeRecycleByIds(ids) {
 
 // ---------- SSE ----------
 const sseClients = new Set()
-function sseSend(obj) {
+/**
+ * 广播一条 SSE 事件（TransferDto 形状）。owner = 事件归属的会话侧（'local' 本机任务 /
+ * 'account' 账号任务）：账号会话的实例只推送账号自己的事件，与后端「传输任务按发起账号
+ * 隔离」一致。对象就是要发的形状：不论有没有连接都按契约校验。
+ */
+function sseSend(obj, owner = 'local') {
+  contractCheck('GET', '/api/events', 200, obj, true)
+  if (SESSION_MODE && owner !== 'account') return
   const data = `data: ${JSON.stringify(obj)}\n\n`
   for (const res of sseClients) res.write(data)
 }
@@ -415,34 +618,57 @@ function sseSend(obj) {
 const transfers = new Map() // id -> task
 let taskSeq = 0
 
-function makeTask(name, total, kind, owner = SESSION_MODE ? 'account' : 'local') {
+/** 任务的对外视图（TransferDto）：owner / timer 是 mock 的内部字段，不外发 */
+function transferView(t) {
+  return {
+    id: t.id,
+    kind: t.kind,
+    name: t.name,
+    target: t.target,
+    total: t.total,
+    processed: t.processed,
+    confirmed: t.confirmed,
+    status: t.status,
+    createdAt: t.createdAt,
+    error: t.error,
+    note: t.note,
+  }
+}
+const emitTask = (t) => sseSend(transferView(t), t.owner)
+
+function makeTask(name, total, kind, target, owner = SESSION_MODE ? 'account' : 'local') {
   const id = `mock-${kind}-${++taskSeq}`
-  // owner 用来给账号会话过滤任务列表：账号只看得到自己发起的任务
+  // owner：发起会话（账号会话只看得到自己的任务，见 transferView 上面的注释）；
+  // timer：演示进度的定时器，取消任务时要停（不然它会把取消了的任务又推到 finished）
   const task = {
     id,
     kind,
     name,
+    target,
     total,
     processed: 0,
-    confirmed: false,
+    confirmed: 0,
     status: 'running',
     error: null,
+    note: null,
+    createdAt: Date.now(),
     owner,
+    timer: null,
   }
   transfers.set(id, task)
   // 模拟进度：~2s 完成
   const steps = 10
   let step = 0
-  const timer = setInterval(() => {
+  task.timer = setInterval(() => {
     step += 1
     if (step >= steps) {
       task.processed = total
       task.status = 'finished'
-      sseSend({ ...task })
-      clearInterval(timer)
+      emitTask(task)
+      clearInterval(task.timer)
     } else {
       task.processed = Math.round((total * step) / steps)
-      sseSend({ ...task })
+      emitTask(task)
     }
   }, 200)
   return task
@@ -450,7 +676,7 @@ function makeTask(name, total, kind, owner = SESSION_MODE ? 'account' : 'local')
 
 // 演示任务（启动 2s 后推送一次完整进度演示；恒是本机任务，账号会话看不到它）
 setTimeout(() => {
-  makeTask('演示_云端备份.mp4', 88 * 1024 * 1024, 'upload', 'local')
+  makeTask('演示_云端备份.mp4', 88 * 1024 * 1024, 'upload', '/文档', 'local')
 }, 2000)
 
 // ---------- 1x1 PNG（thumb/preview 用） ----------
@@ -526,12 +752,26 @@ function thumbSvg(path) {
 
 // ---------- HTTP ----------
 const json = (res, code, obj) => {
+  // 每个响应都按契约校验一次（违规只记录，见文件头「契约自校验」）
+  const req = res.req
+  if (req) contractCheck(req.method, new URL(req.url, 'http://mock.local').pathname, code, obj)
   const body = JSON.stringify(obj)
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(body)
 }
 const ok = (res, obj = { ok: true }) => json(res, 200, obj)
-const bad = (res, code, msg, errorCode = code) => json(res, code, { code: errorCode, message: msg })
+// 错误码是字符串（照 crates/cirrus 的 error.rs：400 bad_request / 401 unauthorized /
+// 403 forbidden / 404 not_found / 409 conflict / 500 internal）
+const STATUS_ERROR_CODES = {
+  400: 'bad_request',
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'not_found',
+  409: 'conflict',
+  500: 'internal',
+}
+const bad = (res, code, msg, errorCode = STATUS_ERROR_CODES[code] ?? 'internal') =>
+  json(res, code, { code: errorCode, message: msg })
 
 function listDir(path, page, pageSize) {
   const map = dirs.get(path)
@@ -568,6 +808,8 @@ function exists(path) {
 }
 
 const server = createServer(async (req, res) => {
+  // json() 要按「当前请求是哪条路由」找契约类型：把 req 挂到 res 上（Node 自己也会挂，显式赋值不依赖版本）
+  res.req = req
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`)
   const p = url.pathname
   const q = url.searchParams
@@ -721,6 +963,13 @@ const server = createServer(async (req, res) => {
     return res.end()
   }
 
+  // ---------- 契约自检报告（mock 专属，自己不参与校验；放在会话守卫之前，账号实例也要能用） ----------
+  if (p === `${CONTRACT_BASE}/reset` && req.method === 'POST') {
+    contractReportReset()
+    return ok(res, { ok: true })
+  }
+  if (p === CONTRACT_BASE && req.method === 'GET') return ok(res, contractReportView())
+
   try {
     // ---------- 账号会话（设了 CIRRUS_MOCK_SESSION=account 才生效） ----------
     if (SESSION_MODE) {
@@ -732,19 +981,23 @@ const server = createServer(async (req, res) => {
     if (p === '/api/auth/status') {
       const session = sessionFor(req)
       if (session.kind === 'account') {
+        // 账号会话不外泄 139 的信息（照 crates/cirrus 的 api/auth.rs::status）：account 与
+        // token 到期时间一律 null，续期状态是主人凭据的事、恒 false
         return ok(res, {
           logged_in: loggedIn,
           account: null,
           token_expire_time: null,
-          refresh_due: new Date(now + 3600e3).toISOString(),
+          refresh_due: false,
           session,
         })
       }
       return ok(res, {
         logged_in: loggedIn,
         account: loggedIn ? account : null,
-        token_expire_time: new Date(now + 20 * 3600e3).toISOString(),
-        refresh_due: new Date(now + 3600e3).toISOString(),
+        // token 到期时间用毫秒时间戳（与真实后端的字节一致：cloud139 存的是毫秒，前端也按毫秒减 7 天算
+        // 续期窗口）；样例 token 剩 20 天，离 7 天的续期阈值还远，所以 refresh_due 是 false（贴近真实后端的常态）
+        token_expire_time: loggedIn ? now + 20 * 24 * 3600e3 : null,
+        refresh_due: false,
         session,
       })
     }
@@ -754,7 +1007,8 @@ const server = createServer(async (req, res) => {
       if (!token.trim()) return bad(res, 400, 'token 不能为空')
       if (token.length < 10) return bad(res, 400, 'token 看起来无效（过短）')
       loggedIn = true
-      return ok(res)
+      // 照 crates/cirrus 的 api/auth.rs::login：回登录成功的 139 账号
+      return ok(res, { ok: true, account })
     }
     if (p === '/api/auth/logout' && req.method === 'POST') {
       loggedIn = false
@@ -889,7 +1143,8 @@ const server = createServer(async (req, res) => {
       const body = await readJson()
       const remotePath = String(body.remote_path ?? '')
       if (!exists(remotePath)) return bad(res, 404, `不存在：${remotePath}`)
-      const task = makeTask(baseName(remotePath), 20 * 1024 * 1024, 'download')
+      // target = 云端路径（浏览器保存的目录下发，见 TransferDto.target 的注释）
+      const task = makeTask(baseName(remotePath), 20 * 1024 * 1024, 'download', remotePath)
       return ok(res, { task_id: task.id })
     }
     if (p.startsWith('/api/downloads/') && req.method === 'GET') {
@@ -905,17 +1160,22 @@ const server = createServer(async (req, res) => {
     // ---------- transfers ----------
     if (p === '/api/transfers') {
       // 与真实后端一致：按创建时间升序的快照数组；账号会话只看得到自己发起的任务
-      const list = [...transfers.values()]
-      return ok(res, SESSION_MODE ? list.filter((t) => t.owner === 'account') : list)
+      const list = [...transfers.values()].filter((t) => !SESSION_MODE || t.owner === 'account')
+      return ok(res, list.map(transferView))
     }
     if (p.startsWith('/api/transfers/') && req.method === 'DELETE') {
+      // 照 crates/cirrus 的 api/transfers.rs::cancel：运行中的任务取消、已结束的从列表移除
       const id = decodeURIComponent(p.slice('/api/transfers/'.length))
       const t = transfers.get(id)
-      if (t) {
+      if (!t) return bad(res, 404, '任务不存在')
+      if (t.status === 'pending' || t.status === 'running') {
+        if (t.timer) clearInterval(t.timer) // 停掉演示进度的定时器，别让它把任务又推到 finished
         t.status = 'cancelled'
-        sseSend({ ...t })
+        emitTask(t)
+        return ok(res, { ok: true, status: 'cancelled' })
       }
-      return ok(res)
+      transfers.delete(id)
+      return ok(res, { ok: true, status: 'removed' })
     }
 
     // ---------- events (SSE) ----------
@@ -928,7 +1188,10 @@ const server = createServer(async (req, res) => {
       res.write(`: connected\n\n`)
       sseClients.add(res)
       const hb = setInterval(() => res.write(`: ping\n\n`), 15000)
-      req.on('close', () => {
+      // 必须挂 res 的 close 不是 req 的：Node 下 GET 请求一完成 req 的 close 就触发
+      //（连接还没断），挂 req 会把刚建立的连接立刻移出广播名单、事件永远推不出去；
+      // res 的 close 才在连接真的断开时触发
+      res.on('close', () => {
         clearInterval(hb)
         sseClients.delete(res)
       })
@@ -944,7 +1207,8 @@ const server = createServer(async (req, res) => {
       if (!files.length) return bad(res, 400, '清单里没有文件')
       const name = files.length === 1 ? baseName(files[0].name) : `上传 ${files.length} 个文件`
       const total = files.reduce((s, f) => s + (Number(f.size) || 0), 0)
-      const task = makeTask(name, total, 'upload')
+      // target = 云端目标目录（清单的落点）
+      const task = makeTask(name, total, 'upload', String(body.path ?? '').trim() || '/')
       task.status = 'pending'
       return ok(res, { task_id: task.id, name, skip: [] })
     }
@@ -960,63 +1224,70 @@ const server = createServer(async (req, res) => {
         transfers.get(bound).status = 'running'
         return ok(res, { task_id: bound })
       }
+      // 未登记的旧形态请求：multipart 里的 path 字段就是云端目标目录（拿不到按根）
+      const utf8 = body.toString('utf8')
+      const field = utf8.match(/name="path"\r?\n\r?\n([\s\S]*?)\r?\n--/)
+      const target = field ? field[1].trim() || '/' : '/'
       const name = names.length === 1 ? decodeURIComponent(names[0]) : `上传 ${names.length} 个文件`
-      const task = makeTask(name, 15 * 1024 * 1024, 'upload')
+      const task = makeTask(name, 15 * 1024 * 1024, 'upload', target)
       return ok(res, { task_id: task.id })
     }
     if (p === '/api/upload/local' && req.method === 'POST') {
       const body = await readJson()
       const localPath = String(body.local_path ?? '')
       if (!localPath.trim()) return bad(res, 400, 'local_path 不能为空')
-      const task = makeTask(localPath.split(/[\\/]/).pop() || 'local.bin', 12 * 1024 * 1024, 'upload')
+      // target = 云端目标目录（LocalUploadDto.remote_dir）
+      const task = makeTask(
+        localPath.split(/[\\/]/).pop() || 'local.bin',
+        12 * 1024 * 1024,
+        'upload',
+        String(body.remote_dir ?? '').trim() || '/'
+      )
       return ok(res, { task_id: task.id })
     }
 
     // ---------- sync ----------
+    // 计划照后端是一次性的：plan 时登记名字与位置说明（「源 → 目的地」，api/sync.rs），
+    // execute 按它建任务并移除
     if (p === '/api/sync/plan' && req.method === 'POST') {
       const body = await readJson()
-      const src = `${body.source?.type ?? 'cloud'}:${body.source?.path ?? ''}`
       const upload = body.source?.type === 'local'
+      const srcPath = String(body.source?.path ?? '').trim()
+      const dstPath = String(body.dest?.path ?? '').trim()
       const actions = [
         { action: upload ? 'upload' : 'download', path: '工作计划.txt', size: 18 * 1024, change: 'new' },
         { action: upload ? 'upload' : 'download', path: '风景.jpg', size: 4 * 1024 * 1024, change: 'changed' },
         { action: 'skip', path: '无损.flac' },
         ...(body.options?.delete ? [{ action: 'delete', path: '过期数据/', target: upload ? 'cloud' : 'local' }] : []),
       ]
-      return ok(res, { plan_id: `plan-${++taskSeq}`, actions })
+      const planId = `plan-${++taskSeq}`
+      syncPlans.set(planId, { name: `同步 ${srcPath} → ${dstPath}`, target: `${srcPath} → ${dstPath}` })
+      return ok(res, { plan_id: planId, actions })
     }
     if (p === '/api/sync/execute' && req.method === 'POST') {
       const body = await readJson()
       const planId = String(body.plan_id ?? '')
       if (!planId) return bad(res, 400, 'plan_id 不能为空')
-      // kind=sync 的 SSE 进度事件（id=plan_id）
-      const total = 6
-      let step = 0
-      const timer = setInterval(() => {
-        step += 1
-        const done = step >= total
-        sseSend({
-          id: planId,
-          kind: 'sync',
-          name: '同步任务',
-          total: total * 1024 * 1024,
-          processed: Math.min(step, total) * 1024 * 1024,
-          confirmed: false,
-          status: done ? 'completed' : 'running',
-          error: null,
-        })
-        if (done) clearInterval(timer)
-      }, 350)
-      return ok(res)
+      const stored = syncPlans.get(planId)
+      if (!stored) return bad(res, 404, '计划不存在或已执行')
+      syncPlans.delete(planId) // 计划一次性：执行即移除（照后端）
+      // 进度走 kind=sync 的 SSE 事件（makeTask 自己推，终态 finished）
+      const task = makeTask(stored.name, 6 * 1024 * 1024, 'sync', stored.target)
+      return ok(res, { task_id: task.id })
     }
 
     // ---------- system / media ----------
     if (p === '/api/system/info') {
       return ok(res, {
+        name: 'Cirrus',
         version: '0.1.0-mock',
         port: PORT,
+        base_url: `http://127.0.0.1:${PORT}`,
+        config_dir: CONFIG_DATA,
         cache_dir: join(LOCAL_DATA, 'cache'),
         logged_in: loggedIn,
+        account: loggedIn ? account : null,
+        enable_thumbs: true,
         tray: process.platform === 'win32',
         app_installed: false,
         log_path: join(LOCAL_DATA, 'logs', 'cirrus.log'),
@@ -1038,8 +1309,14 @@ const server = createServer(async (req, res) => {
     if (p === '/api/downloads/local' && req.method === 'POST') {
       const body = await readJson()
       const first = String(body.paths?.[0] ?? '')
-      makeTask(baseName(first) || 'download', 8 * 1024 * 1024, 'download')
-      return ok(res)
+      // target = 本机目标目录（落盘下载，见 TransferDto.target 的注释）
+      const task = makeTask(
+        baseName(first) || 'download',
+        8 * 1024 * 1024,
+        'download',
+        String(body.local_dir ?? '').trim()
+      )
+      return ok(res, { task_id: task.id })
     }
 
     // ---------- 图片时间线 ----------
@@ -1098,7 +1375,7 @@ const server = createServer(async (req, res) => {
         return ok(res)
       }
       if (action === 'run' && req.method === 'POST') {
-        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync')
+        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync', syncTargetText(task))
         return ok(res, { task_id: t.id })
       }
       if (action === 'preview' && req.method === 'POST') {
@@ -1116,7 +1393,7 @@ const server = createServer(async (req, res) => {
         })
       }
       if (action === 'execute' && req.method === 'POST') {
-        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync')
+        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync', syncTargetText(task))
         return ok(res, { task_id: t.id })
       }
     }
@@ -1285,6 +1562,20 @@ const server = createServer(async (req, res) => {
   }
 })
 
+// 监听出错必须接住：否则 Node 带着未捕获的异常退出，在后台 / 脚本里什么都看不见（出过：冒烟的三个
+// mock 里有一个就这样没了）。本机的 TCP 动态端口范围是 1024–15000，项目的 139xx 全在里面，起不来是
+// 偶发的事：别的程序的出站连接正占着这个端口时报 EADDRINUSE；系统临时保留的端口段（Hyper-V / WSL
+// 一类会成段划走，netsh int ipv4 show excludedportrange protocol=tcp 可查）报 EACCES。都是稍后重试或换端口
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE' || err.code === 'EACCES') {
+    console.error(
+      `[mock] 端口 ${PORT} 监听不了（${err.code}）：被别的程序占着，或在系统保留的端口段里。稍后重试，或用 CIRRUS_MOCK_PORT 换一个端口。`
+    )
+  } else {
+    console.error(`[mock] 监听失败：${err.message}`)
+  }
+  process.exit(1)
+})
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[mock] Cirrus mock API listening on http://127.0.0.1:${PORT}`)
 })
