@@ -56,7 +56,7 @@ export interface AuthStatus {
    */
   session: SessionInfo
   /**
-   * token 到期时间（Unix 秒）；未登录或账号会话时为 null。
+   * token 到期时间（Unix 毫秒；cloud139 存的就是毫秒）；未登录或账号会话时为 null。
    */
   token_expire_time: number | null
 }

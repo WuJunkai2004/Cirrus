@@ -104,7 +104,7 @@
           "description": "当前会话（种类 / 名字 / 根文件夹 / 权限）。"
         },
         "token_expire_time": {
-          "description": "token 到期时间（Unix 秒）；未登录或账号会话时为 null。",
+          "description": "token 到期时间（Unix 毫秒；cloud139 存的就是毫秒）；未登录或账号会话时为 null。",
           "type": [
             "integer",
             "null"

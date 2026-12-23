@@ -19,7 +19,7 @@ pub struct AuthStatus {
     pub logged_in: bool,
     /// 登录的 139 账号；未登录或账号会话（不外泄 139 的信息）时为 null。
     pub account: Option<String>,
-    /// token 到期时间（Unix 秒）；未登录或账号会话时为 null。
+    /// token 到期时间（Unix 毫秒；cloud139 存的就是毫秒）；未登录或账号会话时为 null。
     pub token_expire_time: Option<i64>,
     /// token 是否临近到期、下次取客户端时会续期；账号会话恒为 false。
     pub refresh_due: bool,
@@ -149,14 +149,17 @@ mod tests {
         let status = AuthStatus {
             logged_in: true,
             account: Some("139****0001".to_string()),
-            token_expire_time: Some(1790000000),
+            token_expire_time: Some(1_790_000_000_000),
             refresh_due: true,
             session: Session::local().info(),
         };
         let value = serde_json::to_value(&status).unwrap();
         assert_eq!(value.get("logged_in"), Some(&json!(true)));
         assert_eq!(value.get("account"), Some(&json!("139****0001")));
-        assert_eq!(value.get("token_expire_time"), Some(&json!(1790000000)));
+        assert_eq!(
+            value.get("token_expire_time"),
+            Some(&json!(1_790_000_000_000i64))
+        );
         assert_eq!(value.get("refresh_due"), Some(&json!(true)));
         // session 键恒在、是对象（本机 = kind local / 名字 null / 根 /）。
         let session = value.get("session").expect("session 键恒在");
