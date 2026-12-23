@@ -119,7 +119,10 @@ jobs:
       CC_x86_64_unknown_linux_musl: musl-gcc
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deploy }}
     steps:
+      # vendor/cloud139 是 submodule（fork 的 cirrus 分支 = 上游 + 我们的功能提交），要一起检出
       - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
 
       # 前端先于 cargo：rust-embed 要求 frontend/dist 存在，release 构建把它编进可执行文件
       - uses: actions/setup-node@v7.2.0

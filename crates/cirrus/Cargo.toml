@@ -7,10 +7,9 @@ description = "Cirrus — 中国移动云盘（139）本地 Web 客户端后端"
 license = "MIT"
 
 [dependencies]
-# 中国移动云盘客户端库（vendored 本地补丁版，基于上游 554f4a8 / 5.0：
-# 回收站三接口、FileItem 测试构造、无时区时间按东八区解析、目录下载进度整体登记、
-# 取下载直链，详见 vendor/cloud139/README.md）
-cloud139 = { path = "../../vendor/cloud139" }
+# 中国移动云盘客户端库： submodule，指向 fork（WuJunkai2004/cloud139）的 cirrus 分支 =
+# 上游最新 + 我们的功能提交（维护机制见 AGENTS.md「vendor/cloud139」）
+cloud139 = { path = "../../vendor/cloud139/packages/lib" }
 
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1.51", features = ["full"] }

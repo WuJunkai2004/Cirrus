@@ -1,0 +1,4 @@
+[submodule "vendor/cloud139"]
+	path = vendor/cloud139
+	url = https://github.com/WuJunkai2004/cloud139.git
+	branch = cirrus

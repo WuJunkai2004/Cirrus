@@ -33,6 +33,7 @@
 ### 构建与运行
 
 ```bash
+# 克隆要带 submodule：git clone --recurse-submodules <仓库地址>（已克隆的：git submodule update --init）
 # 前置：rustc ≥ 1.88（edition 2024）、Node ≥ 20.19（Vite 8 要求）
 npm --prefix frontend install
 npm --prefix frontend run build     # 产物 frontend/dist
@@ -84,7 +85,7 @@ npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 ```
 crates/cirrus     axum 后端：REST API + SSE 进度 + WebDAV + 远程访问闸门 + 桌面集成
 frontend          Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa
-vendor/cloud139   139 客户端库的 vendored 补丁版（回收站接口 / 时区解析 / 测试构造）
+vendor/cloud139   139 客户端库（submodule：fork 的 cirrus 分支 = 上游 + 少量功能提交）
 DESIGN.md         总体设计与 API 契约
 ```
 
@@ -92,4 +93,4 @@ DESIGN.md         总体设计与 API 契约
 
 ## 许可证
 
-[MIT](LICENSE)。`vendor/cloud139` 基于 [Cnotech/cloud139](https://github.com/Cnotech/cloud139)（MIT）打补丁。
+[MIT](LICENSE)。`vendor/cloud139` 是 [Cnotech/cloud139](https://github.com/Cnotech/cloud139)（MIT）的 fork 的 submodule。

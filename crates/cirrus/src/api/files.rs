@@ -134,7 +134,7 @@ pub struct DownloadQuery {
 /// `GET /api/files/download?path=`：取单个文件的下载直链 → `{url}`（对象存储的
 /// 预签名地址，约 15 分钟有效）。浏览器直接连对象存储取字节，不经过本进程：
 /// 远程访问时不再受服务器带宽与磁盘中转的限制，也不占服务器的临时盘。
-/// 直链不绑定 IP（2026-12-20 真机验证，见 vendor 补丁清单），所以可以交给
+/// 直链不绑定 IP（2026-12-20 真机验证），所以可以交给
 /// 任何一端的浏览器去用。
 pub async fn download(
     State(state): State<Arc<AppState>>,

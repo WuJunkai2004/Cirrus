@@ -21,7 +21,7 @@ Cirrus/
 │           ├── webdav/     # WebDAV 服务（挂在主服务 /dav + 账号 Basic 认证 + 云盘适配）
 │           ├── remote.rs   # 主服务远程访问闸门（白名单 / 连接重置 / Basic 认证出主人或账号会话）
 │           └── events.rs   # SSE 事件（传输进度）
-├── vendor/cloud139/        # 139 客户端库的 vendored 补丁版（path 依赖）
+├── vendor/cloud139/        # 139 客户端库（submodule → fork 的 cirrus 分支，path 依赖）
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
     ├── vite.config.ts      # dev 代理 /api → 127.0.0.1
     ├── src/
@@ -44,7 +44,7 @@ Cirrus/
 ## 后端（crates/cirrus）
 
 - axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延 +1，最多 +20，启动时打印 URL）；设置页开启「远程访问」时改绑 `0.0.0.0`（在线换绑，不重启进程）。环境变量 `CIRRUS_NO_PUBLIC_LISTEN` 可强制恒绑回环（测试 / 诊断实例用）。
-- 依赖 `cloud139`（**vendored 本地补丁版** `vendor/cloud139`）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
+- 依赖 `cloud139`（**submodule** `vendor/cloud139`，fork 的 `cirrus` 分支 = 上游 + 我们的功能提交）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
 - 上传流：浏览器先在 Worker 里分块算好每个文件的 SHA-256，`POST /api/upload/begin` 交清单（可带 `sha256`；预检云端：同名同大小的跳过、同名不同大小的 409），再 `POST /api/upload?task=` 流式发 multipart；后端**边收边传**——带哈希的文件字节经内存管道直传云端、不落盘（云端按哈希秒传时不收字节），没带哈希的走落盘暂存（额度 64 MiB，用完暂停读请求体），进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
 - 下载：单文件 `GET /api/files/download` 取对象存储的预签名直链，浏览器直连、不经服务中转；目录 `POST /api/downloads` + `GET /api/downloads/{id}` 边拉云端边打包流式下发（进度 = 已推给浏览器的字节）；「下载到…」走 `POST /api/downloads/local`；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
 - **请求来源分类**（`guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 认证出一种身份——**主人**（固定用户名 `admin` + 访问密码，全权限；账号名禁用 `admin` 保留给主人）或**账号**（账号名 + 账号密码，要有 `web` 权限），认证结果是 `Session` 随请求传递：账号会话按权限受限（路由 → 访问级别映射见 `guard.rs::required_access`，权限不够或碰管理类接口 403 `forbidden`）、限定在自己根文件夹内（越界 403 `out_of_scope`）、传输任务按发起账号隔离；依赖本机桌面的接口对远程一律 403 `local_only`（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open`）。`GET /api/auth/status` 带 `session` 字段（`{kind, name, root, permissions}`）。例外：`/dav` 只认带 WebDAV 权限账号的密码（不要访问密码、不套本机规则与跨站规则），但来源分类照常先行。vite dev 代理转发时改写 `Origin`。
@@ -142,7 +142,7 @@ vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个
 同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
 
 后端细节要求：
-- `cloud139` 以 **vendored 本地补丁版**（`vendor/cloud139`，上游 5.2.0、源提交 `36ed8ef`，见其 README.md）引入，本地补丁三处：① `FileItem::for_test`（`FileItem` 是 `#[non_exhaustive]`，宿主脱网单测的构造入口）；② 目录下载的进度对象按整份计划一次性登记（`plan_progress`——上游每开始一个文件才登记，进度条会反复跳 100% 再回落）；③ 取下载直链 `PersonalDrive::download_url` / `download_url_by_id`（上游只内部使用；直链是对象存储预签名 URL，不绑定 IP / UA，2026-12-20 真机验证）。流式读不用补丁：上游 5.0 的 `open_file_with_options` → `OpenedFile`（可 Range、不落盘，WebDAV 边下边传用）。回收站与时区两处老补丁已随上游 5.1 落地、本地版删掉（回收站用 `list_trash_with_options` / `restore_from_trash` / `purge_from_trash`）。
+- `cloud139` 以 submodule 引入：`vendor/cloud139` 指向 fork `WuJunkai2004/cloud139` 的 `cirrus` 分支 = 上游最新 + 我们的功能提交（维护机制见 `AGENTS.md`）。`cirrus` 上现有三处功能提交：① `FileItem::for_test`（`FileItem` 是 `#[non_exhaustive]`，宿主脱网单测的构造入口）；② 目录下载的进度对象按整份计划一次性登记（`plan_progress`——上游每开始一个文件才登记，进度条会反复跳 100% 再回落）；③ `PersonalDrive::download_url_by_id`（按 ID 取下载直链；上游 5.4 起有按路径的 `download_url`）。取直链是对象存储预签名 URL，不绑定 IP / UA，2026-12-20 真机验证。流式读是上游的 `open_file_with_options` → `OpenedFile`（可 Range、不落盘，WebDAV 边下边传用）；回收站用上游的 `list_trash_with_options` / `restore_from_trash` / `purge_from_trash`。
 - **目录列表 TTL 缓存**（`list_cache.rs`）：每目录全量条目缓存 5 分钟，写操作（mkdir/rename/move/copy/delete/upload）精准失效目标目录及后代，同步执行后整体清空；`/api/files/list` 的分页只是缓存切片，`stat_remote`（预览定位）同样吃缓存。实测冷 922ms → 热 7ms。
 - 每次操作前检查 `is_token_refresh_due()` → `refresh_token_if_due()` → 原子持久化（tokio Mutex 单飞防并发续期）。
 - 进度桥接：`Cloud139::with_progress` 工厂 → 每任务独立 `TransferProgress` 实现 → 更新任务注册表 + tokio broadcast → SSE。

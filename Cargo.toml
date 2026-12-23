@@ -1,7 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/cirrus"]
-# vendored cloud139（含本地补丁）不参与本 workspace，作为独立 path 依赖编译
+# vendor/cloud139 是 submodule（上游自己的 workspace），只作 path 依赖编译。这一行不能删：
+# workspace 目录内的 path 依赖会被 cargo 自动收成本 workspace 的成员，而它的版本号等字段
+# 是从上游 workspace 继承的，收进来就报 `workspace.package.version was not defined`
 exclude = ["vendor/cloud139"]
 
 [profile.release]
