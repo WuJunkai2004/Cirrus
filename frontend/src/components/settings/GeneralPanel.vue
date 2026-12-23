@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { AppWindow, Download, Power } from 'lucide-vue-next'
 import { systemApi } from '../../api/system'
-import type { AppSettings, SystemInfo } from '../../api/types'
+import type { SystemInfo, SystemSettings } from '../../api/types'
 import { useSettingsStore } from '../../stores/settings'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useToastStore } from '../../stores/toast'
@@ -17,7 +17,7 @@ const toast = useToastStore()
 const ui = useUiStore()
 
 const info = ref<SystemInfo | null>(null)
-const appSettings = ref<AppSettings | null>(null)
+const appSettings = ref<SystemSettings | null>(null)
 const appLoading = ref(true)
 
 onMounted(async () => {

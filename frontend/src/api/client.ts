@@ -70,7 +70,13 @@ async function request<T>(path: string, init?: RequestInit, opts?: HttpOpts): Pr
     }
     if (res.status === 204) return undefined as T
     const ct = res.headers.get('content-type') ?? ''
-    if (!ct.includes('json')) return (await res.text()) as unknown as T
+    if (!ct.includes('json')) {
+      // 经 http 调用的接口全部回 JSON（图片 / 文件流 / 预览 / 上传都不走 http）：
+      // 拿到别的类型说明响应不对，按错误抛出，不把响应文本硬当成结果
+      const msg = '响应不是 JSON'
+      if (!opts?.silent) useToastStore().error(msg)
+      throw new ApiError(res.status, 'bad_response', msg)
+    }
     return (await res.json()) as T
   } finally {
     inFlight -= 1
@@ -79,7 +85,8 @@ async function request<T>(path: string, init?: RequestInit, opts?: HttpOpts): Pr
 
 export const http = {
   get: <T>(path: string, opts?: HttpOpts) => request<T>(path, undefined, opts),
-  post: <T>(path: string, body?: unknown, opts?: HttpOpts) =>
+  /** B 显式标注成生成的请求 DTO 才受检；不带请求体的调用不标（B 缺省 never，传了就报错） */
+  post: <T, B = never>(path: string, body?: B, opts?: HttpOpts) =>
     request<T>(
       path,
       {
@@ -89,7 +96,7 @@ export const http = {
       },
       opts
     ),
-  put: <T>(path: string, body?: unknown, opts?: HttpOpts) =>
+  put: <T, B = never>(path: string, body?: B, opts?: HttpOpts) =>
     request<T>(
       path,
       {

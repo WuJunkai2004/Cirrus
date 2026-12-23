@@ -1,5 +1,5 @@
 import { http, enc, type HttpOpts } from './client'
-import type { RecycleList, RecycleMutationResult } from './types'
+import type { RecycleIdsDto, RecycleList, RecycleMutationResult } from './types'
 
 export const recycleApi = {
   /** 拉取回收站的一页；cursor 传上一页返回的 next_cursor（首页不传），limit 默认 100、上限 100（云端限制） */
@@ -10,7 +10,9 @@ export const recycleApi = {
     return http.get<RecycleList>(`/api/recycle${qs.length ? `?${qs.join('&')}` : ''}`)
   },
   /** 还原到删除前的原位置（后端转后台任务时进度走 SSE）；silent：批量操作的失败汇总在调用方 */
-  restore: (ids: string[], opts?: HttpOpts) => http.post<RecycleMutationResult>('/api/recycle/restore', { ids }, opts),
+  restore: (ids: string[], opts?: HttpOpts) =>
+    http.post<RecycleMutationResult, RecycleIdsDto>('/api/recycle/restore', { ids }, opts),
   /** 彻底删除（不可恢复）；后端单次最多 100 个；silent 同上 */
-  delete: (ids: string[], opts?: HttpOpts) => http.post<RecycleMutationResult>('/api/recycle/delete', { ids }, opts),
+  delete: (ids: string[], opts?: HttpOpts) =>
+    http.post<RecycleMutationResult, RecycleIdsDto>('/api/recycle/delete', { ids }, opts),
 }

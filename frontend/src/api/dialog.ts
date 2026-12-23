@@ -1,4 +1,5 @@
 import { http } from './client'
+import type { PickDto, PickResult } from './types'
 
 export interface PickOptions {
   /** 对话框标题 */
@@ -12,7 +13,7 @@ export interface PickOptions {
  * 取消返回空数组。同一时刻只能有一个对话框，重复调用会得到 409（client 已弹 toast）。
  */
 export async function pickLocalFiles(opts: PickOptions = {}): Promise<string[]> {
-  const r = await http.post<{ paths: string[] }>('/api/dialog/pick', {
+  const r = await http.post<PickResult, PickDto>('/api/dialog/pick', {
     kind: 'files',
     multiple: true,
     ...opts,
@@ -22,6 +23,6 @@ export async function pickLocalFiles(opts: PickOptions = {}): Promise<string[]> 
 
 /** 系统文件夹选择器；取消返回 null。 */
 export async function pickLocalFolder(opts: PickOptions = {}): Promise<string | null> {
-  const r = await http.post<{ paths: string[] }>('/api/dialog/pick', { kind: 'folder', ...opts })
+  const r = await http.post<PickResult, PickDto>('/api/dialog/pick', { kind: 'folder', ...opts })
   return r.paths[0] ?? null
 }

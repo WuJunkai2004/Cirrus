@@ -1,4 +1,5 @@
 import { ApiError, http } from './client'
+import type { BeginUploadDto, BeginUploadResult, LocalUploadDto, PlannedFile, TaskIdResult } from './types'
 
 export interface UploadEntry {
   file: File
@@ -11,18 +12,8 @@ export function relPathOf(e: UploadEntry): string {
   return e.relPath ?? e.file.name
 }
 
-/** `POST /api/upload/begin` 的响应 */
-export interface UploadPlan {
-  /** 后台任务 id；整批都已在云端（全部跳过）时为 null */
-  task_id: string | null
-  /** 任务名（任务行用） */
-  name: string | null
-  /** 不用再发的条目：云端已有同名同大小的文件（上次传上去的） */
-  skip: string[]
-}
-
 /** 登记接口的原始响应体：出错时是 `{ code, message }` */
-type BeginBody = Partial<UploadPlan> & { code?: number | string; message?: string }
+type BeginBody = Partial<BeginUploadResult> & { code?: number | string; message?: string }
 
 export interface UploadFailure extends Error {
   status: number
@@ -45,25 +36,26 @@ export async function beginUpload(
   entries: UploadEntry[],
   force: boolean,
   sha256?: Map<string, string>
-): Promise<UploadPlan> {
+): Promise<BeginUploadResult> {
   let res: Response
+  const payload: BeginUploadDto = {
+    path: remoteDir,
+    force,
+    files: entries.map((e) => {
+      const item: PlannedFile = {
+        name: relPathOf(e),
+        size: e.file.size,
+      }
+      const hash = sha256?.get(relPathOf(e))
+      if (hash) item.sha256 = hash
+      return item
+    }),
+  }
   try {
     res = await fetch('/api/upload/begin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        path: remoteDir,
-        force,
-        files: entries.map((e) => {
-          const item: { name: string; size: number; sha256?: string } = {
-            name: relPathOf(e),
-            size: e.file.size,
-          }
-          const hash = sha256?.get(relPathOf(e))
-          if (hash) item.sha256 = hash
-          return item
-        }),
-      }),
+      body: JSON.stringify(payload),
     })
   } catch {
     throw new ApiError(0, 'network', '网络错误，上传失败')
@@ -145,7 +137,7 @@ export function uploadMultipart(
 
 /** 后端直读本机文件上传（需 UI 显式确认）。返回后台任务的 task_id，旧后端没有时为空 */
 export function uploadLocal(localPath: string, remoteDir: string, force = false) {
-  return http.post<{ ok?: boolean; task_id?: string }>('/api/upload/local', {
+  return http.post<TaskIdResult, LocalUploadDto>('/api/upload/local', {
     local_path: localPath,
     remote_dir: remoteDir,
     force,

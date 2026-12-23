@@ -25,8 +25,8 @@ import { ApiError } from '../../api/client'
 import { pickLocalFiles, pickLocalFolder } from '../../api/dialog'
 import { downloadsApi } from '../../api/downloads'
 import { filesApi } from '../../api/files'
-import { beginUpload, relPathOf, uploadMultipart, type UploadEntry, type UploadPlan } from '../../api/uploads'
-import type { FileItem } from '../../api/types'
+import { beginUpload, relPathOf, uploadMultipart, type UploadEntry } from '../../api/uploads'
+import type { BeginUploadResult, FileItem } from '../../api/types'
 import { hasOpenModal } from '../common/modalStack'
 import { useClipStore } from '../../stores/clip'
 import { useContextMenuStore } from '../../stores/context'
@@ -871,7 +871,7 @@ async function startUpload(raw: UploadEntry[], force: boolean) {
     } finally {
       transfer.disposeHashingCancel(rowId)
     }
-    let plan: UploadPlan
+    let plan: BeginUploadResult
     try {
       plan = await beginUpload(props.state.path, list, force, hashes)
     } catch (e) {

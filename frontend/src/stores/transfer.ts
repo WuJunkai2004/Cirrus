@@ -3,7 +3,7 @@ import { downloadsApi } from '../api/downloads'
 import { http } from '../api/client'
 import { connectEvents, type SseState } from '../api/sse'
 import { transfersApi } from '../api/transfers'
-import type { DownloadLink, TransferEvent } from '../api/types'
+import type { DownloadLink, TransferDto, TransferStatus } from '../api/types'
 import { percent, uid } from '../utils/format'
 import { useTabsStore } from './tabs'
 import { useToastStore } from './toast'
@@ -77,7 +77,7 @@ function flushUploadOutcomes() {
   useTabsStore().bumpRefresh()
 }
 
-export interface TransferTaskView extends TransferEvent {
+export interface TransferTaskView extends TransferDto {
   done: boolean
   failed: boolean
   cancelled: boolean
@@ -87,7 +87,7 @@ export interface TransferTaskView extends TransferEvent {
   /**
    * 本地行还在算哈希（两步上传并入后端任务之前）：进度条画不确定态——条在动，
    * 但不显示百分比与字节、到不了 100%；并入后端任务后由真实进度接管。
-   * 不进 TransferEvent（后端不认识这个字段），事件合并不覆盖它，并入时显式清掉。
+   * 不进 TransferDto（后端不认识这个字段），事件合并不覆盖它，并入时显式清掉。
    */
   indeterminate?: boolean
 }
@@ -97,7 +97,7 @@ interface PendingDownload {
   name: string
 }
 
-function deriveFlags(status: string) {
+function deriveFlags(status: TransferStatus) {
   const s = status.toLowerCase()
   return {
     done: DONE.has(s),
@@ -199,12 +199,12 @@ export const useTransferStore = defineStore('transfer', {
       }
     },
 
-    applyEvent(e: TransferEvent, live = false) {
+    applyEvent(e: TransferDto, live = false) {
       // 同步（kind = sync）与其他任务一样进 tasks，传输页 / dock 都能看到
       this.upsertTask(e, live)
     },
 
-    upsertTask(e: TransferEvent, live = false) {
+    upsertTask(e: TransferDto, live = false) {
       const now = Date.now()
       const flags = deriveFlags(e.status)
       let t = this.tasks.find((x) => x.id === e.id)
@@ -312,7 +312,12 @@ export const useTransferStore = defineStore('transfer', {
         name,
         total,
         processed: 0,
-        confirmed: false,
+        // 后端快照的必填字段在本地行里还没有真实值：位置并入后端任务后由它接管，
+        // 确认字节与创建时刻给初值（显示逻辑不看这几个字段）
+        confirmed: 0,
+        target: '',
+        createdAt: Date.now(),
+        note: null,
         status: 'running',
         error: null,
         done: false,
@@ -400,7 +405,8 @@ export const useTransferStore = defineStore('transfer', {
       if (ok) {
         t.processed = t.total
         t.done = true
-        t.status = 'completed'
+        // 旧代码写的是 'completed'（后端从不发这个值）；契约枚举里成功是 'finished'
+        t.status = 'finished'
       } else {
         t.failed = true
         t.status = 'failed'

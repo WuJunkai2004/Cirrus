@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowLeft, CloudDownload, CloudUpload, FolderOpen, ListTree, Play } from 'lucide-vue-next'
 import { pickLocalFolder } from '../../api/dialog'
-import type { SyncDirection, SyncPlan, SyncSchedule, SyncTaskDef, SyncTaskView } from '../../api/types'
+import type { SyncDirection, SyncPlan, SyncScheduleView, SyncTaskDefInput, SyncTaskView } from '../../api/types'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useSyncTasksStore } from '../../stores/syncTasks'
 import { useToastStore } from '../../stores/toast'
@@ -98,8 +98,8 @@ function parseExclude(): string[] {
     .filter(Boolean)
 }
 
-function buildDef(): SyncTaskDef {
-  let schedule: SyncSchedule = { type: 'manual' }
+function buildDef(): SyncTaskDefInput {
+  let schedule: SyncScheduleView = { type: 'manual' }
   if (scheduleType.value === 'interval') {
     schedule = { type: 'interval', minutes: Math.max(5, Math.floor(Number(intervalText.value) || 5)) }
   } else if (scheduleType.value === 'daily' && dailyTime.value) {

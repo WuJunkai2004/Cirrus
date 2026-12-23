@@ -260,9 +260,17 @@ function monthOf(key: string): string {
   return `${Number(key.slice(5, 7))} 月`
 }
 
-/** 预览请求的 item 字段沿用 FileItem 契约（列表条目全部为媒体文件） */
+/** 预览请求的 item 字段沿用 FileItem 契约（列表条目全部为媒体文件）；哈希 / 缩略图字段汇总接口不给，占位 null */
 function toFileItem(it: GalleryItem): FileItem {
-  return { name: it.name, kind: 'file', size: it.size, modified: it.modified }
+  return {
+    name: it.name,
+    kind: 'file',
+    size: it.size,
+    modified: it.modified,
+    content_hash: null,
+    content_hash_algorithm: null,
+    thumb_url: null,
+  }
 }
 
 /** 打开预览：带当前筛选结果与位置，← / → 只在筛选内翻页 */

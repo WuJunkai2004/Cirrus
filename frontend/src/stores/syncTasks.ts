@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { watch } from 'vue'
 import { syncApi } from '../api/sync'
-import type { SyncPlan, SyncTaskDef, SyncTaskView } from '../api/types'
+import type { SyncPlan, SyncTaskDefInput, SyncTaskView } from '../api/types'
 import { useTransferStore } from './transfer'
 
 /** 已见过的 kind=sync 传输任务是否处于终态（观察「上次结果」变化用） */
@@ -42,7 +42,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
       else this.tasks.push(view)
     },
 
-    async create(def: SyncTaskDef): Promise<SyncTaskView | null> {
+    async create(def: SyncTaskDefInput): Promise<SyncTaskView | null> {
       try {
         const { task } = await syncApi.createTask(def)
         this.upsert(task)
@@ -53,7 +53,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
       }
     },
 
-    async update(id: string, def: SyncTaskDef): Promise<SyncTaskView | null> {
+    async update(id: string, def: SyncTaskDefInput): Promise<SyncTaskView | null> {
       try {
         const { task } = await syncApi.updateTask(id, def)
         this.upsert(task)

@@ -1,7 +1,7 @@
 import { http, enc } from './client'
-import type { TransferList } from './types'
+import type { CancelResult, TransferList } from './types'
 
 export const transfersApi = {
   list: () => http.get<TransferList>('/api/transfers'),
-  cancel: (taskId: string) => http.del<{ ok?: boolean }>(`/api/transfers/${enc(taskId)}`),
+  cancel: (taskId: string) => http.del<CancelResult>(`/api/transfers/${enc(taskId)}`),
 }

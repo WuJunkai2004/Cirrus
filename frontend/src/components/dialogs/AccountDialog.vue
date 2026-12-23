@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { Check, LoaderCircle } from 'lucide-vue-next'
 import { accountsApi } from '../../api/accounts'
-import type { AccountCreateRequest, AccountUpdateRequest, Permission } from '../../api/types'
+import type { AccountCreateRequest, AccountDto, Permission } from '../../api/types'
 import { useDialogsStore, type AccountRequest } from '../../stores/dialogs'
 import GlassModal from '../common/GlassModal.vue'
 import PermissionCapsules from '../settings/PermissionCapsules.vue'
@@ -38,7 +38,7 @@ async function save() {
   saving.value = true
   try {
     if (props.req.account) {
-      const body: AccountUpdateRequest = {
+      const body: AccountDto = {
         name: name.value.trim(),
         root: root.value.trim(),
         permissions: [...permissions.value],
