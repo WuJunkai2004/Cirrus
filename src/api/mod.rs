@@ -42,7 +42,7 @@ use crate::state::AppState;
 /// 前端构建产物：release 下嵌入二进制，debug 下从磁盘动态读取。
 /// 目录当前仅含 `.gitkeep`（前端由前端团队构建）。
 #[derive(RustEmbed)]
-#[folder = "../../frontend/dist"]
+#[folder = "frontend/dist"]
 struct Assets;
 
 pub fn router(state: Arc<AppState>) -> Router {

@@ -52,7 +52,7 @@ npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 
 ### 发布新版本
 
-版本号只在 `crates/cirrus/Cargo.toml` 的 `version` 里。改成新版本 → commit → push 到 `main`，GitHub Actions 会编译上面四个平台的包并发布到 Releases；版本号没变的 push 不会发布。有平台编译失败时什么都不发，下次 push 自动重来；包没挂齐就中断的，下次 push 会补齐。
+版本号只在 根目录 `Cargo.toml` 的 `version` 里。改成新版本 → commit → push 到 `main`，GitHub Actions 会编译上面四个平台的包并发布到 Releases；版本号没变的 push 不会发布。有平台编译失败时什么都不发，下次 push 自动重来；包没挂齐就中断的，下次 push 会补齐。
 
 ## 功能
 
@@ -83,7 +83,7 @@ npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
 ## 架构
 
 ```
-crates/cirrus     axum 后端：REST API + SSE 进度 + WebDAV + 远程访问闸门 + 桌面集成
+src/              axum 后端：REST API + SSE 进度 + WebDAV + 远程访问闸门 + 桌面集成
 frontend          Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa
 vendor/cloud139   139 客户端库（submodule：fork 的 cirrus 分支 = 上游 + 少量功能提交）
 specs/            设计与 API 契约（DESIGN.md）、下一轮计划（NEXT.md）、未来计划（todo.md）

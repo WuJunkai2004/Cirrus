@@ -40,7 +40,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /** 8~50 KiB 的随机内容（不可压缩、不会撞上云端秒传）。 */
 const sample = () => randomBytes(8 * 1024 + Math.floor(Math.random() * 42 * 1024))
 const MIB = 1024 * 1024
-/** 后端的暂存额度（crates/cirrus/src/api/upload.rs 的 STAGING_BUDGET）：④ 的暂存峰值按它判。 */
+/** 后端的暂存额度（src/api/upload.rs 的 STAGING_BUDGET）：④ 的暂存峰值按它判。 */
 const STAGING_BUDGET = 64 * MIB
 /** 调试服务的缓存目录（state.rs：默认 %LOCALAPPDATA%\cirrus，可用 CIRRUS_CACHE_DIR 覆盖）。 */
 const CACHE_DIR = process.env.CIRRUS_CACHE_DIR ?? join(process.env.LOCALAPPDATA ?? '', 'cirrus')

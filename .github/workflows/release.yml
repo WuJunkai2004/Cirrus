@@ -1,6 +1,6 @@
 # 发布：版本号变了就编译四个平台，挂到 GitHub Release。
 #
-# 版本号只有一个来源：crates/cirrus/Cargo.toml 的 version。发新版 = 改它 → commit → push 到 main，
+# 版本号只有一个来源：根目录 Cargo.toml 的 version。发新版 = 改它 → commit → push 到 main，
 # 之后全自动：「判定版本」作业 → 四个平台并行编译 → 建 tag v<版本> 与 Release 并上传。
 # 不需要在 GitHub 上手动点任何东西。
 #
@@ -40,7 +40,7 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          FILE: crates/cirrus/Cargo.toml
+          FILE: Cargo.toml
         run: |
           version() { awk -F'"' '/^\[package\]/ { p = 1 } p && /^version *= "/ { print $2; exit }'; }
           # GitHub 接口偶发瞬时断连：重试几次；仍失败就让作业失败——

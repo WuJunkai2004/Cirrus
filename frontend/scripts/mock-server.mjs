@@ -222,7 +222,7 @@ function parentOf(path) {
   const idx = path.lastIndexOf('/')
   return idx <= 0 ? '/' : path.slice(0, idx)
 }
-/** 上传子路径是否安全（照 crates/cirrus 的 api/upload.rs::sub_path_in_scope）：相对路径、不含点段 */
+/** 上传子路径是否安全（照 src/api/upload.rs::sub_path_in_scope）：相对路径、不含点段 */
 function safeUploadSubPath(raw) {
   return (
     raw.length > 0 &&
@@ -542,7 +542,7 @@ const syncTasks = []
 // 生成过的一次性同步计划（plan_id → { name, target }）：/api/sync/execute 按它建任务
 const syncPlans = new Map()
 
-/** 同步任务的位置说明（照 crates/cirrus 的 api/sync_tasks/run.rs::target_text）：「源 → 目标」 */
+/** 同步任务的位置说明（照 src/api/sync_tasks/run.rs::target_text）：「源 → 目标」 */
 function syncTargetText(t) {
   return t.direction === 'download' ? `${t.cloud_dir} → ${t.local_dir}` : `${t.local_dir} → ${t.cloud_dir}`
 }
@@ -760,7 +760,7 @@ const json = (res, code, obj) => {
   res.end(body)
 }
 const ok = (res, obj = { ok: true }) => json(res, 200, obj)
-// 错误码是字符串（照 crates/cirrus 的 error.rs：400 bad_request / 401 unauthorized /
+// 错误码是字符串（照 src/error.rs：400 bad_request / 401 unauthorized /
 // 403 forbidden / 404 not_found / 409 conflict / 500 internal）
 const STATUS_ERROR_CODES = {
   400: 'bad_request',
@@ -856,7 +856,7 @@ const server = createServer(async (req, res) => {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
     if (isPost && p === '/api/upload/begin') {
-      // 上传登记（照 crates/cirrus 的 api/upload.rs::begin）：要 web-upload；目标目录与每个
+      // 上传登记（照 src/api/upload.rs::begin）：要 web-upload；目标目录与每个
       // 文件的子路径都要落在根文件夹内；没有 web-delete 的账号落点已有同名条目就拒
       if (!perms.includes('web-upload')) {
         return { status: 403, code: 'forbidden', message: '账号没有此权限' }
@@ -886,7 +886,7 @@ const server = createServer(async (req, res) => {
       if (!perms.includes('web-upload')) {
         return { status: 403, code: 'forbidden', message: '账号没有此权限' }
       }
-      // multipart 也要过根限定（照 crates/cirrus 的 api/upload.rs）：path 字段（目标
+      // multipart 也要过根限定（照 src/api/upload.rs）：path 字段（目标
       // 目录，缺省 /）必须在根文件夹内；账号会话还要求每个文件字段的子路径是安全的
       // 相对路径（后端会按它 mkdir_all 出云端父目录）
       const text = (await readBody()).toString('utf8')
@@ -981,7 +981,7 @@ const server = createServer(async (req, res) => {
     if (p === '/api/auth/status') {
       const session = sessionFor(req)
       if (session.kind === 'account') {
-        // 账号会话不外泄 139 的信息（照 crates/cirrus 的 api/auth.rs::status）：account 与
+        // 账号会话不外泄 139 的信息（照 src/api/auth.rs::status）：account 与
         // token 到期时间一律 null，续期状态是主人凭据的事、恒 false
         return ok(res, {
           logged_in: loggedIn,
@@ -1007,7 +1007,7 @@ const server = createServer(async (req, res) => {
       if (!token.trim()) return bad(res, 400, 'token 不能为空')
       if (token.length < 10) return bad(res, 400, 'token 看起来无效（过短）')
       loggedIn = true
-      // 照 crates/cirrus 的 api/auth.rs::login：回登录成功的 139 账号
+      // 照 src/api/auth.rs::login：回登录成功的 139 账号
       return ok(res, { ok: true, account })
     }
     if (p === '/api/auth/logout' && req.method === 'POST') {
@@ -1164,7 +1164,7 @@ const server = createServer(async (req, res) => {
       return ok(res, list.map(transferView))
     }
     if (p.startsWith('/api/transfers/') && req.method === 'DELETE') {
-      // 照 crates/cirrus 的 api/transfers.rs::cancel：运行中的任务取消、已结束的从列表移除
+      // 照 src/api/transfers.rs::cancel：运行中的任务取消、已结束的从列表移除
       const id = decodeURIComponent(p.slice('/api/transfers/'.length))
       const t = transfers.get(id)
       if (!t) return bad(res, 404, '任务不存在')
@@ -1432,7 +1432,7 @@ const server = createServer(async (req, res) => {
       webdav.enabled = enabled
       return ok(res, webdavStatus())
     }
-    // ---------- 账号（校验规则照 crates/cirrus 的账号接口抄） ----------
+    // ---------- 账号（校验规则照 src/api/accounts.rs 的账号接口抄） ----------
     if (p === '/api/system/accounts' && req.method === 'GET') {
       return ok(res, { accounts: accounts.map(accountView) })
     }

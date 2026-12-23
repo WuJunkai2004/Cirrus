@@ -41,7 +41,7 @@ Cirrus/
 
 构建产物：`frontend/dist` 由 rust-embed 嵌入二进制，单 exe。开发时 Vite dev server 代理 `/api`。
 
-## 后端（crates/cirrus）
+## 后端（src/）
 
 - axum + tokio，绑定 `127.0.0.1:13900`（占用则顺延 +1，最多 +20，启动时打印 URL）；设置页开启「远程访问」时改绑 `0.0.0.0`（在线换绑，不重启进程）。环境变量 `CIRRUS_NO_PUBLIC_LISTEN` 可强制恒绑回环（测试 / 诊断实例用）。
 - 依赖 `cloud139`（**submodule** `vendor/cloud139`，fork 的 `cirrus` 分支 = 上游 + 我们的功能提交）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
@@ -91,7 +91,7 @@ Cirrus/
 
 vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个人云**；列表（分页，响应原生带官方缩略图直链 `FileItem.thumbnails`）/ 元数据、目录操作（mkdir / rename / move / copy / remove，删除进回收站）、上传（本地路径；或「已知长度 + SHA-256」的字节流直传 `upload_stream`，不落盘、秒传时云端不读输入）、下载（库侧：落盘任务，或 `open_file_with_options` → `OpenedFile` 流式读——可 Range、不落盘，另可取对象存储直链 `download_url[_by_id]`）、回收站（列出 / 还原 / 彻底删除，上游 5.1 起有）、单向同步；部分能力有按文件 ID 的变体（`open_file_by_id` / `download_url_by_id`），回收站条目按 id 操作；**无** 搜索 / 分享 / 相册 / 最近 / 家庭云 / 配额（对照 `PersonalDrive` 全部公开方法核实）。Cirrus 自己实现的、库没有的：浏览器保存目录的流式 zip（`zip_stream.rs`）、`/api/thumb` 的磁盘缓存代理、图片页聚合（`api/gallery.rs`）、目录列表 TTL 缓存与墓碑。Cirrus 的浏览器保存不落服务器的盘：单文件把直链交给浏览器直连（`GET /api/files/download`），目录 `POST /api/downloads` 流式 zip 下发；「下载到…」的本机落盘是另一条任务式接口（`POST /api/downloads/local`）。凭据 = 浏览器 Cookie `authorization` 值 + refresh_token 自动续期（调用方负责持久化）。
 
-**字段的形态不在本文档里维护。** 单一来源是 Rust：各 handler 的响应结构体与请求 DTO（`crates/cirrus/src/api/`，`api/contract.rs` 汇总），`npm --prefix frontend run gen:api` 据此生成前端的 `src/api/contract.generated.ts`（TS 类型，每个字段的注释随行——单位、取值、何时为 null）与 `contract.schema.json`（另带「路由 → 类型」表）。下表只写路由与语义；要看一个接口收什么、回什么，读生成物。错误一律 `{code, message}` 加状态码。
+**字段的形态不在本文档里维护。** 单一来源是 Rust：各 handler 的响应结构体与请求 DTO（`src/api/`，`api/contract.rs` 汇总），`npm --prefix frontend run gen:api` 据此生成前端的 `src/api/contract.generated.ts`（TS 类型，每个字段的注释随行——单位、取值、何时为 null）与 `contract.schema.json`（另带「路由 → 类型」表）。下表只写路由与语义；要看一个接口收什么、回什么，读生成物。错误一律 `{code, message}` 加状态码。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

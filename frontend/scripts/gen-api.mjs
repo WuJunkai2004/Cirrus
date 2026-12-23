@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 接口契约的 TS 生成：单一来源是 Rust（crates/cirrus/src/api/contract.rs，仅测试编译）。
+ * 接口契约的 TS 生成：单一来源是 Rust（src/api/contract.rs，仅测试编译）。
  *
  * - 无参数：先跑 `cargo test -p cirrus schema_file_is_up_to_date`（带
  *   CIRRUS_UPDATE_CONTRACT=1，Rust 侧把最新的契约 schema 写到

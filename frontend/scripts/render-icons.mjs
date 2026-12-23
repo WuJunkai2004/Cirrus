@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 // ---------- 路径 ----------
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC = path.resolve(HERE, '../public') // frontend/public
-const TRAY_DIR = path.resolve(HERE, '../../crates/cirrus/assets') // 托盘图标 / ICO
+const TRAY_DIR = path.resolve(HERE, '../../assets') // 托盘图标 / ICO
 const CHECK16_DIR = path.resolve(HERE, '../../logo') // 对照图输出（仓库 logo/ 目录，整个目录已被 gitignore）
 const CHECK_DIR = CHECK16_DIR
 // 参考图（只读）：设计 logo 时给的原稿，放在 logo/a-2.png；不存在就跳过全尺寸对照图

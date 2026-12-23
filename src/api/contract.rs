@@ -367,7 +367,7 @@ fn require_nullable_fields(schema: &mut Value, defs: &BTreeMap<String, Value>) {
 /// 契约 schema 的落盘位置（仓库内的 `frontend/src/api/contract.schema.json`）。
 fn schema_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontend/src/api/contract.schema.json")
+        .join("frontend/src/api/contract.schema.json")
 }
 
 /// 契约文档的文本形态（与写盘内容逐字节一致）。

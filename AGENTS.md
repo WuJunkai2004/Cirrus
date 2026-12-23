@@ -6,7 +6,7 @@
 
 ## 布局
 
-- `crates/cirrus/` — 唯一的 workspace 成员，纯 bin crate。入口 `src/main.rs`；路由集中在 `src/api/mod.rs::router`（`dialog`、`sync_tasks` 的子 router 在此 merge；**`router()` 只在启动时调用一次**），每个域一个 handler 文件；共享状态 `src/state.rs::AppState`。其余：
+- 根目录就是唯一的包（纯 bin crate），源码在 `src/`。入口 `src/main.rs`；路由集中在 `src/api/mod.rs::router`（`dialog`、`sync_tasks` 的子 router 在此 merge；**`router()` 只在启动时调用一次**），每个域一个 handler 文件；共享状态 `src/state.rs::AppState`。其余：
   - 桌面集成（托盘 / 单实例 / 打开窗口 / 开机自启）：`desktop.rs` + `desktop/`。`build.rs` 把 `assets/cirrus.ico` 连同版本信息嵌进 exe（仅 Windows；rc 脚本引号串里反斜杠是转义符，路径写双反斜杠）；托盘图标 `assets/tray-icon.png`。
   - 同步任务：`api/sync_tasks.rs` + `api/sync_tasks/`（model / store / run / schedule / watcher / handlers）。
   - `api/{dialog,downloads,gallery,recycle,system}.rs`：选择器 / 下载（浏览器保存的流式下发 `zip_stream.rs` + 下载落盘）/ 图片时间线 / 回收站 / 系统信息。
@@ -21,7 +21,7 @@
   - 当前 `cirrus` 上三个功能提交：`FileItem::for_test`（`#[non_exhaustive]` 的构造入口，宿主脱网单测用）、目录下载的进度对象按整份计划一次性登记（逐个登记会让进度条反复跳 100%）、`PersonalDrive::download_url_by_id`（按 ID 取下载直链；上游 5.4 起有按路径的 `download_url`）。
 - `frontend/` — Vue3 + TS + Vite + Tailwind v4 + daisyUI5 + vite-plugin-pwa；`dist/` 由 rust-embed 嵌入。`scripts/`：`mock-server.mjs`、`verify*.mjs`（冒烟）、`diag-*.mjs`（真机诊断）、`render-icons.mjs`（图标）。
   - 图标（`public/favicon.svg`、`pwa-*.png`、`maskable-512x512.png` 与后端的托盘 PNG、ICO）全部由 `render-icons.mjs` 渲染，**改 logo 只改脚本再重跑**（`npm run icons`），不手改位图。摆位经光学校正（外框居中为底、重心向画布中心校正 50%，`CENTER_K`；小尺寸版只校正横向，maskable 只做外框居中）；写盘前两道程序化断言（16px@1x 五条硬指标、maskable 外框中心偏离画布 ≤1%），不过就不写盘、非零退出。`--check=1` 打印摆位表并把对照图写进 `logo/`（不是只读，会重渲产物）；`--compare` 的对照图只写系统临时目录。`logo/` 整个目录已 gitignore。改完图标任务栏不会自己换（资源管理器按路径缓存，要重启它；PWA 要重装或等 Chrome 更新检查）。
-- `.github/workflows/release.yml` — 发布工作流，唯一的触发是 push 到 `main`。「判定版本」作业读 `crates/cirrus/Cargo.toml` 的 `version`：`v<版本>` 的 Release 已存在且四个包挂齐 → 跳过；存在但没挂齐（发布中途失败）→ 重新编译补齐；不存在 → 与基线比（基线 = 最近一次发布的 tag，一次都没发过 = 接入本工作流之前的那个提交），不同才发布——所以只改代码、不改版本号的 push 什么都不发。读 GitHub 接口失败（重试三次后）是作业失败，不能把「读不到」当成「没发过」。四个平台并行编译（`win-x64` / `linux-gnu-x64` / `linux-musl-x64` / `macos-arm64`：先连同 submodule 一起检出（`submodules: true`），各自先构建前端，再 `cargo build --release --locked`，然后启动冒烟——起服务、比对 `/api/system/info` 的版本号、取首页）→ `release` 作业建 tag `v<版本>`（指向触发的那次提交）与 Release（自动生成说明）。gnu 包的 glibc 门槛 = runner 的版本（`ubuntu-24.04` → 2.39，日志里打印），macOS 的最低系统版本 = 矩阵里的 `deploy`（11.0，不设就是 runner 的版本）。action 版本固定为各自的最新 release，升级前用 `gh api repos/<owner>/<repo>/releases/latest --jq .tag_name` 查。
+- `.github/workflows/release.yml` — 发布工作流，唯一的触发是 push 到 `main`。「判定版本」作业读 根目录 `Cargo.toml` 的 `version`：`v<版本>` 的 Release 已存在且四个包挂齐 → 跳过；存在但没挂齐（发布中途失败）→ 重新编译补齐；不存在 → 与基线比（基线 = 最近一次发布的 tag，一次都没发过 = 接入本工作流之前的那个提交），不同才发布——所以只改代码、不改版本号的 push 什么都不发。读 GitHub 接口失败（重试三次后）是作业失败，不能把「读不到」当成「没发过」。四个平台并行编译（`win-x64` / `linux-gnu-x64` / `linux-musl-x64` / `macos-arm64`：先连同 submodule 一起检出（`submodules: true`），各自先构建前端，再 `cargo build --release --locked`，然后启动冒烟——起服务、比对 `/api/system/info` 的版本号、取首页）→ `release` 作业建 tag `v<版本>`（指向触发的那次提交）与 Release（自动生成说明）。gnu 包的 glibc 门槛 = runner 的版本（`ubuntu-24.04` → 2.39，日志里打印），macOS 的最低系统版本 = 矩阵里的 `deploy`（11.0，不设就是 runner 的版本）。action 版本固定为各自的最新 release，升级前用 `gh api repos/<owner>/<repo>/releases/latest --jq .tag_name` 查。
 
 ## 命令
 
@@ -71,7 +71,7 @@ npm --prefix frontend run check:types  # 类型闸门（见「前端约定」；
 ### 用户偏好
 
 - **只构建 debug**，除非用户明确要出包。
-- **版本号只能用户自己改**：唯一来源是 `crates/cirrus/Cargo.toml` 的 `version`，智能体永远不改它。发新版 = 用户改它 → commit → push，发布工作流全自动出四个平台的包，不需要在 GitHub 上手动点任何东西。
+- **版本号只能用户自己改**：唯一来源是 根目录 `Cargo.toml` 的 `version`，智能体永远不改它。发新版 = 用户改它 → commit → push，发布工作流全自动出四个平台的包，不需要在 GitHub 上手动点任何东西。
 - **每轮做完直接提交，不用问**（全中文提交信息；纯格式化之类的改动单独成一个提交）。
 - **提交标题带类型前缀**：`类型: 中文描述`（冒号半角、后接空格），类型用 `feat` / `fix` / `docs` / `refactor` / `chore` / `test` / `ci` / `build` / `perf` / `style`。
 - **布局 / 设计类需求先对齐再动手**；开放式需求只就**返工代价最大的那一个取舍**用选择题问一次，其余按现有设计语言直接做。
@@ -92,7 +92,7 @@ npm --prefix frontend run check:types  # 类型闸门（见「前端约定」；
 - 主智能体负责合并后统一构建、截图验收（`frontend/scripts/diag-ui.mjs`）、`cargo clippy --all-targets`、重启调试服务。
 - 子智能体的汇报要如实列出「没做好 / 不确定」的点，主智能体逐条复核；**它对第三方库 / 底层行为的断言要实测核对**。简报里涉及安全 / 生命周期的流程先想清楚「谁在等谁」（触发换绑的请求自己就在被中止的任务里）。
 - **并行的前端子智能体会互相干扰**（任何保存都会让主目录的 dev 热重载，打断浏览器回归）：给每个子智能体开隔离的 git worktree（`git worktree add --detach ../Cirrus-wt-<名字> HEAD`，然后 `git -C ../Cirrus-wt-<名字> submodule update --init`（submodule 不会跟着 worktree 自动检出），`frontend/node_modules` 用目录联接指回主仓库），各用独立端口（mock `CIRRUS_MOCK_PORT=13911`、vite `--port 5183 --strictPort`）；交回后把 worktree 的 `git diff --binary` 应用回主目录统一跑完整回归。
-- **并行改 Rust 的子智能体不要共享 `CARGO_TARGET_DIR`**：cargo 的产物哈希不含包的绝对路径，「是否过期」看的是上次编译者记录的那批源文件——A 编完后 B 只要此后没再改文件，就直接跑 A 的二进制（出过：四家各自报的测试数里有一家虚高，clippy 秒级「零警告」是假的、代码其实编不过）。要么各用独立的编译目录，要么每次验收前 `touch crates/cirrus/src/main.rs` 并确认输出里有 `Compiling cirrus`。子智能体报的 cargo 结果只当参考，以主仓库合并后那一次为准。
+- **并行改 Rust 的子智能体不要共享 `CARGO_TARGET_DIR`**：cargo 的产物哈希不含包的绝对路径，「是否过期」看的是上次编译者记录的那批源文件——A 编完后 B 只要此后没再改文件，就直接跑 A 的二进制（出过：四家各自报的测试数里有一家虚高，clippy 秒级「零警告」是假的、代码其实编不过）。要么各用独立的编译目录，要么每次验收前 `touch src/main.rs` 并确认输出里有 `Compiling cirrus`。子智能体报的 cargo 结果只当参考，以主仓库合并后那一次为准。
 - **收尾硬规矩（出过事故）**：`git worktree remove --force` 会顺着目录联接删光主仓库的内容。顺序：① `cmd //c "rmdir <联接绝对路径>"`；② 确认联接已不存在（`[ ! -e <worktree>/<联接路径> ]`，失败就停下来查，不要继续）；③ 才 `git worktree remove`。之后再看主仓库 `frontend/node_modules` 条目数（当前 290，与 `package-lock.json` 在 Windows 上的顶层清单一致）和 `frontend/dist/index.html` 在不在。任何「预期成功却报错」的清理步骤都要停下来查。
 
 ## 验证与测试
@@ -137,7 +137,7 @@ npm --prefix frontend run check:types  # 类型闸门（见「前端约定」；
 - 真实后端要已登录的 139 账号：凭据 `%APPDATA%\cirrus\credentials.toml`（首次在 UI 里粘贴 yun.139.com 的 `authorization`），拿不到就只用 mock。`config.toml` 默认 `auto_open = true`，后台运行要改掉或带 `--hidden`。日志 `<缓存目录>/logs/cirrus.log`（每次启动截断），级别 `RUST_LOG`。
 - **脱网测试测不出云端行为问题**（目标目录不存在、删除后父目录列表间歇性滞后这两个 bug 都是单测全绿、真机才抓到）：同步 / 删除类改动只过单测不算数。
 
-## 后端约定（crates/cirrus）
+## 后端约定
 
 - **cloud139 调用一律经 `AppState::blocking`**（`spawn_blocking` + `Handle::block_on`），包括「轻量」调用；4.x 时是因 Send 推断问题（rust-lang/rust#102472），5.0 起不再需要但运行模型不变。闭包只捕获 owned 值；有返回值时显式标注类型（rustc 1.92 下推断不收敛，参考 `api/auth.rs::login`、`state.rs::fresh_config`）。
 - 取客户端用 `state.client().await?`（未登录 401，临期自动续期：单飞锁 + 落盘）。不要自己 `Cloud139::new`。
@@ -189,7 +189,7 @@ npm --prefix frontend run check:types  # 类型闸门（见「前端约定」；
 - **托盘左键一次手势（单击 / 双击 / 连点）只打开一次**（`desktop/tray.rs::ClickGesture`）：tray-icon 0.24 的窗口类没注册 `CS_DBLCLKS`，双击就是两组按下 / 松开，只能按系统双击时长（`GetDoubleClickTime`）做时间窗口。打开窗口 / URL 拉起的 `cmd` 必须带 `CREATE_NO_WINDOW`，否则每次单击托盘闪一个黑框。
 - **PWA 检测只认真正的 PWA 启动快捷方式**（`desktop/shortcut.rs`）：路径上排除任何 `Startup` 目录（「开机自启」的快捷方式也叫 `Cirrus.lnk`，当成 PWA 会让托盘双击拉起又一个 cirrus.exe、循环拉起）；再用 COM（`IShellLinkW`）读目标，必须是浏览器应用模式启动器（`chrome_proxy.exe` / `msedge_proxy.exe` / 带 `--app-id=`、`--app=` / `explorer.exe shell:AppsFolder\…`）且不是本程序。拿不准一律当「没装」（`open_window` 回退到浏览器）。新增会拉起本程序的快捷方式时别放进搜索根，或同步更新判定。
 
-## WebDAV 服务（`crates/cirrus/src/webdav/`）
+## WebDAV 服务（`src/webdav/`）
 
 挂在主服务的 `/dav` 路径下 + Basic 账号认证，把云盘以 WebDAV 暴露出去；**没有独立监听、没有独立端口**（能连到主服务 `/dav` 的只有本机直连和「允许远程连接」白名单内的来源，同一道闸门）。协议交给 `dav-server`，我们只写适配：`mod.rs`（服务快照、`/dav` 入口处理、根目录保护）、`auth.rs`（认证、缓存、限速）、`fs/`（云盘 → WebDAV 文件系统）；设置接口 `api/webdav.rs`（只剩服务开关），账号在 `api/accounts.rs`。
 
