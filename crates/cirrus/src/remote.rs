@@ -34,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use ipnet::IpNet;
+use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::spawn_blocking;
@@ -588,22 +589,51 @@ impl Session {
 
     /// `/api/auth/status` 里 `session` 字段的形态：不外泄密码哈希；权限给补齐
     /// 隐含项之后的集合（本机 / 主人 = 全部）。
-    pub fn json(&self) -> serde_json::Value {
+    pub fn info(&self) -> SessionInfo {
         match &self.account {
-            None => serde_json::json!({
-                "kind": if self.remote { "owner" } else { "local" },
-                "name": serde_json::Value::Null,
-                "root": "/",
-                "permissions": crate::config::ALL_PERMISSIONS,
-            }),
-            Some(a) => serde_json::json!({
-                "kind": "account",
-                "name": a.name,
-                "root": a.root.as_ref(),
-                "permissions": crate::config::normalize_permissions(&a.permissions),
-            }),
+            None => SessionInfo {
+                kind: if self.remote {
+                    SessionKind::Owner
+                } else {
+                    SessionKind::Local
+                },
+                name: None,
+                root: "/".to_string(),
+                permissions: crate::config::ALL_PERMISSIONS.to_vec(),
+            },
+            Some(a) => SessionInfo {
+                kind: SessionKind::Account,
+                name: Some(a.name.clone()),
+                root: a.root.to_string(),
+                permissions: crate::config::normalize_permissions(&a.permissions),
+            },
         }
     }
+}
+
+/// 会话种类（`SessionInfo` 的 `kind`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    /// 本机直连。
+    Local,
+    /// 远程会话 + 访问密码（主人，全权限）。
+    Owner,
+    /// 远程会话 + 账号（按权限受限、限定在根文件夹内）。
+    Account,
+}
+
+/// `/api/auth/status` 里 `session` 字段的形态：会话的种类 / 名字 / 根文件夹 / 权限。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct SessionInfo {
+    /// 会话的种类：本机 / 主人 / 账号。
+    pub kind: SessionKind,
+    /// 账号会话的账号名；本机 / 主人会话为 null。
+    pub name: Option<String>,
+    /// 可见范围的顶：本机 / 主人是 `/`，账号是它的根文件夹。
+    pub root: String,
+    /// 补齐隐含项之后的权限集合（本机 / 主人 = 全部）。
+    pub permissions: Vec<Permission>,
 }
 
 /// 路径是否落在根文件夹内（纯函数）：两边都按 `/` 切段比较，根为 `/` 恒真。
@@ -859,7 +889,7 @@ mod tests {
         assert!(session.is_remote());
         assert!(!session.scoped());
         assert!(session.has(Permission::WebManage));
-        assert_eq!(session.json()["kind"], "owner");
+        assert_eq!(session.info().kind, SessionKind::Owner);
         for user in ["Admin", "ADMIN", "admin ", "网关用户", ""] {
             verify_with(sample_hash(), Some(basic(user, "secret")))
                 .await
@@ -1189,27 +1219,46 @@ mod tests {
         assert_eq!(err.code, "out_of_scope");
     }
 
-    /// `session` 字段：本机 / 主人 = 全部权限、根 `/`；账号给补齐隐含项之后的权限。
+    /// `session` 字段的线上形态锁死：本机 / 主人 = 全部权限、根 `/`、名字 null；
+    /// 账号给补齐隐含项之后的权限。
     #[test]
-    fn session_json_shape() {
-        let local = Session::local().json();
-        assert_eq!(local["kind"], "local");
-        assert_eq!(local["root"], "/");
-        assert_eq!(local["permissions"].as_array().unwrap().len(), 6);
-        assert_eq!(Session::owner_remote().json()["kind"], "owner");
+    fn session_info_shape_is_locked() {
+        let local = Session::local().info();
+        assert_eq!(
+            serde_json::to_value(&local).unwrap(),
+            serde_json::json!({
+                "kind": "local",
+                "name": null,
+                "root": "/",
+                "permissions": [
+                    "dav-read",
+                    "dav-write",
+                    "web",
+                    "web-upload",
+                    "web-delete",
+                    "web-manage",
+                ],
+            })
+        );
+        assert_eq!(Session::owner_remote().info().kind, SessionKind::Owner);
+        assert_eq!(Session::owner_remote().info().name, None);
+        assert_eq!(Session::owner_remote().info().root, "/");
+
         let account_session = Session::account(&Account {
             name: "alice".into(),
             root: "/相册".into(),
             permissions: vec![Permission::WebUpload],
             ..Account::default()
         })
-        .json();
-        assert_eq!(account_session["kind"], "account");
-        assert_eq!(account_session["name"], "alice");
-        assert_eq!(account_session["root"], "/相册");
+        .info();
         assert_eq!(
-            account_session["permissions"],
-            serde_json::json!(["web", "web-upload"])
+            serde_json::to_value(&account_session).unwrap(),
+            serde_json::json!({
+                "kind": "account",
+                "name": "alice",
+                "root": "/相册",
+                "permissions": ["web", "web-upload"],
+            })
         );
     }
 

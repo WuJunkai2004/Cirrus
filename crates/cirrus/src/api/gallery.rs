@@ -8,10 +8,9 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::Json;
 use axum::extract::{Query, State};
-use cloud139::{EntryKind, FileItem};
+use cloud139::{EntryKind, FileItem as CloudItem};
 use futures::StreamExt;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::error::ApiResult;
 use crate::remote::Session;
@@ -24,7 +23,7 @@ const MAX_DIRS: usize = 1000;
 const CONCURRENCY: usize = 4;
 
 /// 单个目录的列表结果：`(库归一化路径, 全量条目)`；`Err` 为可读原因。
-type FetchResult = Result<(String, Arc<Vec<FileItem>>), String>;
+type FetchResult = Result<(String, Arc<Vec<CloudItem>>), String>;
 
 #[derive(Deserialize)]
 pub struct GalleryQuery {
@@ -33,20 +32,14 @@ pub struct GalleryQuery {
     pub path: Option<String>,
 }
 
-/// 媒体类型（对应前端 `GalleryMedia`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Media {
+/// 媒体类型（`GET /api/gallery` 的 `media`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Media {
+    /// 图片。
     Image,
+    /// 视频。
     Video,
-}
-
-impl Media {
-    fn as_str(self) -> &'static str {
-        match self {
-            Media::Image => "image",
-            Media::Video => "video",
-        }
-    }
 }
 
 /// 按扩展名分类媒体文件（纯函数）；非媒体返回 `None`。
@@ -60,25 +53,43 @@ fn media_of(name: &str) -> Option<Media> {
     }
 }
 
-/// 汇总结果里的单个媒体条目。
-struct GalleryEntry {
-    path: String,
-    parent: String,
-    name: String,
-    size: u64,
-    modified: String,
-    media: Media,
+/// 汇总结果里的单个媒体条目（`GET /api/gallery` 的 `items` 元素）。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct GalleryItem {
+    /// 条目的完整路径。
+    pub path: String,
+    /// 所在目录。
+    pub parent: String,
+    /// 文件名，不含父路径。
+    pub name: String,
+    /// 文件大小（字节）。
+    pub size: u64,
+    /// 修改时间（东八区墙钟）。
+    pub modified: String,
+    /// 媒体类型：图片或视频。
+    pub media: Media,
+}
+
+/// `GET /api/gallery` 的响应：按修改时间倒序的媒体时间线。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct GalleryResult {
+    /// 媒体条目（已按修改时间倒序）。
+    pub items: Vec<GalleryItem>,
+    /// 成功取得列表的目录数（拉取失败的不计）。
+    pub dirs: usize,
+    /// 目录数超过上限，遍历提前停止，结果不完整。
+    pub truncated: bool,
 }
 
 /// 从一个目录的列表里挑出媒体文件（纯函数）。
 /// 路径按传入的归一化目录拼接，根目录不会出现双斜杠（`join_remote` 处理）。
-fn collect_media(dir: &str, items: &[FileItem]) -> Vec<GalleryEntry> {
+fn collect_media(dir: &str, items: &[CloudItem]) -> Vec<GalleryItem> {
     items
         .iter()
         .filter(|item| item.kind == EntryKind::File)
         .filter_map(|item| {
             let media = media_of(&item.name)?;
-            Some(GalleryEntry {
+            Some(GalleryItem {
                 path: crate::util::join_remote(dir, &item.name),
                 parent: dir.to_string(),
                 name: item.name.clone(),
@@ -93,7 +104,7 @@ fn collect_media(dir: &str, items: &[FileItem]) -> Vec<GalleryEntry> {
 /// 按修改时间倒序排序（纯函数）；同一时刻按路径升序。
 /// `modified` 是 `format_cloud_time` 产出的 `YYYY-MM-DD HH:MM:SS` 定宽
 /// 东八区墙钟串，字符串比较即时序。
-fn sort_by_newest(items: &mut [GalleryEntry]) {
+fn sort_by_newest(items: &mut [GalleryItem]) {
     items.sort_unstable_by(|a, b| {
         b.modified
             .cmp(&a.modified)
@@ -103,7 +114,7 @@ fn sort_by_newest(items: &mut [GalleryEntry]) {
 
 /// [`walk`] 的汇总结果。
 struct Walked {
-    items: Vec<GalleryEntry>,
+    items: Vec<GalleryItem>,
     /// 成功取得列表的目录数（拉取失败的不计）。
     dirs: usize,
     /// 目录数超过上限，遍历提前停止，结果不完整。
@@ -192,7 +203,7 @@ pub async fn gallery(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
     Query(q): Query<GalleryQuery>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<GalleryResult>> {
     // 未登录在这里统一 401，并顺带完成临期续期；遍历复用同一客户端。
     state.client().await?;
     let root = gallery_root(&session, q.path.as_deref())?;
@@ -203,40 +214,31 @@ pub async fn gallery(
     })
     .await;
     sort_by_newest(&mut walked.items);
-    let items: Vec<Value> = walked
-        .items
-        .iter()
-        .map(|e| {
-            json!({
-                "path": e.path,
-                "parent": e.parent,
-                "name": e.name,
-                "size": e.size,
-                "modified": e.modified,
-                "media": e.media.as_str(),
-            })
-        })
-        .collect();
-    Ok(Json(json!({
-        "items": items,
-        "dirs": walked.dirs,
-        "truncated": walked.truncated,
-    })))
+    Ok(Json(GalleryResult {
+        items: walked.items,
+        dirs: walked.dirs,
+        truncated: walked.truncated,
+    }))
 }
 
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
-pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // GET /api/gallery：媒体时间线（GalleryItem / Media 随它嵌套进 $defs，方向沿用根）
+    c.response::<GalleryResult>("GET /api/gallery");
+}
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
+    use serde_json::json;
+
     use super::*;
 
-    /// 测试用最小条目：`FileItem` 是 non_exhaustive，走库的 `for_test` 构造。
-    fn item(name: &str, kind: EntryKind, modified: &str) -> FileItem {
-        FileItem::for_test(
+    /// 测试用最小条目：`CloudItem` 是 non_exhaustive，走库的 `for_test` 构造。
+    fn item(name: &str, kind: EntryKind, modified: &str) -> CloudItem {
+        CloudItem::for_test(
             name,
             kind,
             Some(123),
@@ -246,8 +248,8 @@ mod tests {
     }
 
     /// 测试用汇总条目：排序只看路径与修改时间。
-    fn entry(path: &str, modified: &str) -> GalleryEntry {
-        GalleryEntry {
+    fn entry(path: &str, modified: &str) -> GalleryItem {
+        GalleryItem {
             path: path.to_string(),
             parent: "/".to_string(),
             name: "x.jpg".to_string(),
@@ -273,6 +275,57 @@ mod tests {
         for name in ["说明.txt", "无扩展名", "假图.jpg.txt", ".hidden", ""] {
             assert_eq!(media_of(name), None, "{name} 不应识别为媒体");
         }
+    }
+
+    /// 响应的键名与枚举字符串锁死（旧 `json!` 形态，各字段样本值互不相同）。
+    #[test]
+    fn gallery_result_shape_is_locked() {
+        let image = GalleryItem {
+            path: "/相册/a.jpg".to_string(),
+            parent: "/相册".to_string(),
+            name: "a.jpg".to_string(),
+            size: 123,
+            modified: "2024-05-01 10:00:00".to_string(),
+            media: Media::Image,
+        };
+        let video = GalleryItem {
+            path: "/随手拍/b.mp4".to_string(),
+            parent: "/随手拍".to_string(),
+            name: "b.mp4".to_string(),
+            size: 4567,
+            modified: "2024-05-02 10:00:00".to_string(),
+            media: Media::Video,
+        };
+        let result = GalleryResult {
+            items: vec![image, video],
+            dirs: 3,
+            truncated: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({
+                "items": [
+                    {
+                        "path": "/相册/a.jpg",
+                        "parent": "/相册",
+                        "name": "a.jpg",
+                        "size": 123,
+                        "modified": "2024-05-01 10:00:00",
+                        "media": "image",
+                    },
+                    {
+                        "path": "/随手拍/b.mp4",
+                        "parent": "/随手拍",
+                        "name": "b.mp4",
+                        "size": 4567,
+                        "modified": "2024-05-02 10:00:00",
+                        "media": "video",
+                    },
+                ],
+                "dirs": 3,
+                "truncated": false,
+            })
+        );
     }
 
     /// 只收文件类媒体条目；目录名带媒体扩展名也不收；路径无双斜杠。
@@ -312,7 +365,7 @@ mod tests {
     }
 
     /// 内存目录树：目录路径 → 条目；未登记的目录按拉取失败处理。
-    type FakeTree = HashMap<String, Vec<FileItem>>;
+    type FakeTree = HashMap<String, Vec<CloudItem>>;
 
     /// 测试桩：给定目录立即返回其列表（不触网）。
     fn fake_fetch(tree: Arc<FakeTree>) -> impl Fn(String) -> std::future::Ready<FetchResult> {

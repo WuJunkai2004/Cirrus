@@ -11,8 +11,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::config::{Account, AppSettings, WebdavSettings};
 use crate::error::{ApiError, ApiResult};
@@ -21,22 +20,28 @@ use crate::webdav;
 
 /// `PUT /api/system/webdav` 的请求体。请求里多出来的旧字段（public / port /
 /// username / password / read_only / users）由 serde 忽略。
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct WebdavSettingsDto {
     pub enabled: bool,
 }
 
+/// `GET` / `PUT /api/system/webdav` 的响应：服务开关的当前状态。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct WebdavStatus {
+    pub enabled: bool,
+}
+
 /// `GET /api/system/webdav`：当前设置与运行状态。
-pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
-    Ok(Json(snapshot_json(&state)))
+pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<WebdavStatus>> {
+    Ok(Json(status(&state)))
 }
 
 /// `PUT /api/system/webdav`：更新设置并立即生效。
 pub async fn put(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<WebdavSettingsDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<WebdavStatus>> {
     let accounts = state.remote.accounts();
     // 构建与校验保持纯函数，便于单测。
     let next = build_settings(&dto, &accounts)?;
@@ -64,7 +69,7 @@ pub async fn put(
     // 替换服务快照：开启 = 新快照，关闭 = None。进行中的请求拿着旧快照继续处理完。
     *state.webdav.write().unwrap() = next_service;
 
-    Ok(Json(snapshot_json(&state)))
+    Ok(Json(status(&state)))
 }
 
 /// 启动时按配置自动开启 WebDAV（挂在 `/dav`；构建失败只记录并保持关闭，
@@ -109,21 +114,27 @@ fn build_settings(
 }
 
 /// 当前设置与运行状态的响应体（GET / PUT 共用）。
-fn snapshot_json(state: &AppState) -> Value {
-    let settings = state.webdav_settings.read().unwrap().clone();
-    json!({
-        "enabled": settings.enabled,
-    })
+fn status(state: &AppState) -> WebdavStatus {
+    WebdavStatus {
+        enabled: state.webdav_settings.read().unwrap().enabled,
+    }
 }
 
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
-pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // GET /api/system/webdav：服务开关的当前状态
+    c.response::<WebdavStatus>("GET /api/system/webdav");
+    // PUT /api/system/webdav：请求体只有 enabled，且可省略
+    c.request::<WebdavSettingsDto>("PUT /api/system/webdav");
+    c.response::<WebdavStatus>("PUT /api/system/webdav");
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Permission;
+    use serde_json::json;
 
     fn dto(enabled: bool) -> WebdavSettingsDto {
         WebdavSettingsDto { enabled }
@@ -172,5 +183,22 @@ mod tests {
     fn allows_disable_without_accounts() {
         let next = build_settings(&dto(false), &[]).unwrap();
         assert!(!next.enabled);
+    }
+
+    // ---------- 响应体 ----------
+
+    /// 响应体的键名锁死（旧 `json!` 形态）。
+    #[test]
+    fn webdav_status_shape_is_locked() {
+        let status = WebdavStatus { enabled: true };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({ "enabled": true })
+        );
+        let off = WebdavStatus { enabled: false };
+        assert_eq!(
+            serde_json::to_value(&off).unwrap(),
+            json!({ "enabled": false })
+        );
     }
 }

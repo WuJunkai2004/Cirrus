@@ -31,7 +31,6 @@ use cloud139::{
 };
 use futures::StreamExt;
 use serde::Deserialize;
-use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -50,8 +49,9 @@ const PIPE_BYTES: usize = 256 * 1024;
 /// 登记后浏览器一直没来取：到点作废，不留永远的 pending。
 const PENDING_TTL: Duration = Duration::from_secs(60);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct CreateDownloadDto {
+    /// 要下发的云端路径（文件或目录）。
     pub remote_path: String,
 }
 
@@ -486,7 +486,7 @@ fn copy_raw(
 pub async fn remove(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::OkResult>> {
     let id = util::parse_uuid(&id)?;
     let transfer = state
         .transfers
@@ -500,12 +500,12 @@ pub async fn remove(
         state.emit_transfer(&transfer, true);
     }
     state.transfers.lock().unwrap().remove(&id);
-    Ok(Json(json!({"ok": true})))
+    Ok(Json(dto::OkResult { ok: true }))
 }
 
 // ---------- 下载到本机文件夹 ----------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct LocalDownloadDto {
     /// 云端路径（文件或目录）。
     pub paths: Vec<String>,
@@ -537,7 +537,7 @@ fn validate_remote_paths(raw: &[String]) -> ApiResult<Vec<String>> {
 pub async fn local(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<LocalDownloadDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::TaskIdResult>> {
     let paths = validate_remote_paths(&dto.paths)?;
     let trimmed_dir = dto.local_dir.trim();
     let local_dir = PathBuf::from(trimmed_dir);
@@ -565,7 +565,9 @@ pub async fn local(
     );
     let handle = tokio::spawn(task);
     transfer.attach_handle(handle);
-    Ok(Json(json!({"task_id": transfer.id.to_string()})))
+    Ok(Json(dto::TaskIdResult {
+        task_id: transfer.id.to_string(),
+    }))
 }
 
 /// 本机下载的后台任务体（库 future 的 Send 推断受 rustc #102472 影响，
@@ -938,14 +940,49 @@ async fn remove_any(path: &Path) -> std::io::Result<()> {
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
 pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // POST /api/downloads
+    // POST /api/downloads：登记待下发的任务（GET /api/downloads/{id} 是文件流，不登记）
+    c.request::<CreateDownloadDto>("POST /api/downloads");
     c.response::<dto::TaskIdResult>("POST /api/downloads");
+    // DELETE /api/downloads/{id}：取消并移除
+    c.response::<dto::OkResult>("DELETE /api/downloads/{id}");
+    // POST /api/downloads/local：下载到本机文件夹
+    c.request::<LocalDownloadDto>("POST /api/downloads/local");
+    c.response::<dto::TaskIdResult>("POST /api/downloads/local");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use serde_json::json;
+
+    /// 请求体形态锁死：`overwrite` 缺省为 false，`paths` 必须给。
+    #[test]
+    fn download_request_dtos_parse() {
+        let create: CreateDownloadDto =
+            serde_json::from_value(json!({"remote_path": "/相册/2024"})).expect("请求体应可解析");
+        assert_eq!(create.remote_path, "/相册/2024");
+
+        let local: LocalDownloadDto = serde_json::from_value(json!({
+            "paths": ["/相册/a.jpg", "/相册/夹"],
+            "local_dir": "C:\\下载",
+            "overwrite": true,
+        }))
+        .expect("请求体应可解析");
+        assert_eq!(local.paths, ["/相册/a.jpg", "/相册/夹"]);
+        assert_eq!(local.local_dir, "C:\\下载");
+        assert!(local.overwrite);
+
+        // 最小形态：只给 paths 与 local_dir 也能解析。
+        let bare: LocalDownloadDto = serde_json::from_value(json!({
+            "paths": ["/相册/b.jpg"],
+            "local_dir": "C:\\下载",
+        }))
+        .expect("缺省 overwrite 应可解析");
+        assert_eq!(bare.paths, ["/相册/b.jpg"]);
+        assert_eq!(bare.local_dir, "C:\\下载");
+        assert!(!bare.overwrite, "overwrite 缺省为 false");
+    }
 
     #[test]
     fn validates_and_normalizes_remote_paths() {

@@ -4,6 +4,150 @@
  */
 
 /**
+ * 账号的创建 / 更新请求体：省略的字段在更新时表示「不改」。
+ *
+ * `permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回
+ * 422 纯文本，而不是统一的 `{code, message}`。
+ */
+export interface AccountDto {
+  name?: string | null
+  password?: string | null
+  permissions?: string[] | null
+  root?: string | null
+}
+
+/**
+ * `GET /api/system/accounts` 的响应：全部账号。
+ */
+export interface AccountList {
+  accounts: AccountView[]
+}
+
+/**
+ * 单个账号的响应体：不外泄密码哈希，只回是否已设置；权限给补齐隐含项、
+ * 按固定顺序排列之后的集合（兼容手改配置里没补齐的表）。
+ */
+export interface AccountView {
+  id: string
+  name: string
+  password_set: boolean
+  permissions: Permission[]
+  root: string
+}
+
+/**
+ * `GET /api/auth/status` 的响应（绝不回传 token 本体）。
+ */
+export interface AuthStatus {
+  /**
+   * 登录的 139 账号；未登录或账号会话（不外泄 139 的信息）时为 null。
+   */
+  account: string | null
+  /**
+   * 139 凭据是否已配置且可用（账号会话也算已登录）。
+   */
+  logged_in: boolean
+  /**
+   * token 是否临近到期、下次取客户端时会续期；账号会话恒为 false。
+   */
+  refresh_due: boolean
+  /**
+   * 当前会话（种类 / 名字 / 根文件夹 / 权限）。
+   */
+  session: SessionInfo
+  /**
+   * token 到期时间（Unix 秒）；未登录或账号会话时为 null。
+   */
+  token_expire_time: number | null
+}
+
+/**
+ * `POST /api/upload/begin` 的请求体：上传清单。
+ */
+export interface BeginUploadDto {
+  /**
+   * 要上传的文件清单。
+   */
+  files: PlannedFile[]
+  /**
+   * 同名冲突时放行（云端给新文件另分配名字）；缺省 false。
+   */
+  force?: boolean
+  /**
+   * 云端目标目录（即数据的落点）。
+   */
+  path: string
+}
+
+/**
+ * `POST /api/upload/begin` 的响应：登记结果。全部条目都已在云端（同名同大小、
+ * 被跳过）时 `task_id` / `name` 为 null——没有要传的，不建任务。
+ */
+export interface BeginUploadResult {
+  /**
+   * 任务名；`task_id` 为 null 时同为 null。
+   */
+  name: string | null
+  /**
+   * 被跳过的条目（云端已有同名同大小的文件），相对路径。
+   */
+  skip: string[]
+  /**
+   * 新建上传任务的 id；数据请求（`POST /api/upload?task=<id>`）要带上它。
+   * 全部条目都已在云端时为 null。
+   */
+  task_id: string | null
+}
+
+/**
+ * `DELETE /api/transfers/{id}` 的响应。
+ */
+export interface CancelResult {
+  ok: boolean
+  status: CancelStatus
+}
+
+/**
+ * `DELETE /api/transfers/{id}` 对任务做了什么。
+ */
+export type CancelStatus = 'cancelled' | 'removed'
+
+export interface CopyDto {
+  allow_file_conflict?: boolean
+  sources: string[]
+  target_dir: string
+}
+
+export interface CreateDownloadDto {
+  /**
+   * 要下发的云端路径（文件或目录）。
+   */
+  remote_path: string
+}
+
+export interface DeleteDto {
+  path: string
+  recursive?: boolean
+}
+
+/**
+ * `GET /api/files/download` 的响应。
+ */
+export interface DownloadLink {
+  /**
+   * 对象存储的预签名直链（约 15 分钟有效，不绑定 IP / UA）。
+   */
+  url: string
+}
+
+export interface EndpointDto {
+  path: string
+  type: EndpointKindDto
+}
+
+export type EndpointKindDto = 'local' | 'cloud'
+
+/**
  * 所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。
  */
 export interface ErrorBody {
@@ -15,6 +159,176 @@ export interface ErrorBody {
    * 面向用户的原因说明（全中文）。
    */
   message: string
+}
+
+export interface ExecuteDto {
+  plan_id: string
+}
+
+/**
+ * 目录列表的单个条目（`GET /api/files/list` 的 `items` 元素）。
+ */
+export interface FileItem {
+  /**
+   * 服务端提供的内容摘要；云端没给时为 null。
+   */
+  content_hash: string | null
+  /**
+   * 内容摘要使用的算法；云端没给时为 null。
+   */
+  content_hash_algorithm: string | null
+  /**
+   * 条目的种类：文件或目录。
+   */
+  kind: ItemKind
+  /**
+   * 修改时间（东八区墙钟）。
+   */
+  modified: string
+  /**
+   * 条目名称，不含父路径。
+   */
+  name: string
+  /**
+   * 文件大小（字节）；云端没给时按 0。
+   */
+  size: number
+  /**
+   * 官方 CDN 缩略图直链（预签名有时效，每次列目录刷新）；没有时为 null。
+   */
+  thumb_url: string | null
+}
+
+/**
+ * `GET /api/files/list` 的响应：一页目录缓存切片。
+ */
+export interface FileListResult {
+  /**
+   * 本页条目。
+   */
+  items: FileItem[]
+  /**
+   * 归一化后的目录路径。
+   */
+  path: string
+  /**
+   * 目录条目总数（分页只切 `items`）。
+   */
+  total: number
+}
+
+/**
+ * 汇总结果里的单个媒体条目（`GET /api/gallery` 的 `items` 元素）。
+ */
+export interface GalleryItem {
+  /**
+   * 媒体类型：图片或视频。
+   */
+  media: Media
+  /**
+   * 修改时间（东八区墙钟）。
+   */
+  modified: string
+  /**
+   * 文件名，不含父路径。
+   */
+  name: string
+  /**
+   * 所在目录。
+   */
+  parent: string
+  /**
+   * 条目的完整路径。
+   */
+  path: string
+  /**
+   * 文件大小（字节）。
+   */
+  size: number
+}
+
+/**
+ * `GET /api/gallery` 的响应：按修改时间倒序的媒体时间线。
+ */
+export interface GalleryResult {
+  /**
+   * 成功取得列表的目录数（拉取失败的不计）。
+   */
+  dirs: number
+  /**
+   * 媒体条目（已按修改时间倒序）。
+   */
+  items: GalleryItem[]
+  /**
+   * 目录数超过上限，遍历提前停止，结果不完整。
+   */
+  truncated: boolean
+}
+
+/**
+ * 目录条目的种类（`GET /api/files/list` 的 `kind`）。
+ */
+export type ItemKind = 'file' | 'dir'
+
+export interface LocalDownloadDto {
+  /**
+   * 已存在的本机目标目录。
+   */
+  local_dir: string
+  /**
+   * 覆盖同名目标；缺省跳过。
+   */
+  overwrite?: boolean
+  /**
+   * 云端路径（文件或目录）。
+   */
+  paths: string[]
+}
+
+/**
+ * `POST /api/upload/local` 的请求体：后端直读本机路径上传。
+ */
+export interface LocalUploadDto {
+  /**
+   * 同名冲突时放行；缺省 false。
+   */
+  force?: boolean
+  /**
+   * 本机的文件或目录路径。
+   */
+  local_path: string
+  /**
+   * 云端目标目录。
+   */
+  remote_dir: string
+}
+
+export interface LoginDto {
+  /**
+   * 粘贴的 authorization 值、带 `Basic ` 前缀的值或整条 Cookie 串。
+   */
+  token: string
+}
+
+/**
+ * `POST /api/auth/login` 的响应。
+ */
+export interface LoginResult {
+  /**
+   * 登录成功的 139 账号（手机号）。
+   */
+  account: string
+  ok: boolean
+}
+
+/**
+ * 媒体类型（`GET /api/gallery` 的 `media`）。
+ */
+export type Media = 'image' | 'video'
+
+export interface MoveDto {
+  sources: string[]
+  target_dir: string
 }
 
 /**
@@ -35,6 +349,60 @@ export type OpenMode = 'app' | 'browser'
 export interface OpenResult {
   mode: OpenMode
   ok: boolean
+}
+
+export interface PathDto {
+  path: string
+}
+
+/**
+ * 账号权限。配置与接口里都写成 kebab-case 字符串（`dav-read`、`web-upload` 等）。
+ */
+export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-delete' | 'web-manage'
+
+/**
+ * `POST /api/dialog/pick` 的请求体。
+ */
+export interface PickDto {
+  /**
+   * 对话框初始目录（本机路径）。
+   */
+  dir?: string | null
+  /**
+   * `"files"`（选文件）或 `"folder"`（选文件夹）。
+   */
+  kind: string
+  /**
+   * 仅 `kind == "files"` 时有意义：允许一次选多个文件；缺省 false。
+   */
+  multiple?: boolean
+  /**
+   * 对话框标题。
+   */
+  title?: string | null
+}
+
+/**
+ * `POST /api/dialog/pick` 的响应：所选的本机路径。
+ */
+export interface PickResult {
+  /**
+   * 选中的路径（原样的本机路径）；用户取消时为空数组。
+   */
+  paths: string[]
+}
+
+/**
+ * 清单里的一个文件：相对路径（即 multipart 的 `filename`）、浏览器给出的大小，
+ * 以及可选的内容 SHA-256（64 位十六进制，begin 时统一按小写存）。
+ *
+ * 带哈希的文件走流式直传（`stream_field`）：不落盘、不占暂存额度，云端秒传时
+ * 库不读输入；没带哈希的走落盘暂存的旧路径，行为不变。
+ */
+export interface PlannedFile {
+  name: string
+  sha256?: string | null
+  size: number
 }
 
 /**
@@ -98,6 +466,327 @@ export interface RecycleList {
 export interface RecycleMutationResult {
   ok: boolean
   task_id: string | null
+}
+
+/**
+ * `PUT /api/system/remote` 的请求体。
+ *
+ * `password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
+ * 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
+ */
+export interface RemoteSettingsDto {
+  allowed_hosts?: string[]
+  allowed_ips?: string[]
+  enabled?: boolean
+  password?: string | null
+}
+
+/**
+ * `GET` / `PUT /api/system/remote` 的响应：当前设置（不回密码本身，只回
+ * 是否已设置）。
+ */
+export interface RemoteStatus {
+  allowed_hosts: string[]
+  allowed_ips: string[]
+  enabled: boolean
+  password_set: boolean
+}
+
+export interface RenameDto {
+  force?: boolean
+  source: string
+  target_name: string
+}
+
+/**
+ * 单次运行结果状态（`skipped` = 未执行，原因见 `message`）。
+ */
+export type RunStatus = 'ok' | 'partial' | 'failed' | 'skipped'
+
+/**
+ * 运行触发方式。
+ */
+export type RunTrigger = 'manual' | 'schedule' | 'watch'
+
+/**
+ * `/api/auth/status` 里 `session` 字段的形态：会话的种类 / 名字 / 根文件夹 / 权限。
+ */
+export interface SessionInfo {
+  /**
+   * 会话的种类：本机 / 主人 / 账号。
+   */
+  kind: SessionKind
+  /**
+   * 账号会话的账号名；本机 / 主人会话为 null。
+   */
+  name: string | null
+  /**
+   * 补齐隐含项之后的权限集合（本机 / 主人 = 全部）。
+   */
+  permissions: Permission[]
+  /**
+   * 可见范围的顶：本机 / 主人是 `/`，账号是它的根文件夹。
+   */
+  root: string
+}
+
+/**
+ * 会话种类（`SessionInfo` 的 `kind`）。
+ */
+export type SessionKind = 'local' | 'owner' | 'account'
+
+/**
+ * 同步动作计划传输的原因（`new` / `changed` / `verify`）。
+ */
+export type SyncChange = 'new' | 'changed' | 'verify'
+
+/**
+ * 同步方向：`upload` = 本地 → 云端；`download` = 云端 → 本地。
+ */
+export type SyncDirection = 'upload' | 'download'
+
+export interface SyncExecuteDto {
+  plan_id: string
+}
+
+export interface SyncOptionsDto {
+  delete?: boolean
+  dry_run?: boolean
+  exclude?: string[]
+  jobs?: number | null
+  recursive?: boolean
+  verify?: boolean
+}
+
+/**
+ * `POST /api/sync/plan`、`POST /api/sync/tasks/{id}/preview` 的响应：同步计划。
+ */
+export interface SyncPlan {
+  /**
+   * 计划包含的动作。
+   */
+  actions: SyncPlanAction[]
+  /**
+   * 交给 `POST /api/sync/execute`（或 `POST /api/sync/tasks/{id}/execute`）执行的计划 id。
+   */
+  plan_id: string
+}
+
+/**
+ * 同步计划里的一条动作（`POST /api/sync/plan`、`POST /api/sync/tasks/{id}/preview`
+ * 响应 `actions` 的元素，`action` 字段判别类型）。
+ */
+export type SyncPlanAction =
+  | {
+      action: 'upload'
+      /**
+       * 计划传输的原因。
+       */
+      change: SyncChange
+      /**
+       * 相对同步根目录的路径。
+       */
+      path: string
+      /**
+       * 源文件字节数。
+       */
+      size: number
+    }
+  | {
+      action: 'download'
+      /**
+       * 计划传输的原因。
+       */
+      change: SyncChange
+      /**
+       * 相对同步根目录的路径。
+       */
+      path: string
+      /**
+       * 源文件字节数。
+       */
+      size: number
+    }
+  | {
+      action: 'create_dir'
+      /**
+       * 相对同步根目录的路径。
+       */
+      path: string
+      /**
+       * 在哪一端创建。
+       */
+      target: SyncTarget
+    }
+  | {
+      action: 'delete'
+      /**
+       * 相对同步根目录的路径。
+       */
+      path: string
+      /**
+       * 删除哪一端的条目。
+       */
+      target: SyncTarget
+    }
+  | {
+      action: 'skip'
+      /**
+       * 相对同步根目录的路径。
+       */
+      path: string
+    }
+  | {
+      action: 'conflict'
+      /**
+       * 相对同步根目录的路径。
+       */
+      path: string
+      /**
+       * 冲突说明。
+       */
+      reason: string
+    }
+  | {
+      action: 'unknown'
+    }
+
+export interface SyncPlanDto {
+  dest: EndpointDto
+  options?: SyncOptionsDto
+  source: EndpointDto
+}
+
+/**
+ * 单次运行的结果摘要（`SyncRunSummary` 契约）。
+ */
+export interface SyncRunSummary {
+  at: string
+  deleted: number
+  downloaded: number
+  failed: number
+  message: string | null
+  skipped: number
+  status: RunStatus
+  trigger: RunTrigger
+  uploaded: number
+}
+
+/**
+ * 计划配置的宽 DTO（请求形态：`{"type": ...}` + 可选 `minutes` / `time`）。
+ *
+ * 用宽类型接收、由后端校验（`parse_schedule`），不让 serde 层直接拒绝——那样
+ * 会回不带 JSON 错误体的 422。`type` 现在是任意字符串，合法的组合只有三种：
+ * `manual`（不带 `minutes` / `time`）、`interval`（带 `minutes`，≥ 5）、
+ * `daily`（带 `time`，`HH:MM`）；其余回 400。只作为请求侧的形态，任务视图里
+ * 给的是精确形态 `SyncScheduleView`。
+ */
+export interface SyncScheduleDto {
+  minutes?: number | null
+  time?: string | null
+  type?: string
+}
+
+/**
+ * 任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。
+ *
+ * 请求侧是宽类型 `SyncScheduleDto`（宽容解析、后端校验）；响应侧给前端可判别联合。
+ */
+export type SyncScheduleView =
+  | {
+      type: 'manual'
+    }
+  | {
+      /**
+       * 间隔分钟数（≥ 5）。
+       */
+      minutes: number
+      type: 'interval'
+    }
+  | {
+      /**
+       * 本地钟面时间，`HH:MM`。
+       */
+      time: string
+      type: 'daily'
+    }
+
+/**
+ * 同步动作作用的一端（`local` / `cloud`）。
+ */
+export type SyncTarget = 'local' | 'cloud'
+
+/**
+ * 任务定义（HTTP 请求体；`sync-tasks.toml` 里按字段平铺持久化）。
+ */
+export interface SyncTaskDef {
+  cloud_dir?: string
+  delete?: boolean
+  direction: SyncDirection
+  exclude?: string[]
+  local_dir?: string
+  name?: string
+  recursive?: boolean
+  schedule?: SyncScheduleDto
+  watch?: boolean
+}
+
+/**
+ * `GET /api/sync/tasks` 的响应：全部任务视图。
+ */
+export interface SyncTaskList {
+  /**
+   * 所有已保存的任务（按保存顺序）。
+   */
+  tasks: SyncTaskView[]
+}
+
+/**
+ * 任务视图（`GET /api/sync/tasks`、`POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}`
+ * 响应里 `task` 字段的形态）：定义字段平铺 + 运行态字段。
+ */
+export interface SyncTaskView {
+  cloud_dir: string
+  /**
+   * 创建时刻（本地时区 ISO 8601，秒精度）。
+   */
+  created_at: string
+  delete: boolean
+  direction: SyncDirection
+  exclude: string[]
+  id: string
+  /**
+   * 最近一次失败 / 部分失败的原因；成功或从未运行时为 null。
+   */
+  last_error: string | null
+  /**
+   * 最近一次运行的结果；从未运行时为 null。
+   */
+  last_run: SyncRunSummary | null
+  local_dir: string
+  name: string
+  /**
+   * 下一次定时执行时刻（本地时区 ISO 8601，秒精度）；manual 计划为 null。
+   */
+  next_run: string | null
+  recursive: boolean
+  /**
+   * 当前运行的传输任务 id（进度走 SSE）；未运行时为 null。
+   */
+  run_task_id: string | null
+  /**
+   * 是否正在运行。
+   */
+  running: boolean
+  schedule: SyncScheduleView
+  watch: boolean
+}
+
+/**
+ * `POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}` 的响应：新建 / 更新后的任务视图。
+ */
+export interface SyncTaskViewResult {
+  task: SyncTaskView
 }
 
 /**
@@ -175,4 +864,77 @@ export interface TaskIdResult {
    * 新建传输任务的 id，可凭它取流（`GET /api/downloads/{id}`）或取消。
    */
   task_id: string
+}
+
+/**
+ * 传输任务的 JSON 快照：`GET /api/transfers` 的元素，也是 `GET /api/events`
+ * 每条 `transfer` 事件的数据（REST 与 SSE 共用同一形状）。
+ */
+export interface TransferDto {
+  /**
+   * 已确认的字节数（不是布尔；不经确认链路的任务恒为 0）。
+   */
+  confirmed: number
+  /**
+   * 创建时刻（Unix 毫秒）。
+   */
+  createdAt: number
+  /**
+   * 失败原因；非失败状态为 null。
+   */
+  error: string | null
+  id: string
+  kind: TransferKind
+  /**
+   * 任务名（如「上传 3 个文件」）。
+   */
+  name: string
+  /**
+   * 成功收尾时的备注（见 `Transfer::set_note`）；失败原因走 `error`。
+   */
+  note: string | null
+  /**
+   * 已传字节。
+   */
+  processed: number
+  status: TransferStatus
+  /**
+   * 位置说明：上传是云端目录，下载是云端路径（浏览器保存）或本机目录（落盘），
+   * 同步是「源 → 目标」。
+   */
+  target: string
+  /**
+   * 总量（字节）；还没算出来时为 0。
+   */
+  total: number
+}
+
+/**
+ * 任务类型。
+ */
+export type TransferKind = 'upload' | 'download' | 'sync'
+
+/**
+ * `GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。
+ */
+export type TransferList = TransferDto[]
+
+/**
+ * 任务状态。
+ */
+export type TransferStatus = 'pending' | 'running' | 'finished' | 'failed' | 'cancelled'
+
+/**
+ * `PUT /api/system/webdav` 的请求体。请求里多出来的旧字段（public / port /
+ * username / password / read_only / users）由 serde 忽略。
+ */
+export interface WebdavSettingsDto {
+  enabled?: boolean
+}
+
+/**
+ * `GET` / `PUT /api/system/webdav` 的响应：服务开关的当前状态。
+ */
+export interface WebdavStatus {
+  enabled: boolean
 }

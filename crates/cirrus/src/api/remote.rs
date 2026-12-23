@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::config::{AppSettings, RemoteSettings};
 use crate::error::{ApiError, ApiResult};
@@ -17,16 +16,38 @@ use crate::{RebindRequest, effective_listen_host, no_public_listen};
 /// 白名单条数上限：单条就够了大多数场景，64 条是防御性的宽松上限。
 const MAX_LIST_ENTRIES: usize = 64;
 
+/// `GET` / `PUT /api/system/remote` 的响应：当前设置（不回密码本身，只回
+/// 是否已设置）。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct RemoteStatus {
+    pub enabled: bool,
+    pub allowed_ips: Vec<String>,
+    pub allowed_hosts: Vec<String>,
+    pub password_set: bool,
+}
+
+impl From<&RemoteSettings> for RemoteStatus {
+    fn from(settings: &RemoteSettings) -> Self {
+        Self {
+            enabled: settings.enabled,
+            allowed_ips: settings.allowed_ips.clone(),
+            allowed_hosts: settings.allowed_hosts.clone(),
+            password_set: settings.has_password(),
+        }
+    }
+}
+
 /// `GET /api/system/remote`：当前设置（不回密码本身，只回是否已设置）。
-pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
-    Ok(Json(remote_json(&state.remote.snapshot())))
+pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<RemoteStatus>> {
+    let snapshot = state.remote.snapshot();
+    Ok(Json(RemoteStatus::from(snapshot.as_ref())))
 }
 
 /// `PUT /api/system/remote` 的请求体。
 ///
 /// `password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
 /// 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct RemoteSettingsDto {
     pub enabled: bool,
@@ -42,7 +63,7 @@ pub struct RemoteSettingsDto {
 pub async fn put(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<RemoteSettingsDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<RemoteStatus>> {
     let snapshot = state.remote.snapshot();
     // 新密码先过 argon2（可能失败）；构建与校验保持纯函数，便于单测。
     let hash = match dto.password.as_deref() {
@@ -98,17 +119,7 @@ pub async fn put(
         "远程访问设置已更新：{}（监听 {new_host}）",
         if next.enabled { "开启" } else { "关闭" },
     );
-    Ok(Json(remote_json(&next)))
-}
-
-/// 当前设置的响应体（GET / PUT 共用）。
-fn remote_json(settings: &RemoteSettings) -> Value {
-    json!({
-        "enabled": settings.enabled,
-        "allowed_ips": settings.allowed_ips,
-        "allowed_hosts": settings.allowed_hosts,
-        "password_set": settings.has_password(),
-    })
+    Ok(Json(RemoteStatus::from(&next)))
 }
 
 /// 根据请求体构建新的远程访问设置（纯函数）。
@@ -175,11 +186,18 @@ fn sanitize_list(
 
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
-pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // GET /api/system/remote：当前设置（GET 与 PUT 的响应同形）
+    c.response::<RemoteStatus>("GET /api/system/remote");
+    // PUT /api/system/remote：请求体所有字段都可省略
+    c.request::<RemoteSettingsDto>("PUT /api/system/remote");
+    c.response::<RemoteStatus>("PUT /api/system/remote");
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn dto(
         enabled: bool,
@@ -336,12 +354,32 @@ mod tests {
 
     // ---- 响应体 ----
 
+    /// 响应体的键名锁死（旧 `json!` 形态，各字段样本值互不相同）。
+    #[test]
+    fn remote_status_shape_is_locked() {
+        let status = RemoteStatus {
+            enabled: true,
+            allowed_ips: vec!["203.0.113.7".to_string()],
+            allowed_hosts: vec!["cirrus.example.com".to_string()],
+            password_set: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({
+                "enabled": true,
+                "allowed_ips": ["203.0.113.7"],
+                "allowed_hosts": ["cirrus.example.com"],
+                "password_set": false,
+            })
+        );
+    }
+
     #[test]
     fn json_exposes_password_set_only() {
-        let value = remote_json(&current());
+        let value = serde_json::to_value(RemoteStatus::from(&current())).unwrap();
         assert_eq!(value["password_set"], json!(true));
         assert!(value.get("password_hash").is_none());
-        let value = remote_json(&RemoteSettings::default());
+        let value = serde_json::to_value(RemoteStatus::from(&RemoteSettings::default())).unwrap();
         assert_eq!(value["password_set"], json!(false));
         // 两道开关合成一道后，响应体不再有 listen。
         assert!(value.get("listen").is_none());

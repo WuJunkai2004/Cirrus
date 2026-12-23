@@ -1,5 +1,306 @@
 {
   "$defs": {
+    "AccountDto": {
+      "description": "账号的创建 / 更新请求体：省略的字段在更新时表示「不改」。\n\n`permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回\n422 纯文本，而不是统一的 `{code, message}`。",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "AccountDto",
+      "type": "object"
+    },
+    "AccountList": {
+      "description": "`GET /api/system/accounts` 的响应：全部账号。",
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AccountView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "title": "AccountList",
+      "type": "object"
+    },
+    "AccountView": {
+      "description": "单个账号的响应体：不外泄密码哈希，只回是否已设置；权限给补齐隐含项、\n按固定顺序排列之后的集合（兼容手改配置里没补齐的表）。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "password_set": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "items": {
+            "$ref": "#/$defs/Permission"
+          },
+          "type": "array"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "root",
+        "permissions",
+        "password_set"
+      ],
+      "type": "object"
+    },
+    "AuthStatus": {
+      "description": "`GET /api/auth/status` 的响应（绝不回传 token 本体）。",
+      "properties": {
+        "account": {
+          "description": "登录的 139 账号；未登录或账号会话（不外泄 139 的信息）时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "logged_in": {
+          "description": "139 凭据是否已配置且可用（账号会话也算已登录）。",
+          "type": "boolean"
+        },
+        "refresh_due": {
+          "description": "token 是否临近到期、下次取客户端时会续期；账号会话恒为 false。",
+          "type": "boolean"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "当前会话（种类 / 名字 / 根文件夹 / 权限）。"
+        },
+        "token_expire_time": {
+          "description": "token 到期时间（Unix 秒）；未登录或账号会话时为 null。",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "logged_in",
+        "refresh_due",
+        "session",
+        "account",
+        "token_expire_time"
+      ],
+      "title": "AuthStatus",
+      "type": "object"
+    },
+    "BeginUploadDto": {
+      "description": "`POST /api/upload/begin` 的请求体：上传清单。",
+      "properties": {
+        "files": {
+          "description": "要上传的文件清单。",
+          "items": {
+            "$ref": "#/$defs/PlannedFile"
+          },
+          "type": "array"
+        },
+        "force": {
+          "default": false,
+          "description": "同名冲突时放行（云端给新文件另分配名字）；缺省 false。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "云端目标目录（即数据的落点）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "files"
+      ],
+      "title": "BeginUploadDto",
+      "type": "object"
+    },
+    "BeginUploadResult": {
+      "description": "`POST /api/upload/begin` 的响应：登记结果。全部条目都已在云端（同名同大小、\n被跳过）时 `task_id` / `name` 为 null——没有要传的，不建任务。",
+      "properties": {
+        "name": {
+          "description": "任务名；`task_id` 为 null 时同为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skip": {
+          "description": "被跳过的条目（云端已有同名同大小的文件），相对路径。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task_id": {
+          "description": "新建上传任务的 id；数据请求（`POST /api/upload?task=<id>`）要带上它。\n全部条目都已在云端时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "skip",
+        "name",
+        "task_id"
+      ],
+      "title": "BeginUploadResult",
+      "type": "object"
+    },
+    "CancelResult": {
+      "description": "`DELETE /api/transfers/{id}` 的响应。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/CancelStatus"
+        }
+      },
+      "required": [
+        "ok",
+        "status"
+      ],
+      "title": "CancelResult",
+      "type": "object"
+    },
+    "CancelStatus": {
+      "description": "`DELETE /api/transfers/{id}` 对任务做了什么。",
+      "oneOf": [
+        {
+          "const": "cancelled",
+          "description": "运行中的任务被取消。",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "已结束的任务从列表移除。",
+          "type": "string"
+        }
+      ]
+    },
+    "CopyDto": {
+      "properties": {
+        "allow_file_conflict": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "target_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sources",
+        "target_dir"
+      ],
+      "title": "CopyDto",
+      "type": "object"
+    },
+    "CreateDownloadDto": {
+      "properties": {
+        "remote_path": {
+          "description": "要下发的云端路径（文件或目录）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "remote_path"
+      ],
+      "title": "CreateDownloadDto",
+      "type": "object"
+    },
+    "DeleteDto": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "recursive": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "DeleteDto",
+      "type": "object"
+    },
+    "DownloadLink": {
+      "description": "`GET /api/files/download` 的响应。",
+      "properties": {
+        "url": {
+          "description": "对象存储的预签名直链（约 15 分钟有效，不绑定 IP / UA）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "DownloadLink",
+      "type": "object"
+    },
+    "EndpointDto": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/EndpointKindDto"
+        }
+      },
+      "required": [
+        "type",
+        "path"
+      ],
+      "type": "object"
+    },
+    "EndpointKindDto": {
+      "enum": [
+        "local",
+        "cloud"
+      ],
+      "type": "string"
+    },
     "ErrorBody": {
       "description": "所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。",
       "properties": {
@@ -17,6 +318,296 @@
         "message"
       ],
       "title": "ErrorBody",
+      "type": "object"
+    },
+    "ExecuteDto": {
+      "properties": {
+        "plan_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan_id"
+      ],
+      "title": "ExecuteDto",
+      "type": "object"
+    },
+    "FileItem": {
+      "description": "目录列表的单个条目（`GET /api/files/list` 的 `items` 元素）。",
+      "properties": {
+        "content_hash": {
+          "description": "服务端提供的内容摘要；云端没给时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_hash_algorithm": {
+          "description": "内容摘要使用的算法；云端没给时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind",
+          "description": "条目的种类：文件或目录。"
+        },
+        "modified": {
+          "description": "修改时间（东八区墙钟）。",
+          "type": "string"
+        },
+        "name": {
+          "description": "条目名称，不含父路径。",
+          "type": "string"
+        },
+        "size": {
+          "description": "文件大小（字节）；云端没给时按 0。",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thumb_url": {
+          "description": "官方 CDN 缩略图直链（预签名有时效，每次列目录刷新）；没有时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "size",
+        "modified",
+        "content_hash",
+        "content_hash_algorithm",
+        "thumb_url"
+      ],
+      "type": "object"
+    },
+    "FileListResult": {
+      "description": "`GET /api/files/list` 的响应：一页目录缓存切片。",
+      "properties": {
+        "items": {
+          "description": "本页条目。",
+          "items": {
+            "$ref": "#/$defs/FileItem"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "归一化后的目录路径。",
+          "type": "string"
+        },
+        "total": {
+          "description": "目录条目总数（分页只切 `items`）。",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "total",
+        "items"
+      ],
+      "title": "FileListResult",
+      "type": "object"
+    },
+    "GalleryItem": {
+      "description": "汇总结果里的单个媒体条目（`GET /api/gallery` 的 `items` 元素）。",
+      "properties": {
+        "media": {
+          "$ref": "#/$defs/Media",
+          "description": "媒体类型：图片或视频。"
+        },
+        "modified": {
+          "description": "修改时间（东八区墙钟）。",
+          "type": "string"
+        },
+        "name": {
+          "description": "文件名，不含父路径。",
+          "type": "string"
+        },
+        "parent": {
+          "description": "所在目录。",
+          "type": "string"
+        },
+        "path": {
+          "description": "条目的完整路径。",
+          "type": "string"
+        },
+        "size": {
+          "description": "文件大小（字节）。",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "parent",
+        "name",
+        "size",
+        "modified",
+        "media"
+      ],
+      "type": "object"
+    },
+    "GalleryResult": {
+      "description": "`GET /api/gallery` 的响应：按修改时间倒序的媒体时间线。",
+      "properties": {
+        "dirs": {
+          "description": "成功取得列表的目录数（拉取失败的不计）。",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "媒体条目（已按修改时间倒序）。",
+          "items": {
+            "$ref": "#/$defs/GalleryItem"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "目录数超过上限，遍历提前停止，结果不完整。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "dirs",
+        "truncated"
+      ],
+      "title": "GalleryResult",
+      "type": "object"
+    },
+    "ItemKind": {
+      "description": "目录条目的种类（`GET /api/files/list` 的 `kind`）。",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "普通文件。",
+          "type": "string"
+        },
+        {
+          "const": "dir",
+          "description": "目录。",
+          "type": "string"
+        }
+      ]
+    },
+    "LocalDownloadDto": {
+      "properties": {
+        "local_dir": {
+          "description": "已存在的本机目标目录。",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "description": "覆盖同名目标；缺省跳过。",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "云端路径（文件或目录）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths",
+        "local_dir"
+      ],
+      "title": "LocalDownloadDto",
+      "type": "object"
+    },
+    "LocalUploadDto": {
+      "description": "`POST /api/upload/local` 的请求体：后端直读本机路径上传。",
+      "properties": {
+        "force": {
+          "default": false,
+          "description": "同名冲突时放行；缺省 false。",
+          "type": "boolean"
+        },
+        "local_path": {
+          "description": "本机的文件或目录路径。",
+          "type": "string"
+        },
+        "remote_dir": {
+          "description": "云端目标目录。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "local_path",
+        "remote_dir"
+      ],
+      "title": "LocalUploadDto",
+      "type": "object"
+    },
+    "LoginDto": {
+      "properties": {
+        "token": {
+          "description": "粘贴的 authorization 值、带 `Basic ` 前缀的值或整条 Cookie 串。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "title": "LoginDto",
+      "type": "object"
+    },
+    "LoginResult": {
+      "description": "`POST /api/auth/login` 的响应。",
+      "properties": {
+        "account": {
+          "description": "登录成功的 139 账号（手机号）。",
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "account"
+      ],
+      "title": "LoginResult",
+      "type": "object"
+    },
+    "Media": {
+      "description": "媒体类型（`GET /api/gallery` 的 `media`）。",
+      "oneOf": [
+        {
+          "const": "image",
+          "description": "图片。",
+          "type": "string"
+        },
+        {
+          "const": "video",
+          "description": "视频。",
+          "type": "string"
+        }
+      ]
+    },
+    "MoveDto": {
+      "properties": {
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "target_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sources",
+        "target_dir"
+      ],
+      "title": "MoveDto",
       "type": "object"
     },
     "OkResult": {
@@ -62,6 +653,127 @@
         "mode"
       ],
       "title": "OpenResult",
+      "type": "object"
+    },
+    "PathDto": {
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "PathDto",
+      "type": "object"
+    },
+    "Permission": {
+      "description": "账号权限。配置与接口里都写成 kebab-case 字符串（`dav-read`、`web-upload` 等）。",
+      "oneOf": [
+        {
+          "const": "dav-read",
+          "description": "读 WebDAV：浏览、下载。",
+          "type": "string"
+        },
+        {
+          "const": "dav-write",
+          "description": "写 WebDAV：上传、改名、移动、删除（隐含读）。",
+          "type": "string"
+        },
+        {
+          "const": "web",
+          "description": "访问网页：登录网页界面，浏览、预览、浏览器下载（范围 = 根文件夹）。",
+          "type": "string"
+        },
+        {
+          "const": "web-upload",
+          "description": "网页上传：浏览器上传、新建目录（隐含访问网页）。",
+          "type": "string"
+        },
+        {
+          "const": "web-delete",
+          "description": "网页删除：改名、移动、复制、删除、回收站（隐含上传与访问网页）。\n单独设一项的目的是防篡改：没有它的账号上传时不能覆盖云端已有条目，\n也动不了改名 / 移动 / 删除 / 回收站。",
+          "type": "string"
+        },
+        {
+          "const": "web-manage",
+          "description": "网页管理：兼容别名，等价 `web-delete`（隐含删除、上传与访问网页）。\n只为旧配置保留——旧账号里可能只有它（甚至没有 web-upload），读取与\n保存时按隐含链补齐，接口里不应再新授。",
+          "type": "string"
+        }
+      ]
+    },
+    "PickDto": {
+      "description": "`POST /api/dialog/pick` 的请求体。",
+      "properties": {
+        "dir": {
+          "description": "对话框初始目录（本机路径）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`\"files\"`（选文件）或 `\"folder\"`（选文件夹）。",
+          "type": "string"
+        },
+        "multiple": {
+          "default": false,
+          "description": "仅 `kind == \"files\"` 时有意义：允许一次选多个文件；缺省 false。",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "对话框标题。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "PickDto",
+      "type": "object"
+    },
+    "PickResult": {
+      "description": "`POST /api/dialog/pick` 的响应：所选的本机路径。",
+      "properties": {
+        "paths": {
+          "description": "选中的路径（原样的本机路径）；用户取消时为空数组。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "title": "PickResult",
+      "type": "object"
+    },
+    "PlannedFile": {
+      "description": "清单里的一个文件：相对路径（即 multipart 的 `filename`）、浏览器给出的大小，\n以及可选的内容 SHA-256（64 位十六进制，begin 时统一按小写存）。\n\n带哈希的文件走流式直传（`stream_field`）：不落盘、不占暂存额度，云端秒传时\n库不读输入；没带哈希的走落盘暂存的旧路径，行为不变。",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "size"
+      ],
       "type": "object"
     },
     "RecycleIdsDto": {
@@ -167,6 +879,763 @@
         "task_id"
       ],
       "title": "RecycleMutationResult",
+      "type": "object"
+    },
+    "RemoteSettingsDto": {
+      "description": "`PUT /api/system/remote` 的请求体。\n\n`password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。\n两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。",
+      "properties": {
+        "allowed_hosts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_ips": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "password": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "RemoteSettingsDto",
+      "type": "object"
+    },
+    "RemoteStatus": {
+      "description": "`GET` / `PUT /api/system/remote` 的响应：当前设置（不回密码本身，只回\n是否已设置）。",
+      "properties": {
+        "allowed_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_ips": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "password_set": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "allowed_ips",
+        "allowed_hosts",
+        "password_set"
+      ],
+      "title": "RemoteStatus",
+      "type": "object"
+    },
+    "RenameDto": {
+      "properties": {
+        "force": {
+          "default": false,
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target_name"
+      ],
+      "title": "RenameDto",
+      "type": "object"
+    },
+    "RunStatus": {
+      "description": "单次运行结果状态（`skipped` = 未执行，原因见 `message`）。",
+      "enum": [
+        "ok",
+        "partial",
+        "failed",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "RunTrigger": {
+      "description": "运行触发方式。",
+      "enum": [
+        "manual",
+        "schedule",
+        "watch"
+      ],
+      "type": "string"
+    },
+    "SessionInfo": {
+      "description": "`/api/auth/status` 里 `session` 字段的形态：会话的种类 / 名字 / 根文件夹 / 权限。",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SessionKind",
+          "description": "会话的种类：本机 / 主人 / 账号。"
+        },
+        "name": {
+          "description": "账号会话的账号名；本机 / 主人会话为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "description": "补齐隐含项之后的权限集合（本机 / 主人 = 全部）。",
+          "items": {
+            "$ref": "#/$defs/Permission"
+          },
+          "type": "array"
+        },
+        "root": {
+          "description": "可见范围的顶：本机 / 主人是 `/`，账号是它的根文件夹。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "root",
+        "permissions",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SessionKind": {
+      "description": "会话种类（`SessionInfo` 的 `kind`）。",
+      "oneOf": [
+        {
+          "const": "local",
+          "description": "本机直连。",
+          "type": "string"
+        },
+        {
+          "const": "owner",
+          "description": "远程会话 + 访问密码（主人，全权限）。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "远程会话 + 账号（按权限受限、限定在根文件夹内）。",
+          "type": "string"
+        }
+      ]
+    },
+    "SyncChange": {
+      "description": "同步动作计划传输的原因（`new` / `changed` / `verify`）。",
+      "oneOf": [
+        {
+          "const": "new",
+          "description": "目标端缺少该文件。",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "文件大小或修改时间有差异。",
+          "type": "string"
+        },
+        {
+          "const": "verify",
+          "description": "需要校验内容。",
+          "type": "string"
+        }
+      ]
+    },
+    "SyncDirection": {
+      "description": "同步方向：`upload` = 本地 → 云端；`download` = 云端 → 本地。",
+      "enum": [
+        "upload",
+        "download"
+      ],
+      "type": "string"
+    },
+    "SyncExecuteDto": {
+      "properties": {
+        "plan_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan_id"
+      ],
+      "title": "SyncExecuteDto",
+      "type": "object"
+    },
+    "SyncOptionsDto": {
+      "properties": {
+        "delete": {
+          "default": false,
+          "type": "boolean"
+        },
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
+        "exclude": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "jobs": {
+          "default": null,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "recursive": {
+          "default": false,
+          "type": "boolean"
+        },
+        "verify": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SyncPlan": {
+      "description": "`POST /api/sync/plan`、`POST /api/sync/tasks/{id}/preview` 的响应：同步计划。",
+      "properties": {
+        "actions": {
+          "description": "计划包含的动作。",
+          "items": {
+            "$ref": "#/$defs/SyncPlanAction"
+          },
+          "type": "array"
+        },
+        "plan_id": {
+          "description": "交给 `POST /api/sync/execute`（或 `POST /api/sync/tasks/{id}/execute`）执行的计划 id。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plan_id",
+        "actions"
+      ],
+      "title": "SyncPlan",
+      "type": "object"
+    },
+    "SyncPlanAction": {
+      "description": "同步计划里的一条动作（`POST /api/sync/plan`、`POST /api/sync/tasks/{id}/preview`\n响应 `actions` 的元素，`action` 字段判别类型）。",
+      "oneOf": [
+        {
+          "description": "上传本地文件到云端。",
+          "properties": {
+            "action": {
+              "const": "upload",
+              "type": "string"
+            },
+            "change": {
+              "$ref": "#/$defs/SyncChange",
+              "description": "计划传输的原因。"
+            },
+            "path": {
+              "description": "相对同步根目录的路径。",
+              "type": "string"
+            },
+            "size": {
+              "description": "源文件字节数。",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "path",
+            "size",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "从云端下载文件到本地。",
+          "properties": {
+            "action": {
+              "const": "download",
+              "type": "string"
+            },
+            "change": {
+              "$ref": "#/$defs/SyncChange",
+              "description": "计划传输的原因。"
+            },
+            "path": {
+              "description": "相对同步根目录的路径。",
+              "type": "string"
+            },
+            "size": {
+              "description": "源文件字节数。",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "path",
+            "size",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "创建目录。",
+          "properties": {
+            "action": {
+              "const": "create_dir",
+              "type": "string"
+            },
+            "path": {
+              "description": "相对同步根目录的路径。",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/SyncTarget",
+              "description": "在哪一端创建。"
+            }
+          },
+          "required": [
+            "action",
+            "path",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "删除目标端的多余条目。",
+          "properties": {
+            "action": {
+              "const": "delete",
+              "type": "string"
+            },
+            "path": {
+              "description": "相对同步根目录的路径。",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/SyncTarget",
+              "description": "删除哪一端的条目。"
+            }
+          },
+          "required": [
+            "action",
+            "path",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "无需更改。",
+          "properties": {
+            "action": {
+              "const": "skip",
+              "type": "string"
+            },
+            "path": {
+              "description": "相对同步根目录的路径。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "两侧条目冲突，无法自动处理。",
+          "properties": {
+            "action": {
+              "const": "conflict",
+              "type": "string"
+            },
+            "path": {
+              "description": "相对同步根目录的路径。",
+              "type": "string"
+            },
+            "reason": {
+              "description": "冲突说明。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "path",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "未知动作（库新增本端不认识的变体时的兜底）。",
+          "properties": {
+            "action": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SyncPlanDto": {
+      "properties": {
+        "dest": {
+          "$ref": "#/$defs/EndpointDto"
+        },
+        "options": {
+          "$ref": "#/$defs/SyncOptionsDto"
+        },
+        "source": {
+          "$ref": "#/$defs/EndpointDto"
+        }
+      },
+      "required": [
+        "source",
+        "dest"
+      ],
+      "title": "SyncPlanDto",
+      "type": "object"
+    },
+    "SyncRunSummary": {
+      "description": "单次运行的结果摘要（`SyncRunSummary` 契约）。",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "deleted": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "downloaded": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skipped": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "trigger": {
+          "$ref": "#/$defs/RunTrigger"
+        },
+        "uploaded": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "trigger",
+        "status",
+        "uploaded",
+        "downloaded",
+        "deleted",
+        "failed",
+        "skipped",
+        "message"
+      ],
+      "type": "object"
+    },
+    "SyncScheduleDto": {
+      "description": "计划配置的宽 DTO（请求形态：`{\"type\": ...}` + 可选 `minutes` / `time`）。\n\n用宽类型接收、由后端校验（`parse_schedule`），不让 serde 层直接拒绝——那样\n会回不带 JSON 错误体的 422。`type` 现在是任意字符串，合法的组合只有三种：\n`manual`（不带 `minutes` / `time`）、`interval`（带 `minutes`，≥ 5）、\n`daily`（带 `time`，`HH:MM`）；其余回 400。只作为请求侧的形态，任务视图里\n给的是精确形态 `SyncScheduleView`。",
+      "properties": {
+        "minutes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "SyncScheduleView": {
+      "description": "任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。\n\n请求侧是宽类型 `SyncScheduleDto`（宽容解析、后端校验）；响应侧给前端可判别联合。",
+      "oneOf": [
+        {
+          "description": "手动触发，不排程。",
+          "properties": {
+            "type": {
+              "const": "manual",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "每隔 `minutes` 分钟一次。",
+          "properties": {
+            "minutes": {
+              "description": "间隔分钟数（≥ 5）。",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "interval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "minutes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "每天固定时刻一次。",
+          "properties": {
+            "time": {
+              "description": "本地钟面时间，`HH:MM`。",
+              "type": "string"
+            },
+            "type": {
+              "const": "daily",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "time"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SyncTarget": {
+      "description": "同步动作作用的一端（`local` / `cloud`）。",
+      "oneOf": [
+        {
+          "const": "local",
+          "description": "本地文件系统。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云端个人空间。",
+          "type": "string"
+        }
+      ]
+    },
+    "SyncTaskDef": {
+      "description": "任务定义（HTTP 请求体；`sync-tasks.toml` 里按字段平铺持久化）。",
+      "properties": {
+        "cloud_dir": {
+          "default": "",
+          "type": "string"
+        },
+        "delete": {
+          "default": false,
+          "type": "boolean"
+        },
+        "direction": {
+          "$ref": "#/$defs/SyncDirection"
+        },
+        "exclude": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "local_dir": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "recursive": {
+          "default": true,
+          "type": "boolean"
+        },
+        "schedule": {
+          "$ref": "#/$defs/SyncScheduleDto",
+          "default": {
+            "type": "manual"
+          }
+        },
+        "watch": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "direction"
+      ],
+      "title": "SyncTaskDef",
+      "type": "object"
+    },
+    "SyncTaskList": {
+      "description": "`GET /api/sync/tasks` 的响应：全部任务视图。",
+      "properties": {
+        "tasks": {
+          "description": "所有已保存的任务（按保存顺序）。",
+          "items": {
+            "$ref": "#/$defs/SyncTaskView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "title": "SyncTaskList",
+      "type": "object"
+    },
+    "SyncTaskView": {
+      "description": "任务视图（`GET /api/sync/tasks`、`POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}`\n响应里 `task` 字段的形态）：定义字段平铺 + 运行态字段。",
+      "properties": {
+        "cloud_dir": {
+          "type": "string"
+        },
+        "created_at": {
+          "description": "创建时刻（本地时区 ISO 8601，秒精度）。",
+          "type": "string"
+        },
+        "delete": {
+          "type": "boolean"
+        },
+        "direction": {
+          "$ref": "#/$defs/SyncDirection"
+        },
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "last_error": {
+          "description": "最近一次失败 / 部分失败的原因；成功或从未运行时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyncRunSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最近一次运行的结果；从未运行时为 null。"
+        },
+        "local_dir": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_run": {
+          "description": "下一次定时执行时刻（本地时区 ISO 8601，秒精度）；manual 计划为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recursive": {
+          "type": "boolean"
+        },
+        "run_task_id": {
+          "description": "当前运行的传输任务 id（进度走 SSE）；未运行时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "running": {
+          "description": "是否正在运行。",
+          "type": "boolean"
+        },
+        "schedule": {
+          "$ref": "#/$defs/SyncScheduleView"
+        },
+        "watch": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "direction",
+        "local_dir",
+        "cloud_dir",
+        "recursive",
+        "delete",
+        "exclude",
+        "schedule",
+        "watch",
+        "created_at",
+        "running",
+        "last_error",
+        "last_run",
+        "next_run",
+        "run_task_id"
+      ],
+      "type": "object"
+    },
+    "SyncTaskViewResult": {
+      "description": "`POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}` 的响应：新建 / 更新后的任务视图。",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/SyncTaskView"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "SyncTaskViewResult",
       "type": "object"
     },
     "SystemInfo": {
@@ -290,16 +1759,278 @@
       ],
       "title": "TaskIdResult",
       "type": "object"
+    },
+    "TransferDto": {
+      "description": "传输任务的 JSON 快照：`GET /api/transfers` 的元素，也是 `GET /api/events`\n每条 `transfer` 事件的数据（REST 与 SSE 共用同一形状）。",
+      "properties": {
+        "confirmed": {
+          "description": "已确认的字节数（不是布尔；不经确认链路的任务恒为 0）。",
+          "type": "integer"
+        },
+        "createdAt": {
+          "description": "创建时刻（Unix 毫秒）。",
+          "type": "integer"
+        },
+        "error": {
+          "description": "失败原因；非失败状态为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TransferKind"
+        },
+        "name": {
+          "description": "任务名（如「上传 3 个文件」）。",
+          "type": "string"
+        },
+        "note": {
+          "description": "成功收尾时的备注（见 `Transfer::set_note`）；失败原因走 `error`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "processed": {
+          "description": "已传字节。",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/TransferStatus"
+        },
+        "target": {
+          "description": "位置说明：上传是云端目录，下载是云端路径（浏览器保存）或本机目录（落盘），\n同步是「源 → 目标」。",
+          "type": "string"
+        },
+        "total": {
+          "description": "总量（字节）；还没算出来时为 0。",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "target",
+        "total",
+        "processed",
+        "confirmed",
+        "status",
+        "createdAt",
+        "error",
+        "note"
+      ],
+      "type": "object"
+    },
+    "TransferKind": {
+      "description": "任务类型。",
+      "enum": [
+        "upload",
+        "download",
+        "sync"
+      ],
+      "type": "string"
+    },
+    "TransferList": {
+      "description": "`GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。",
+      "items": {
+        "$ref": "#/$defs/TransferDto"
+      },
+      "title": "TransferList",
+      "type": "array"
+    },
+    "TransferStatus": {
+      "description": "任务状态。",
+      "enum": [
+        "pending",
+        "running",
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "WebdavSettingsDto": {
+      "description": "`PUT /api/system/webdav` 的请求体。请求里多出来的旧字段（public / port /\nusername / password / read_only / users）由 serde 忽略。",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "WebdavSettingsDto",
+      "type": "object"
+    },
+    "WebdavStatus": {
+      "description": "`GET` / `PUT /api/system/webdav` 的响应：服务开关的当前状态。",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "title": "WebdavStatus",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "x-cirrus-error": "ErrorBody",
   "x-cirrus-routes": [
     {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "type": "LoginDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "type": "LoginResult"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "type": "OkResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/auth/status",
+      "type": "AuthStatus"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/dialog/pick",
+      "type": "PickDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/dialog/pick",
+      "type": "PickResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/downloads",
+      "type": "CreateDownloadDto"
+    },
+    {
       "dir": "res",
       "method": "POST",
       "path": "/api/downloads",
       "type": "TaskIdResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/downloads/local",
+      "type": "LocalDownloadDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/downloads/local",
+      "type": "TaskIdResult"
+    },
+    {
+      "dir": "res",
+      "method": "DELETE",
+      "path": "/api/downloads/{id}",
+      "type": "OkResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/events",
+      "type": "TransferDto"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/files/copy",
+      "type": "CopyDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/files/copy",
+      "type": "OkResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/files/delete",
+      "type": "DeleteDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/files/delete",
+      "type": "OkResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/files/download",
+      "type": "DownloadLink"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/files/list",
+      "type": "FileListResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/files/mkdir",
+      "type": "PathDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/files/mkdir",
+      "type": "OkResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/files/move",
+      "type": "MoveDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/files/move",
+      "type": "OkResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/files/rename",
+      "type": "RenameDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/files/rename",
+      "type": "OkResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/gallery",
+      "type": "GalleryResult"
     },
     {
       "dir": "res",
@@ -332,6 +2063,126 @@
       "type": "RecycleMutationResult"
     },
     {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/execute",
+      "type": "SyncExecuteDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/execute",
+      "type": "TaskIdResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/plan",
+      "type": "SyncPlanDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/plan",
+      "type": "SyncPlan"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/sync/tasks",
+      "type": "SyncTaskList"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/tasks",
+      "type": "SyncTaskDef"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/tasks",
+      "type": "SyncTaskViewResult"
+    },
+    {
+      "dir": "res",
+      "method": "DELETE",
+      "path": "/api/sync/tasks/{id}",
+      "type": "OkResult"
+    },
+    {
+      "dir": "req",
+      "method": "PUT",
+      "path": "/api/sync/tasks/{id}",
+      "type": "SyncTaskDef"
+    },
+    {
+      "dir": "res",
+      "method": "PUT",
+      "path": "/api/sync/tasks/{id}",
+      "type": "SyncTaskViewResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/tasks/{id}/execute",
+      "type": "ExecuteDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/tasks/{id}/execute",
+      "type": "TaskIdResult"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/tasks/{id}/preview",
+      "type": "SyncPlan"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/tasks/{id}/run",
+      "type": "TaskIdResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/system/accounts",
+      "type": "AccountList"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/system/accounts",
+      "type": "AccountDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/system/accounts",
+      "type": "AccountView"
+    },
+    {
+      "dir": "res",
+      "method": "DELETE",
+      "path": "/api/system/accounts/{id}",
+      "type": "OkResult"
+    },
+    {
+      "dir": "req",
+      "method": "PUT",
+      "path": "/api/system/accounts/{id}",
+      "type": "AccountDto"
+    },
+    {
+      "dir": "res",
+      "method": "PUT",
+      "path": "/api/system/accounts/{id}",
+      "type": "AccountView"
+    },
+    {
       "dir": "res",
       "method": "POST",
       "path": "/api/system/clear-cache",
@@ -358,6 +2209,24 @@
     {
       "dir": "res",
       "method": "GET",
+      "path": "/api/system/remote",
+      "type": "RemoteStatus"
+    },
+    {
+      "dir": "req",
+      "method": "PUT",
+      "path": "/api/system/remote",
+      "type": "RemoteSettingsDto"
+    },
+    {
+      "dir": "res",
+      "method": "PUT",
+      "path": "/api/system/remote",
+      "type": "RemoteStatus"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
       "path": "/api/system/settings",
       "type": "SystemSettings"
     },
@@ -372,6 +2241,66 @@
       "method": "PUT",
       "path": "/api/system/settings",
       "type": "SystemSettings"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/system/webdav",
+      "type": "WebdavStatus"
+    },
+    {
+      "dir": "req",
+      "method": "PUT",
+      "path": "/api/system/webdav",
+      "type": "WebdavSettingsDto"
+    },
+    {
+      "dir": "res",
+      "method": "PUT",
+      "path": "/api/system/webdav",
+      "type": "WebdavStatus"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/transfers",
+      "type": "TransferList"
+    },
+    {
+      "dir": "res",
+      "method": "DELETE",
+      "path": "/api/transfers/{id}",
+      "type": "CancelResult"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/upload",
+      "type": "TaskIdResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/upload/begin",
+      "type": "BeginUploadDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/upload/begin",
+      "type": "BeginUploadResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/upload/local",
+      "type": "LocalUploadDto"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/upload/local",
+      "type": "TaskIdResult"
     }
   ]
 }

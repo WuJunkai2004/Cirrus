@@ -36,6 +36,25 @@ const BANNER = [
 const BLOCK_SPLIT = /^(?<!\*\/\n)(?=(?:\/\*\*[\s\S]*?\*\/\s*)?export )/m
 const BLOCK_NAME = /^export (?:interface|type|declare const) (\w+)/m
 
+/**
+ * 把「直连 `$ref` 且带兄弟键」的对象改写成 `{ allOf: [原 $ref], ...兄弟键 }`。
+ * 只作用于传给 compile 的内存副本，落盘的 schema 不动。
+ *
+ * schemars 给「类型是另一个契约类型、且写了 `///`」的字段产出 `{ $ref, description }`。
+ * json-schema-to-typescript 会把这种 `$ref` 旁边的 `description` 当成**被引用类型**的
+ * JSDoc（字段上反而不留），同一个类型从不同的根编译就得到不同的注释，去重时会被
+ * 判成「同名不同定义」。包一层单元素 `allOf` 后注释留在字段上，生成的类型名不变。
+ */
+function liftRefSiblings(node) {
+  if (Array.isArray(node)) return node.map(liftRefSiblings)
+  if (node === null || typeof node !== 'object') return node
+  const { $ref, ...rest } = node
+  if ($ref !== undefined && Object.keys(rest).length > 0) {
+    return liftRefSiblings({ allOf: [{ $ref }], ...rest })
+  }
+  return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, liftRefSiblings(value)]))
+}
+
 function fail(message) {
   console.error(`gen-api: ${message}`)
   process.exit(1)
@@ -67,8 +86,9 @@ async function generate() {
   // 完整 $defs 供解析 $ref）。输出会带上被引用的类型，按声明块切开、按类型名
   // 去重；同名块内容必须完全一致（不一致说明同名不同定义，报错退出）。
   const blocks = new Map()
+  const compiled = liftRefSiblings(defs)
   for (const name of Object.keys(defs)) {
-    const root = { ...defs[name], $schema: schema.$schema, $defs: defs }
+    const root = { ...compiled[name], $schema: schema.$schema, $defs: compiled }
     const code = await compile(root, name, {
       bannerComment: '',
       additionalProperties: false,

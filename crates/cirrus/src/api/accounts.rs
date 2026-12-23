@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::dto;
 use crate::config::{self, Account, AppSettings, Permission};
 use crate::error::{ApiError, ApiResult};
 use crate::remote::OWNER_USERNAME;
@@ -36,7 +36,7 @@ const MAX_ACCOUNTS: usize = 64;
 ///
 /// `permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回
 /// 422 纯文本，而不是统一的 `{code, message}`。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AccountDto {
     pub name: Option<String>,
     pub password: Option<String>,
@@ -44,19 +44,48 @@ pub struct AccountDto {
     pub permissions: Option<Vec<String>>,
 }
 
+/// 单个账号的响应体：不外泄密码哈希，只回是否已设置；权限给补齐隐含项、
+/// 按固定顺序排列之后的集合（兼容手改配置里没补齐的表）。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct AccountView {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+    pub permissions: Vec<Permission>,
+    pub password_set: bool,
+}
+
+impl From<&Account> for AccountView {
+    fn from(account: &Account) -> Self {
+        Self {
+            id: account.id.clone(),
+            name: account.name.clone(),
+            root: account.root.clone(),
+            permissions: config::normalize_permissions(&account.permissions),
+            password_set: !account.password_hash.is_empty(),
+        }
+    }
+}
+
+/// `GET /api/system/accounts` 的响应：全部账号。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct AccountList {
+    pub accounts: Vec<AccountView>,
+}
+
 /// `GET /api/system/accounts`：全部账号。
-pub async fn list(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+pub async fn list(State(state): State<Arc<AppState>>) -> ApiResult<Json<AccountList>> {
     let accounts = state.settings.read().unwrap().accounts.clone();
-    Ok(Json(json!({
-        "accounts": accounts.iter().map(account_json).collect::<Vec<_>>(),
-    })))
+    Ok(Json(AccountList {
+        accounts: accounts.iter().map(AccountView::from).collect(),
+    }))
 }
 
 /// `POST /api/system/accounts`：新建账号。
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<AccountDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<AccountView>> {
     let accounts = state.settings.read().unwrap().accounts.clone();
     // 新建时密码必填；哈希失败是服务器侧问题（argon2 内部错误），不是请求的错。
     let password = dto.password.as_deref().unwrap_or("");
@@ -71,7 +100,7 @@ pub async fn create(
     next.push(account.clone());
     apply(&state, next).await?;
     tracing::info!("已创建账号「{}」（根目录 {}）", account.name, account.root);
-    Ok(Json(account_json(&account)))
+    Ok(Json(AccountView::from(&account)))
 }
 
 /// `PUT /api/system/accounts/{id}`：更新账号（省略的字段不改）。
@@ -79,7 +108,7 @@ pub async fn update(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(dto): Json<AccountDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<AccountView>> {
     let accounts = state.settings.read().unwrap().accounts.clone();
     let current = find_account(&accounts, &id)?.clone();
     // 新密码先过 argon2（可能失败）；省略 / null / 空串 = 不改。
@@ -105,21 +134,21 @@ pub async fn update(
     ensure_dav_survivor(dav_enabled(&state), &next)?;
     apply(&state, next).await?;
     tracing::info!("已更新账号「{}」（{}）", updated.name, updated.id);
-    Ok(Json(account_json(&updated)))
+    Ok(Json(AccountView::from(&updated)))
 }
 
 /// `DELETE /api/system/accounts/{id}`：删除账号。
 pub async fn delete(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::OkResult>> {
     let accounts = state.settings.read().unwrap().accounts.clone();
     let removed = find_account(&accounts, &id)?.clone();
     let next: Vec<Account> = accounts.iter().filter(|a| a.id != id).cloned().collect();
     ensure_dav_survivor(dav_enabled(&state), &next)?;
     apply(&state, next).await?;
     tracing::info!("已删除账号「{}」", removed.name);
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(dto::OkResult { ok: true }))
 }
 
 // ---------- 生效（四个接口共用） ----------
@@ -313,18 +342,6 @@ fn fresh_account_id(accounts: &[Account]) -> String {
     }
 }
 
-/// 单个账号的响应体：不外泄密码哈希，只回是否已设置；权限给补齐隐含项、
-/// 按固定顺序排列之后的集合（兼容手改配置里没补齐的表）。
-fn account_json(account: &Account) -> Value {
-    json!({
-        "id": account.id,
-        "name": account.name,
-        "root": account.root,
-        "permissions": config::normalize_permissions(&account.permissions),
-        "password_set": !account.password_hash.is_empty(),
-    })
-}
-
 /// 归一化根目录（纯函数）：合并多余的 `/`、去掉末尾的 `/`，根本身保留 `/`。
 /// 必须以 `/` 开头，段不能是 `.` / `..`——根目录必须是明确的文件夹路径，
 /// 这也保证它拼进任何子路径都不会越出根目录。不校验它在云端是否存在
@@ -350,7 +367,18 @@ fn normalize_root(raw: &str) -> Result<String, ApiError> {
 
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
-pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // GET /api/system/accounts：全部账号（AccountView 随列表嵌套进 $defs，方向沿用根）
+    c.response::<AccountList>("GET /api/system/accounts");
+    // POST /api/system/accounts：新建
+    c.request::<AccountDto>("POST /api/system/accounts");
+    c.response::<AccountView>("POST /api/system/accounts");
+    // PUT /api/system/accounts/{id}：更新（省略的字段不改）
+    c.request::<AccountDto>("PUT /api/system/accounts/{id}");
+    c.response::<AccountView>("PUT /api/system/accounts/{id}");
+    // DELETE /api/system/accounts/{id}
+    c.response::<dto::OkResult>("DELETE /api/system/accounts/{id}");
+}
 
 #[cfg(test)]
 mod tests {
@@ -684,25 +712,51 @@ mod tests {
 
     // ---------- 响应体 ----------
 
-    /// `account_json`：权限是补齐后的集合，`password_set` 只报有无，
-    /// 绝不出现 `password_hash`。
+    /// `AccountView`：权限是补齐后的集合，`password_set` 只报有无，
+    /// 绝不出现 `password_hash`（键名锁死旧 `json!` 形态）。
     #[test]
-    fn account_json_hides_password_hash() {
-        let value = account_json(&account("id000001", "alice", &[Permission::DavWrite]));
-        assert_eq!(value["id"], "id000001");
-        assert_eq!(value["name"], "alice");
-        assert_eq!(value["root"], "/");
+    fn account_view_hides_password_hash() {
+        let view = AccountView::from(&account("id000001", "alice", &[Permission::DavWrite]));
         assert_eq!(
-            value["permissions"],
-            json!(["dav-read", "dav-write"]),
-            "隐含的 dav-read 应被补齐"
+            serde_json::to_value(&view).unwrap(),
+            json!({
+                "id": "id000001",
+                "name": "alice",
+                "root": "/",
+                "permissions": ["dav-read", "dav-write"],
+                "password_set": true,
+            })
         );
-        assert_eq!(value["password_set"], json!(true));
-        assert!(value.get("password_hash").is_none());
         let empty_hash = Account {
             password_hash: String::new(),
             ..account("id000001", "alice", &[])
         };
-        assert_eq!(account_json(&empty_hash)["password_set"], json!(false));
+        let value = serde_json::to_value(AccountView::from(&empty_hash)).unwrap();
+        assert_eq!(value["password_set"], json!(false));
+        assert!(value.get("password_hash").is_none());
+    }
+
+    /// 列表响应体的键名锁死。
+    #[test]
+    fn account_list_shape_is_locked() {
+        let list = AccountList {
+            accounts: vec![AccountView::from(&account(
+                "id000002",
+                "bob",
+                &[Permission::Web],
+            ))],
+        };
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            json!({
+                "accounts": [{
+                    "id": "id000002",
+                    "name": "bob",
+                    "root": "/",
+                    "permissions": ["web"],
+                    "password_set": true,
+                }]
+            })
+        );
     }
 }

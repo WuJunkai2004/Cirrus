@@ -21,7 +21,8 @@ use uuid::Uuid;
 pub const EMIT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// 任务类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum TransferKind {
     Upload,
     Download,
@@ -29,6 +30,8 @@ pub enum TransferKind {
 }
 
 impl TransferKind {
+    /// 变体的线上字符串（单测锁定序列化与它一致；序列化本身由 `Serialize` 完成）。
+    #[cfg(test)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Upload => "upload",
@@ -39,7 +42,8 @@ impl TransferKind {
 }
 
 /// 任务状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum TransferStatus {
     Pending,
     Running,
@@ -49,6 +53,8 @@ pub enum TransferStatus {
 }
 
 impl TransferStatus {
+    /// 变体的线上字符串（单测锁定序列化与它一致；序列化本身由 `Serialize` 完成）。
+    #[cfg(test)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -92,21 +98,30 @@ pub struct Transfer {
     last_emit: Mutex<Option<Instant>>,
 }
 
-/// 任务的 JSON 快照。
-#[derive(Serialize)]
+/// 传输任务的 JSON 快照：`GET /api/transfers` 的元素，也是 `GET /api/events`
+/// 每条 `transfer` 事件的数据（REST 与 SSE 共用同一形状）。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferDto {
     pub id: String,
-    pub kind: &'static str,
+    pub kind: TransferKind,
+    /// 任务名（如「上传 3 个文件」）。
     pub name: String,
+    /// 位置说明：上传是云端目录，下载是云端路径（浏览器保存）或本机目录（落盘），
+    /// 同步是「源 → 目标」。
     pub target: String,
+    /// 总量（字节）；还没算出来时为 0。
     pub total: i64,
+    /// 已传字节。
     pub processed: i64,
+    /// 已确认的字节数（不是布尔；不经确认链路的任务恒为 0）。
     pub confirmed: i64,
-    pub status: &'static str,
+    pub status: TransferStatus,
+    /// 失败原因；非失败状态为 null。
     pub error: Option<String>,
     /// 成功收尾时的备注（见 `Transfer::set_note`）；失败原因走 `error`。
     pub note: Option<String>,
+    /// 创建时刻（Unix 毫秒）。
     pub created_at: i64,
 }
 
@@ -341,13 +356,13 @@ impl Transfer {
         let info = self.info.lock().unwrap();
         TransferDto {
             id: self.id.to_string(),
-            kind: self.kind.as_str(),
+            kind: self.kind,
             name: self.name.clone(),
             target: self.target.clone(),
             total: self.total.load(Ordering::Relaxed).max(0),
             processed: self.processed.load(Ordering::Relaxed).max(0),
             confirmed: self.confirmed.load(Ordering::Relaxed).max(0),
-            status: info.status.as_str(),
+            status: info.status,
             error: info.error.clone(),
             note: info.note.clone(),
             created_at: self.created_at,
@@ -362,6 +377,7 @@ impl Transfer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     /// 发起者默认为空；`set_owner` 只设一次，后续调用（含传 `None`）不再改写。
     #[test]
@@ -388,6 +404,82 @@ mod tests {
         let json = transfer.snapshot_json();
         assert!(!json.contains("alice"), "快照不应包含发起者账号名：{json}");
         assert!(!json.contains("owner"), "快照不应包含 owner 字段：{json}");
+    }
+
+    /// 每个枚举变体序列化出的字符串都与 `as_str()` 一致（线上形态锁死）。
+    #[test]
+    fn kind_and_status_serialize_to_as_str() {
+        for kind in [
+            TransferKind::Upload,
+            TransferKind::Download,
+            TransferKind::Sync,
+        ] {
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                json!(kind.as_str()),
+                "kind 变体 {kind:?} 的序列化应与 as_str() 一致"
+            );
+        }
+        for status in [
+            TransferStatus::Pending,
+            TransferStatus::Running,
+            TransferStatus::Finished,
+            TransferStatus::Failed,
+            TransferStatus::Cancelled,
+        ] {
+            assert_eq!(
+                serde_json::to_value(status).unwrap(),
+                json!(status.as_str()),
+                "status 变体 {status:?} 的序列化应与 as_str() 一致"
+            );
+        }
+    }
+
+    /// 快照的键名与可空性锁死（camelCase、11 个键一个不缺；`confirmed` 是字节数
+    /// 不是布尔；`error` / `note` 恒发、可为 null）。旧 `json!` 形态。
+    #[test]
+    fn transfer_dto_shape_is_locked() {
+        let dto = TransferDto {
+            id: "019876ea-1".to_string(),
+            kind: TransferKind::Upload,
+            name: "上传 3 个文件".to_string(),
+            target: "/相册".to_string(),
+            total: 4096,
+            processed: 1024,
+            confirmed: 512,
+            status: TransferStatus::Running,
+            error: None,
+            note: Some("3 项已存在，已跳过".to_string()),
+            created_at: 1_760_000_000_000,
+        };
+        assert_eq!(
+            serde_json::to_value(&dto).unwrap(),
+            json!({
+                "id": "019876ea-1",
+                "kind": "upload",
+                "name": "上传 3 个文件",
+                "target": "/相册",
+                "total": 4096,
+                "processed": 1024,
+                "confirmed": 512,
+                "status": "running",
+                "error": null,
+                "note": "3 项已存在，已跳过",
+                "createdAt": 1_760_000_000_000i64,
+            })
+        );
+        // 失败收尾：error 有值、note 为 null，两个键都不缺。
+        let failed = TransferDto {
+            kind: TransferKind::Download,
+            status: TransferStatus::Failed,
+            error: Some("有 1 个子目录没能列出".to_string()),
+            note: None,
+            ..dto
+        };
+        let value = serde_json::to_value(&failed).unwrap();
+        assert_eq!(value.get("error"), Some(&json!("有 1 个子目录没能列出")));
+        assert_eq!(value.get("note"), Some(&Value::Null));
+        assert_eq!(value.get("kind"), Some(&json!("download")));
     }
 
     /// 模拟进度工厂为一个大小的文件建对象（与 `AppState::make_progress` 同样的记账）。

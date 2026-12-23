@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -110,7 +109,7 @@ pub struct TaskEntry {
 }
 
 impl TaskEntry {
-    fn view(&self) -> Value {
+    fn view(&self) -> model::SyncTaskView {
         self.task.to_view(
             self.running.is_some(),
             self.running.as_ref().map(|t| t.id.to_string()),
@@ -213,7 +212,7 @@ impl Runtime {
         }
     }
 
-    pub fn view_list(&self) -> Vec<Value> {
+    pub fn view_list(&self) -> Vec<model::SyncTaskView> {
         self.entries
             .lock()
             .unwrap()
@@ -222,7 +221,7 @@ impl Runtime {
             .collect()
     }
 
-    pub fn task_view(&self, id: Uuid) -> Option<Value> {
+    pub fn task_view(&self, id: Uuid) -> Option<model::SyncTaskView> {
         self.entries
             .lock()
             .unwrap()
@@ -261,7 +260,7 @@ impl Runtime {
 
     /// 替换任务定义：重算 next_run、按需重装监控，立即生效。
     /// 正在运行的那一次用旧配置跑完（运行体持有定义快照）。返回更新后的视图。
-    pub fn update_task(&self, id: Uuid, def: model::SyncTaskDef) -> Option<Value> {
+    pub fn update_task(&self, id: Uuid, def: model::SyncTaskDef) -> Option<model::SyncTaskView> {
         let (view, old_watcher) = {
             let mut entries = self.entries.lock().unwrap();
             let entry = entries.iter_mut().find(|e| e.task.id == id)?;

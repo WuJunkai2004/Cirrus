@@ -11,10 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cloud139::sync::{SyncAction, SyncEndpoint, SyncOptions, SyncOutcome, SyncPlan, SyncRequest};
-use serde_json::Value;
 use uuid::Uuid;
 
-use crate::api::sync::{StoredSyncPlan, action_to_json};
+use crate::api::sync::{StoredSyncPlan, SyncPlanAction};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
@@ -507,7 +506,7 @@ async fn source_file_count(state: &Arc<AppState>, def: &SyncTaskDef) -> Result<u
 pub async fn build_preview(
     state: Arc<AppState>,
     task: &model::SyncTask,
-) -> ApiResult<(Uuid, Vec<Value>)> {
+) -> ApiResult<(Uuid, Vec<SyncPlanAction>)> {
     // 预览按任务定义展示 delete 动作（手动语义）；执行前会复查来源非空（护栏 2）。
     let request = build_request(&task.def, task.def.delete)?;
     ensure_cloud_target(&state, &task.def).await?;
@@ -521,7 +520,7 @@ pub async fn build_preview(
         .await?
         .map_err(ApiError::from)
         .map_err(|e| missing_cloud_dir(e, &cloud_dir))?;
-    let actions: Vec<Value> = plan.actions().iter().map(action_to_json).collect();
+    let actions: Vec<SyncPlanAction> = plan.actions().iter().map(SyncPlanAction::from).collect();
     let plan_id = Uuid::new_v4();
     state.sync_plans.lock().unwrap().insert(
         plan_id,

@@ -224,7 +224,7 @@ fn fresh_account_id(accounts: &[Account]) -> String {
 }
 
 /// 账号权限。配置与接口里都写成 kebab-case 字符串（`dav-read`、`web-upload` 等）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Permission {
     /// 读 WebDAV：浏览、下载。
@@ -302,7 +302,7 @@ pub fn normalize_permissions(raw: &[Permission]) -> Vec<Permission> {
 
 /// 读入账号时补齐隐含项（`Account::permissions` 的 `deserialize_with`）：
 /// 手改配置里只有 `web-manage`（甚至没有 web-upload）的老账号，进内存就是
-/// 整条链齐全的表——账号接口的返回（`account_json` / `Session::json`）与
+/// 整条链齐全的表——账号接口的返回（`AccountView` / `SessionInfo`）与
 /// 远程闸门的会话判定直接用它，不用各处再处理隐含链。
 fn deserialize_closed_permissions<'de, D>(deserializer: D) -> Result<Vec<Permission>, D::Error>
 where

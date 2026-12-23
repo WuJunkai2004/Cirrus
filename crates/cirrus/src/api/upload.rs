@@ -35,13 +35,13 @@ use axum::extract::{Multipart, RawQuery, State};
 use axum::http::StatusCode;
 use cloud139::{ConflictOptions, EntryKind, FileItem, UploadOptions};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use tokio::io::DuplexStream;
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use super::dto;
 use crate::config::Permission;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
@@ -72,9 +72,9 @@ struct UploadItem {
 /// 清单里的一个文件：相对路径（即 multipart 的 `filename`）、浏览器给出的大小，
 /// 以及可选的内容 SHA-256（64 位十六进制，begin 时统一按小写存）。
 ///
-/// 带哈希的文件走流式直传（[`stream_field`]）：不落盘、不占暂存额度，云端秒传时
+/// 带哈希的文件走流式直传（`stream_field`）：不落盘、不占暂存额度，云端秒传时
 /// 库不读输入；没带哈希的走落盘暂存的旧路径，行为不变。
-#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
 pub struct PlannedFile {
     pub name: String,
     pub size: u64,
@@ -82,11 +82,15 @@ pub struct PlannedFile {
     pub sha256: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// `POST /api/upload/begin` 的请求体：上传清单。
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct BeginUploadDto {
+    /// 云端目标目录（即数据的落点）。
     pub path: String,
+    /// 同名冲突时放行（云端给新文件另分配名字）；缺省 false。
     #[serde(default)]
     pub force: bool,
+    /// 要上传的文件清单。
     pub files: Vec<PlannedFile>,
 }
 
@@ -100,10 +104,14 @@ pub struct UploadPlan {
     pub skipped: usize,
 }
 
-#[derive(Deserialize)]
+/// `POST /api/upload/local` 的请求体：后端直读本机路径上传。
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct LocalUploadDto {
+    /// 本机的文件或目录路径。
     pub local_path: String,
+    /// 云端目标目录。
     pub remote_dir: String,
+    /// 同名冲突时放行；缺省 false。
     #[serde(default)]
     pub force: bool,
 }
@@ -119,7 +127,7 @@ pub async fn multipart(
     Extension(session): Extension<Session>,
     RawQuery(query): RawQuery,
     multipart: Multipart,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::TaskIdResult>> {
     match task_of_query(query.as_deref()) {
         Some(id) => stream(state, session, util::parse_uuid(id)?, multipart).await,
         None => legacy_multipart(state, session, multipart).await,
@@ -133,6 +141,19 @@ fn task_of_query(query: Option<&str>) -> Option<&str> {
         .split('&')
         .find_map(|pair| pair.strip_prefix("task="))
         .filter(|value| !value.is_empty())
+}
+
+/// `POST /api/upload/begin` 的响应：登记结果。全部条目都已在云端（同名同大小、
+/// 被跳过）时 `task_id` / `name` 为 null——没有要传的，不建任务。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct BeginUploadResult {
+    /// 新建上传任务的 id；数据请求（`POST /api/upload?task=<id>`）要带上它。
+    /// 全部条目都已在云端时为 null。
+    pub task_id: Option<String>,
+    /// 任务名；`task_id` 为 null 时同为 null。
+    pub name: Option<String>,
+    /// 被跳过的条目（云端已有同名同大小的文件），相对路径。
+    pub skip: Vec<String>,
 }
 
 /// `POST /api/upload/begin`：浏览器上传的第一步——交清单，预检云端，登记任务。
@@ -154,7 +175,7 @@ pub async fn begin(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
     Json(mut dto): Json<BeginUploadDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<BeginUploadResult>> {
     let remote_dir = normalized_dir(&dto.path);
     session.check_path(&remote_dir)?;
     validate_manifest(&mut dto.files, &session)?;
@@ -175,9 +196,12 @@ pub async fn begin(
         }
     }
     let name = task_name(&pre.upload);
-    let skip: Vec<&str> = pre.skip.iter().map(String::as_str).collect();
     if pre.upload.is_empty() {
-        return Ok(Json(json!({"task_id": null, "name": null, "skip": skip})));
+        return Ok(Json(BeginUploadResult {
+            task_id: None,
+            name: None,
+            skip: pre.skip,
+        }));
     }
     let planned = pre
         .upload
@@ -226,9 +250,11 @@ pub async fn begin(
             }
         });
     }
-    Ok(Json(
-        json!({"task_id": transfer.id.to_string(), "name": name, "skip": skip}),
-    ))
+    Ok(Json(BeginUploadResult {
+        task_id: Some(transfer.id.to_string()),
+        name: Some(name),
+        skip: pre.skip,
+    }))
 }
 
 /// 清单自检（纯函数，就地规范哈希）：非空、文件名非空、sha256 形状合法、不重复；
@@ -684,7 +710,7 @@ async fn stream(
     session: Session,
     id: Uuid,
     mut multipart: Multipart,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::TaskIdResult>> {
     let transfer = state
         .transfers
         .lock()
@@ -723,7 +749,11 @@ async fn stream(
         // 它一松手这里再清一次，别留半截文件占磁盘。
         let _ = tokio::fs::remove_dir_all(&upload_dir).await;
     }
-    received.map(|_| Json(json!({"task_id": id.to_string()})))
+    received.map(|_| {
+        Json(dto::TaskIdResult {
+            task_id: id.to_string(),
+        })
+    })
 }
 
 /// 生产者：按清单逐个接收文件字段。清单外的名字、重复的名字、大小对不上的都拒；
@@ -1262,7 +1292,7 @@ async fn legacy_multipart(
     state: Arc<AppState>,
     session: Session,
     mut multipart: Multipart,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::TaskIdResult>> {
     let upload_dir = state.uploads_dir.join(Uuid::new_v4().to_string());
     tokio::fs::create_dir_all(&upload_dir).await?;
 
@@ -1387,7 +1417,9 @@ async fn legacy_multipart(
     );
     let handle = tokio::spawn(task);
     transfer.attach_handle(handle);
-    Ok(Json(json!({"task_id": transfer.id.to_string()})))
+    Ok(Json(dto::TaskIdResult {
+        task_id: transfer.id.to_string(),
+    }))
 }
 
 /// multipart 上传的后台任务体（库 future 的 Send 推断受 rustc #102472 影响，
@@ -1440,7 +1472,7 @@ async fn planned_bytes(items: &[UploadItem]) -> i64 {
 pub async fn local(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<LocalUploadDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<dto::TaskIdResult>> {
     let local = PathBuf::from(dto.local_path.trim());
     if local.as_os_str().is_empty() {
         return Err(ApiError::bad_request("local_path 不能为空"));
@@ -1460,7 +1492,9 @@ pub async fn local(
     let task = local_upload_task(Arc::clone(&state), task_transfer, local, remote_dir, force);
     let handle = tokio::spawn(task);
     transfer.attach_handle(handle);
-    Ok(Json(json!({"task_id": transfer.id.to_string()})))
+    Ok(Json(dto::TaskIdResult {
+        task_id: transfer.id.to_string(),
+    }))
 }
 
 /// 本地路径上传的后台任务体（同 multipart，走阻塞线程 + `block_on`）。
@@ -1768,16 +1802,87 @@ async fn run_local_upload(
 
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
-pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // POST /api/upload：multipart 的两条形态（新前端带 ?task=<id> 与旧前端的
+    // 整批）共用一个响应体
+    c.response::<dto::TaskIdResult>("POST /api/upload");
+    // POST /api/upload/begin
+    c.request::<BeginUploadDto>("POST /api/upload/begin");
+    c.response::<BeginUploadResult>("POST /api/upload/begin");
+    // POST /api/upload/local
+    c.request::<LocalUploadDto>("POST /api/upload/local");
+    c.response::<dto::TaskIdResult>("POST /api/upload/local");
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tokio::io::AsyncReadExt;
 
     /// 一个合法的 64 位十六进制 SHA-256（sha256("abc")），给带哈希的清单项用。
     const SHA256_FOR_TEST: &str =
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// begin 响应的两种形态锁死：有要传的时是任务 id 与名字；全部跳过时
+    /// `task_id` / `name` 为 null、键不缺。旧 `json!` 形态。
+    #[test]
+    fn begin_upload_result_shape_is_locked() {
+        let begun = BeginUploadResult {
+            task_id: Some("019876ea-1".to_string()),
+            name: Some("上传 2 个文件".to_string()),
+            skip: vec!["子/传过的.jpg".to_string()],
+        };
+        assert_eq!(
+            serde_json::to_value(&begun).unwrap(),
+            json!({
+                "task_id": "019876ea-1",
+                "name": "上传 2 个文件",
+                "skip": ["子/传过的.jpg"],
+            })
+        );
+        let all_skipped = BeginUploadResult {
+            task_id: None,
+            name: None,
+            skip: begun.skip,
+        };
+        let value = serde_json::to_value(&all_skipped).unwrap();
+        assert_eq!(value.get("task_id"), Some(&json!(null)));
+        assert_eq!(value.get("name"), Some(&json!(null)));
+        assert_eq!(
+            value.get("skip"),
+            Some(&json!(["子/传过的.jpg"])),
+            "键恒在，可为空数组"
+        );
+    }
+
+    /// 请求体形态锁死：begin 清单的 `sha256` 可省略；local 直传的 `force` 可省略。
+    #[test]
+    fn upload_request_dtos_parse() {
+        let begin: BeginUploadDto = serde_json::from_value(json!({
+            "path": "/相册",
+            "force": true,
+            "files": [
+                {"name": "a.txt", "size": 3, "sha256": SHA256_FOR_TEST},
+                {"name": "子/b.txt", "size": 5},
+            ],
+        }))
+        .expect("begin 请求体应可解析");
+        assert_eq!(begin.path, "/相册");
+        assert!(begin.force);
+        assert_eq!(begin.files.len(), 2);
+        assert_eq!(begin.files[0].name, "a.txt");
+        assert_eq!(begin.files[0].size, 3);
+        assert_eq!(begin.files[0].sha256.as_deref(), Some(SHA256_FOR_TEST));
+        assert_eq!(begin.files[1].sha256, None, "sha256 可省略");
+
+        let local: LocalUploadDto =
+            serde_json::from_value(json!({"local_path": "C:\\照片", "remote_dir": "/备份"}))
+                .expect("local 请求体应可解析");
+        assert_eq!(local.local_path, "C:\\照片");
+        assert_eq!(local.remote_dir, "/备份");
+        assert!(!local.force, "force 缺省为 false");
+    }
 
     /// [`pump_stream`] 的脱网来源：按需产出 `count` 块、每块 `len` 字节的同一模板
     /// 克隆，取走一块记一笔（数到 `served`）——大文件的块不必真的物化出来。

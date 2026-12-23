@@ -9,8 +9,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{ApiError, ApiResult};
@@ -23,11 +22,12 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new().route("/api/dialog/pick", post(pick))
 }
 
-#[derive(Deserialize)]
+/// `POST /api/dialog/pick` 的请求体。
+#[derive(Deserialize, schemars::JsonSchema)]
 struct PickDto {
-    /// `"files"` 或 `"folder"`。
+    /// `"files"`（选文件）或 `"folder"`（选文件夹）。
     kind: String,
-    /// 仅 `kind == "files"` 时有意义。
+    /// 仅 `kind == "files"` 时有意义：允许一次选多个文件；缺省 false。
     #[serde(default)]
     multiple: bool,
     /// 对话框初始目录（本机路径）。
@@ -36,12 +36,19 @@ struct PickDto {
     title: Option<String>,
 }
 
+/// `POST /api/dialog/pick` 的响应：所选的本机路径。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+struct PickResult {
+    /// 选中的路径（原样的本机路径）；用户取消时为空数组。
+    paths: Vec<String>,
+}
+
 /// `POST /api/dialog/pick`：`{kind: "files"|"folder", multiple?, dir?, title?}`
 /// → `{paths: [...]}`；取消返回空数组。
 async fn pick(
     State(_state): State<Arc<AppState>>,
     Json(dto): Json<PickDto>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<PickResult>> {
     match dto.kind.as_str() {
         "files" | "folder" => {}
         _ => return Err(ApiError::bad_request("kind 仅支持 files 或 folder")),
@@ -57,7 +64,7 @@ async fn pick(
             .await
             .map_err(|e| ApiError::internal(format!("对话框线程异常：{e}")))?
             .unwrap_or_default();
-    Ok(Json(json!({ "paths": paths })))
+    Ok(Json(PickResult { paths }))
 }
 
 /// 阻塞弹出系统对话框并返回所选路径（原样的 Windows 路径）；取消返回 `None`。
@@ -153,4 +160,54 @@ fn find_main_window() -> Option<WindowOwner> {
 
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
-pub(crate) fn collect_contract(_c: &mut crate::api::contract::Contract) {}
+pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
+    // POST /api/dialog/pick
+    c.request::<PickDto>("POST /api/dialog/pick");
+    c.response::<PickResult>("POST /api/dialog/pick");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 响应形态锁死：`paths` 恒发（取消时空数组）。旧 `json!` 形态。
+    #[test]
+    fn pick_result_shape_is_locked() {
+        let picked = PickResult {
+            paths: vec!["C:\\照片\\a.jpg".to_string(), "C:\\照片\\b.jpg".to_string()],
+        };
+        assert_eq!(
+            serde_json::to_value(&picked).unwrap(),
+            json!({"paths": ["C:\\照片\\a.jpg", "C:\\照片\\b.jpg"]})
+        );
+        let cancelled = PickResult { paths: Vec::new() };
+        assert_eq!(
+            serde_json::to_value(&cancelled).unwrap(),
+            json!({"paths": []})
+        );
+    }
+
+    /// 请求体形态锁死：`kind` 是字符串（files / folder），其余字段可省略。
+    #[test]
+    fn pick_dto_parses() {
+        let dto: PickDto = serde_json::from_value(json!({
+            "kind": "files",
+            "multiple": true,
+            "dir": "C:\\照片",
+            "title": "选择照片",
+        }))
+        .expect("请求体应可解析");
+        assert_eq!(dto.kind, "files");
+        assert!(dto.multiple);
+        assert_eq!(dto.dir.as_deref(), Some("C:\\照片"));
+        assert_eq!(dto.title.as_deref(), Some("选择照片"));
+
+        let bare: PickDto =
+            serde_json::from_value(json!({"kind": "folder"})).expect("最小请求体应可解析");
+        assert_eq!(bare.kind, "folder");
+        assert!(!bare.multiple, "multiple 缺省为 false");
+        assert_eq!(bare.dir, None);
+        assert_eq!(bare.title, None);
+    }
+}

@@ -9,25 +9,26 @@ use chrono::{
     DateTime, Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime, SecondsFormat,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::util;
 
 /// 同步方向：`upload` = 本地 → 云端；`download` = 云端 → 本地。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncDirection {
     Upload,
     Download,
 }
 
-/// 计划配置的宽 DTO（前端契约：`{"type": ...}` + 可选 `minutes` / `time`）。
+/// 计划配置的宽 DTO（请求形态：`{"type": ...}` + 可选 `minutes` / `time`）。
 ///
-/// 用宽类型接收、由 [`parse_schedule`] 校验：serde 层直接拒绝会把 400
-/// 变成不带 JSON 错误体的响应。序列化时省略空缺字段，恰好还原契约形状
-/// （manual → `{"type":"manual"}`）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// 用宽类型接收、由后端校验（`parse_schedule`），不让 serde 层直接拒绝——那样
+/// 会回不带 JSON 错误体的 422。`type` 现在是任意字符串，合法的组合只有三种：
+/// `manual`（不带 `minutes` / `time`）、`interval`（带 `minutes`，≥ 5）、
+/// `daily`（带 `time`，`HH:MM`）；其余回 400。只作为请求侧的形态，任务视图里
+/// 给的是精确形态 `SyncScheduleView`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct SyncScheduleDto {
     #[serde(rename = "type", default)]
     pub kind: String,
@@ -43,6 +44,26 @@ pub enum SyncSchedule {
     Manual,
     Interval { minutes: u32 },
     Daily { time: NaiveTime },
+}
+
+/// 任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。
+///
+/// 请求侧是宽类型 `SyncScheduleDto`（宽容解析、后端校验）；响应侧给前端可判别联合。
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SyncScheduleView {
+    /// 手动触发，不排程。
+    Manual,
+    /// 每隔 `minutes` 分钟一次。
+    Interval {
+        /// 间隔分钟数（≥ 5）。
+        minutes: u32,
+    },
+    /// 每天固定时刻一次。
+    Daily {
+        /// 本地钟面时间，`HH:MM`。
+        time: String,
+    },
 }
 
 impl SyncSchedule {
@@ -69,10 +90,21 @@ impl SyncSchedule {
             },
         }
     }
+
+    /// 视图里的精确形态（序列化结果与 [`SyncSchedule::to_dto`] 的 JSON 一致）。
+    fn to_view(&self) -> SyncScheduleView {
+        match self {
+            Self::Manual => SyncScheduleView::Manual,
+            Self::Interval { minutes } => SyncScheduleView::Interval { minutes: *minutes },
+            Self::Daily { time } => SyncScheduleView::Daily {
+                time: time.format("%H:%M").to_string(),
+            },
+        }
+    }
 }
 
 /// 任务定义（HTTP 请求体；`sync-tasks.toml` 里按字段平铺持久化）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SyncTaskDef {
     #[serde(default)]
     pub name: String,
@@ -106,7 +138,7 @@ fn default_schedule() -> SyncScheduleDto {
 }
 
 /// 运行触发方式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RunTrigger {
     Manual,
@@ -115,7 +147,7 @@ pub enum RunTrigger {
 }
 
 /// 单次运行结果状态（`skipped` = 未执行，原因见 `message`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
     Ok,
@@ -125,7 +157,7 @@ pub enum RunStatus {
 }
 
 /// 单次运行的结果摘要（`SyncRunSummary` 契约）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SyncRunSummary {
     pub at: String,
     pub trigger: RunTrigger,
@@ -151,28 +183,58 @@ pub struct SyncTask {
     pub last_error: Option<String>,
 }
 
+/// 任务视图（`GET /api/sync/tasks`、`POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}`
+/// 响应里 `task` 字段的形态）：定义字段平铺 + 运行态字段。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct SyncTaskView {
+    pub id: String,
+    pub name: String,
+    pub direction: SyncDirection,
+    pub local_dir: String,
+    pub cloud_dir: String,
+    pub recursive: bool,
+    pub delete: bool,
+    pub exclude: Vec<String>,
+    pub schedule: SyncScheduleView,
+    pub watch: bool,
+    /// 创建时刻（本地时区 ISO 8601，秒精度）。
+    pub created_at: String,
+    /// 是否正在运行。
+    pub running: bool,
+    /// 当前运行的传输任务 id（进度走 SSE）；未运行时为 null。
+    pub run_task_id: Option<String>,
+    /// 最近一次运行的结果；从未运行时为 null。
+    pub last_run: Option<SyncRunSummary>,
+    /// 下一次定时执行时刻（本地时区 ISO 8601，秒精度）；manual 计划为 null。
+    pub next_run: Option<String>,
+    /// 最近一次失败 / 部分失败的原因；成功或从未运行时为 null。
+    pub last_error: Option<String>,
+}
+
 impl SyncTask {
-    /// 前端视图 JSON（`SyncTaskView` 契约：定义字段平铺 + 运行态字段）。
+    /// 前端视图（`task` 字段的形态，见 [`SyncTaskView`]）。
     /// `run_task_id` 是当前运行的传输任务 id（进度走 SSE），未运行时为 `null`。
-    pub fn to_view(&self, running: bool, run_task_id: Option<String>) -> Value {
-        json!({
-            "id": self.id.to_string(),
-            "name": self.def.name,
-            "direction": self.def.direction,
-            "local_dir": self.def.local_dir,
-            "cloud_dir": self.def.cloud_dir,
-            "recursive": self.def.recursive,
-            "delete": self.def.delete,
-            "exclude": self.def.exclude,
-            "schedule": self.def.schedule,
-            "watch": self.def.watch,
-            "created_at": iso_of(self.created_at),
-            "running": running,
-            "run_task_id": run_task_id,
-            "last_run": self.last_run,
-            "next_run": self.next_run.as_ref().map(|t| iso_of(*t)),
-            "last_error": self.last_error,
-        })
+    /// `schedule` 走已校验的精确形态：保存过的任务定义都已通过
+    /// [`parse_schedule`]（toml 里手改成非法值时按 manual 呈现）。
+    pub fn to_view(&self, running: bool, run_task_id: Option<String>) -> SyncTaskView {
+        SyncTaskView {
+            id: self.id.to_string(),
+            name: self.def.name.clone(),
+            direction: self.def.direction,
+            local_dir: self.def.local_dir.clone(),
+            cloud_dir: self.def.cloud_dir.clone(),
+            recursive: self.def.recursive,
+            delete: self.def.delete,
+            exclude: self.def.exclude.clone(),
+            schedule: self.schedule().to_view(),
+            watch: self.def.watch,
+            created_at: iso_of(self.created_at),
+            running,
+            run_task_id,
+            last_run: self.last_run.clone(),
+            next_run: self.next_run.as_ref().map(|t| iso_of(*t)),
+            last_error: self.last_error.clone(),
+        }
     }
 
     /// 已解析的计划配置（保存时已校验，解析失败按 manual 处理）。
@@ -493,5 +555,135 @@ mod tests {
         assert_eq!(count_local_files(empty.to_str().unwrap()).unwrap(), 0);
         assert!(count_local_files(root.join("missing").to_str().unwrap()).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 计划配置视图的三种形态锁死（与旧宽 DTO 序列化出的 JSON 完全一致）。
+    #[test]
+    fn schedule_view_shapes_are_locked() {
+        use serde_json::json;
+        assert_eq!(
+            serde_json::to_value(SyncSchedule::Manual.to_view()).unwrap(),
+            json!({"type": "manual"})
+        );
+        assert_eq!(
+            serde_json::to_value(SyncSchedule::Interval { minutes: 30 }.to_view()).unwrap(),
+            json!({"type": "interval", "minutes": 30})
+        );
+        let time = NaiveTime::from_hms_opt(8, 30, 0).unwrap();
+        assert_eq!(
+            serde_json::to_value(SyncSchedule::Daily { time }.to_view()).unwrap(),
+            json!({"type": "daily", "time": "08:30"})
+        );
+    }
+
+    /// 任务视图的键名、取值与可空性锁死（旧 `to_view` 的 `json!` 形态，样本值互不相同）。
+    /// `created_at` / `next_run` 带本地时区偏移，钟面值与格式单独断言。
+    #[test]
+    fn sync_task_view_shape_is_locked() {
+        use serde_json::{Value, json};
+        let created = to_local(
+            NaiveDate::from_ymd_opt(2026, 1, 2)
+                .unwrap()
+                .and_hms_opt(8, 30, 0)
+                .unwrap(),
+        );
+        let next = to_local(
+            NaiveDate::from_ymd_opt(2026, 1, 3)
+                .unwrap()
+                .and_hms_opt(9, 40, 0)
+                .unwrap(),
+        );
+        let task = SyncTask {
+            id: Uuid::nil(),
+            created_at: created,
+            def: SyncTaskDef {
+                name: "备份照片".into(),
+                direction: SyncDirection::Upload,
+                local_dir: "C:/data/照片".into(),
+                cloud_dir: "/备份/照片".into(),
+                recursive: true,
+                delete: false,
+                exclude: vec!["*.tmp".into()],
+                schedule: SyncScheduleDto {
+                    kind: "interval".into(),
+                    minutes: Some(30),
+                    time: None,
+                },
+                watch: true,
+            },
+            last_run: Some(SyncRunSummary {
+                at: "2026-01-02T09:00:00+08:00".into(),
+                trigger: RunTrigger::Schedule,
+                status: RunStatus::Partial,
+                message: Some("同步完成，但有 1 项失败".into()),
+                uploaded: 3,
+                downloaded: 2,
+                deleted: 1,
+                failed: 1,
+                skipped: 4,
+            }),
+            next_run: Some(next),
+            last_error: Some("同步完成，但有 1 项失败".into()),
+        };
+        let view = task.to_view(true, Some("tr-9".into()));
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            json!({
+                "id": "00000000-0000-0000-0000-000000000000",
+                "name": "备份照片",
+                "direction": "upload",
+                "local_dir": "C:/data/照片",
+                "cloud_dir": "/备份/照片",
+                "recursive": true,
+                "delete": false,
+                "exclude": ["*.tmp"],
+                "schedule": {"type": "interval", "minutes": 30},
+                "watch": true,
+                "created_at": iso_of(created),
+                "running": true,
+                "run_task_id": "tr-9",
+                "last_run": {
+                    "at": "2026-01-02T09:00:00+08:00",
+                    "trigger": "schedule",
+                    "status": "partial",
+                    "message": "同步完成，但有 1 项失败",
+                    "uploaded": 3,
+                    "downloaded": 2,
+                    "deleted": 1,
+                    "failed": 1,
+                    "skipped": 4,
+                },
+                "next_run": iso_of(next),
+                "last_error": "同步完成，但有 1 项失败",
+            })
+        );
+        // 钟面值与格式（ISO 8601、秒精度）。
+        let value = serde_json::to_value(&view).unwrap();
+        assert!(
+            value["created_at"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-01-02T08:30:00")
+        );
+        assert!(
+            value["next_run"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-01-03T09:40:00")
+        );
+
+        // 未运行 / 从未跑过：可空键恒在、值为 null（旧 json! 的行为）。
+        let idle = SyncTask {
+            last_run: None,
+            next_run: None,
+            last_error: None,
+            ..task
+        };
+        let value = serde_json::to_value(idle.to_view(false, None)).unwrap();
+        assert_eq!(value.get("running"), Some(&json!(false)));
+        assert_eq!(value.get("run_task_id"), Some(&Value::Null));
+        assert_eq!(value.get("last_run"), Some(&Value::Null));
+        assert_eq!(value.get("next_run"), Some(&Value::Null));
+        assert_eq!(value.get("last_error"), Some(&Value::Null));
     }
 }
