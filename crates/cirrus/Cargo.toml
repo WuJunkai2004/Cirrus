@@ -1,6 +1,6 @@
 [package]
 name = "cirrus"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Cirrus — 中国移动云盘（139）本地 Web 客户端后端"
@@ -37,17 +37,31 @@ mime_guess = "2"
 percent-encoding = "2"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracing-log", "ansi"] }
+tracing-subscriber = { version = "0.3", features = [
+    "env-filter",
+    "fmt",
+    "tracing-log",
+    "ansi",
+] }
 walkdir = "2"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+] }
 # WebDAV 文件系统适配：dav-server 的 DavFile 读写接口以 bytes::Bytes 为载体
 bytes = "1.12.2"
-dav-server = { version = "0.12.0", default-features = false, features = ["proppatch"] }
+dav-server = { version = "0.12.0", default-features = false, features = [
+    "proppatch",
+] }
 argon2 = "0.6.0"
 base64 = "0.23.1"
 # 系统选择器。Linux 走 XDG portal（纯 Rust、不依赖 GTK）；默认特性里的 wayland 会动态链接
 # 系统 libwayland-client，musl 就做不成静态链接，关掉（它只在 Linux 上有依赖，其它平台无差别）
-rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.17.2", default-features = false, features = [
+    "xdg-portal",
+] }
 notify = "8.2.2"
 
 # 仅测试：zip_stream 的单测用它的读取器读回自己写出的归档，校验格式
@@ -58,7 +72,14 @@ zip = { version = "2", default-features = false }
 # tray-icon 在 Linux / macOS 上会拉 GTK / libappindicator / objc，而这些平台没有托盘
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.24.2"
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_FileSystem"] }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Com",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Storage_FileSystem",
+] }
 raw-window-handle = "0.6"
 
 # 仅 Windows：build.rs 把 assets/cirrus.ico 与版本信息嵌进 exe
