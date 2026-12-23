@@ -19,8 +19,8 @@ const emit = defineEmits<{ close: [] }>()
 
 const closable = computed(() => props.closable)
 
-// 打开期间的栈身份：入栈 / 出栈跟随 open 翻转（open 已关即出栈，不等淡出动画）
-let entry: object | null = null
+// 打开期间的栈身份（每次打开建一个新 symbol，只比身份）：入栈 / 出栈跟随 open 翻转（open 已关即出栈，不等淡出动画）
+let entry: symbol | null = null
 let removeFromStack: (() => void) | null = null
 
 function onKeydown(e: KeyboardEvent) {
@@ -37,7 +37,7 @@ watch(
   () => props.open,
   (open) => {
     if (open && !removeFromStack) {
-      entry = {}
+      entry = Symbol('GlassModal')
       removeFromStack = pushModal(entry)
     } else if (!open && removeFromStack) {
       removeFromStack()

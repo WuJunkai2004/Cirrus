@@ -5,15 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc -b && vite build",
+    "build": "node scripts/check-types.mjs && vue-tsc -b && vite build",
     "preview": "vite preview",
     "mock": "node scripts/mock-server.mjs",
     "icons": "node scripts/render-icons.mjs",
-    "verify": "node scripts/gen-api.mjs --check && node scripts/verify.mjs",
+    "verify": "node scripts/gen-api.mjs --check && node scripts/check-types.mjs && node scripts/verify.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "gen:api": "node scripts/gen-api.mjs",
-    "gen:api:check": "node scripts/gen-api.mjs --check"
+    "gen:api:check": "node scripts/gen-api.mjs --check",
+    "check:types": "node scripts/check-types.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

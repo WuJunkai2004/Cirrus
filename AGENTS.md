@@ -21,7 +21,7 @@
 ```bash
 # 构建：顺序固定。frontend/dist 不存在时 cargo 直接编译失败（rust-embed 要求目录存在）
 npm --prefix frontend install
-npm --prefix frontend run build      # vue-tsc -b 类型检查 + vite build → frontend/dist
+npm --prefix frontend run build      # 类型闸门 + vue-tsc -b 类型检查 + vite build → frontend/dist
 cargo build -p cirrus                # → target/debug/cirrus.exe（日常只用 debug）
 cargo build --release                # 只在用户明确要出包时跑（编译期嵌入 dist）
 
@@ -38,6 +38,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets           # 当前零警告，保持
 (cd frontend && npx vue-tsc -b)      # 只做类型检查，不产出 dist
 npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettierrc）
+npm --prefix frontend run check:types  # 类型闸门（见「前端约定」；build 与 verify 的第一步）
 ```
 
 - debug 构建运行时读磁盘上的 `frontend/dist`：改前端只需 `npm run build`；release 编译期嵌入。已打开的窗口会自更新，不用提醒重开。
@@ -89,7 +90,7 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
 ## 验证与测试
 
 - 没有测试 CI、没有 git hook（只有发布工作流，见「布局」）。Rust 单测都是模块内 `#[cfg(test)]` 的脱网测试，锁定了这些模块的规则：`guard.rs`（来源分类与路由 → 访问级别映射）、`remote.rs`、`webdav/`、`config.rs`（旧配置迁移）、`api/accounts.rs`（账号校验）、`api/webdav.rs` 与 `api/remote.rs`（设置校验）、`api/sync_tasks/`（任务校验与护栏）、`api/downloads.rs`（覆盖回滚、下发计划的排序与跳过、管道断开、响应体在 EOF 处报错）、`api/upload.rs`（清单校验含 sha256 形状、Staging 的两条生命周期不变量、泵的超长 / 停止路径、秒传判定）、`zip_stream.rs`（流式 zip 的格式：用 `zip` crate 的读取器往返校验，含 zip64）、`list_cache.rs`（墓碑）、`api/gallery.rs`、`desktop/`、`main.rs`（监听在线换绑）。
-- **门槛**：Rust 改动要 `cargo fmt --all -- --check` 干净、`cargo clippy --all-targets` 零警告（保持）；前端 `vue-tsc` 零报错（开了 `noUnusedLocals` / `noUnusedParameters`）。
+- **门槛**：Rust 改动要 `cargo fmt --all -- --check` 干净、`cargo clippy --all-targets` 零警告（保持）；前端 `vue-tsc` 零报错（开了 `noUnusedLocals` / `noUnusedParameters`）、`check:types` 零违规。
 - **rustfmt**：没有 `rustfmt.toml`，全部源码（含 `vendor/cloud139` 的补丁代码）都按默认配置格式化过；改完 Rust 跑 `cargo fmt --all`，不手写相左的排版。只查不改必须用 `--check`——`--files-with-diff`（`-l`）会写盘。
 - **非 Windows 平台本机检查不了**（`cargo check --target …` 会卡在 `aws-lc-sys` 的构建脚本上，它要目标平台的 C 编译器），只有发布工作流编译 Linux / macOS。动到平台门控、依赖或工作流后，在临时分支上跑「试运行版」：触发分支改成它、`release` 作业加 `draft: true`，判定原样——先验「版本号没变 → 跳过」这条首次运行必经的路；要验完整的编译 / 发布链路，再把判定里的 `if [ "$now" = "$before" ]` 改成 `if false`。跑完删分支与草稿（草稿不产生 tag）。CI 的构建带 `--locked`：改了 `Cargo.toml` 的依赖，`Cargo.lock` 要一起提交。
 - **前端冒烟**：起 mock（13901）和指向它的 dev（`CIRRUS_API_TARGET=http://127.0.0.1:13901`，5173），跑 `npm --prefix frontend run verify`（puppeteer-core 驱动本机 Chrome/Edge，约 2.5 分钟，任一项失败退出码非 0）。除基本界面外有十二节回归，各在独立的隐身上下文里跑，多数把接口拦截成假数据 / 可控延迟：`verify-regressions.mjs`（选择云端文件夹、侧栏固定项高亮、传输进度、叠放弹窗的 Esc 与底层快捷键、上传后自动刷新、排序菜单（两级 + 类型；自带一棵小树应答，不碰共用样本目录）、图片页与回收站页、账号管理、远程访问设置、操作进度弹窗（接口拦截成可控延迟 + 一棵会随删除缩减的假树；负向断言——请求数不增长、Esc 关不掉、取消后立刻关窗——都经变异验证）、`verify-regressions-remote.mjs`（远程会话隐藏本机入口、账号会话受限形态）。**UI 改版后要把探针对一遍**——探针靠界面文案定位控件，改版后不报错、只是空转。
@@ -247,3 +248,4 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
 - 玻璃模糊度 / 透明度是设置页的两个旋钮：`settings.apply()` 写 `--app-blur`、`--app-glass-alpha`、`--app-glass-strong-alpha`、`--app-glass-split`；`.cirrus-glass*` 一律用变量。
 - 账号状态由 `auth.refresh(true)` 静默刷新（10 分钟 / 回到窗口 / 进设置页）。
 - **前端自更新**（`composables/useAppUpdate.ts`）：注册走 `virtual:pwa-register`（`vite.config.ts` 里 `injectRegister: null`、`registerType: 'autoUpdate'`），加载时 / 每 15 分钟 / 重新可见与获得焦点时 `registration.update()`。新 SW 激活（`onNeedReload`；不给这个回调时插件默认无条件 `location.reload()`）后只在安全时机重载：dialogs 栈顶没有弹窗（同步页的本地弹窗不算）、右键菜单没开、焦点不在输入控件、没有进行中的传输、没有在途 API 请求，且距最近一次 keydown / pointerdown / pointerup / paste 满 3 秒（点「确定」后的请求、回车提交的重命名不能被打断）；页面在后台时没有进行中的传输和在途请求就重载。不安全就挂起，由 store 变化、可见性 / 焦点变化和一次性定时器补判断，不做高频轮询；重载前在 sessionStorage 留标记，30 秒冷却防重载循环。dev 下没有 SW。
+- **类型闸门**（`frontend/scripts/check-types.mjs`，`build` 与 `verify` 的第一步；单独跑 `npm --prefix frontend run check:types`）：逐行正则查 `src/` 的 `.ts` / `.vue`（生成物除外），禁五种绕过类型系统的写法——显式 `any`、裸 `object`、`as unknown as`、`@ts-ignore` 一族、非空断言 `x!.y`；有违规逐条打印「路径:行号  规则名  行内容」、非零退出。没有豁免注释机制，真躲不开先在汇报里说明。它只认代码骨架（注释、字符串、`.vue` 的 HTML 注释与普通属性值不算）：JS 注释里随口提 `@ts-ignore` 也会被拦（指令只活在注释里，分不清是否生效，一律算）；扫到文件末尾还停在注释里（字符串 / 文案里碰巧出现的 `<!--` 或 `/*`）按「未闭合注释」报，不让后面的内容悄悄免检。已知漏报 / 误报面在脚本头部（模板字符串里的 `${…}` 不查、`let el!: T` 不报等）。它是行级正则不是编译器：**改脚本后必须做变异自测**（五种规则各制造一处违规、不该报的形态各一处，确认后再还原）——出过块注释里的空行让注释状态丢掉，自测全过却没覆盖到这个形态。

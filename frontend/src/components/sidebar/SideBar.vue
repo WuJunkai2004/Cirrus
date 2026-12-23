@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import type { Component } from 'vue'
 import { ArrowLeftRight, Cloud, FolderSync, Images, Settings, Trash2, User } from 'lucide-vue-next'
 import { useAuthStore } from '../../stores/auth'
 import { useSessionStore } from '../../stores/session'
@@ -13,7 +14,7 @@ const settings = useSettingsStore()
 const tabs = useTabsStore()
 
 /** 导航项 = 页面种类；点一下顶替当前标签页。账号会话按权限隐藏（同步 / 设置 / 回收站） */
-const allItems: Array<{ key: TabKind; label: string; icon: unknown }> = [
+const allItems: Array<{ key: TabKind; label: string; icon: Component }> = [
   { key: 'files', label: '个人云', icon: Cloud },
   { key: 'gallery', label: '图片', icon: Images },
   { key: 'transfer', label: '传输', icon: ArrowLeftRight },

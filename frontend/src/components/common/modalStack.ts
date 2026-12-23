@@ -1,8 +1,8 @@
 /** 打开中的弹窗栈：Esc 只关最上面一层（判定逻辑只有这一份，入口统一在 GlassModal） */
-const stack: object[] = []
+const stack: symbol[] = []
 
 /** 弹窗打开时入栈；返回幂等的出栈函数 */
-export function pushModal(entry: object): () => void {
+export function pushModal(entry: symbol): () => void {
   stack.push(entry)
   let done = false
   return () => {
@@ -14,7 +14,7 @@ export function pushModal(entry: object): () => void {
 }
 
 /** 该弹窗是否是最上面一层（没有比它更晚打开的弹窗） */
-export function isTopModal(entry: object): boolean {
+export function isTopModal(entry: symbol): boolean {
   return stack[stack.length - 1] === entry
 }
 

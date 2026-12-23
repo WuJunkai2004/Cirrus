@@ -25,7 +25,9 @@ interface WorkerScope {
   onmessage: ((ev: MessageEvent<HashWorkerIn>) => void) | null
 }
 
-const scope = self as unknown as WorkerScope
+// 此文件跑在 Worker 线程，self 实际是 Worker 的全局作用域；项目带着 DOM 库，TS 把 self 推成
+// Window，只是它的 postMessage / onmessage 结构上恰好满足 WorkerScope，直接赋值即可、无需断言。
+const scope: WorkerScope = self
 
 /** WASM 实例按 Worker 惰性建一个，文件之间 init() 复用；建失败就都按「无哈希」走原路径 */
 let hasherPromise: Promise<IHasher> | null = null

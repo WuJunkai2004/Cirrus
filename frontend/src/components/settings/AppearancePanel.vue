@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Component } from 'vue'
 import { Moon, Palette, Monitor, Sun } from 'lucide-vue-next'
 import { useSettingsStore, type ThemeMode } from '../../stores/settings'
 import { useToastStore } from '../../stores/toast'
@@ -9,7 +10,7 @@ import SettingsRow from './SettingsRow.vue'
 const settings = useSettingsStore()
 const toast = useToastStore()
 
-const themeOptions: Array<{ key: ThemeMode; label: string; icon: unknown }> = [
+const themeOptions: Array<{ key: ThemeMode; label: string; icon: Component }> = [
   { key: 'auto', label: '跟随系统', icon: Monitor },
   { key: 'light', label: '浅色', icon: Sun },
   { key: 'dark', label: '深色', icon: Moon },

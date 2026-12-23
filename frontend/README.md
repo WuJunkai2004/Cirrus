@@ -8,7 +8,8 @@ Vue 3 + TypeScript + Vite + Tailwind CSS v4 + daisyUI 5 + vite-plugin-pwa 的 PW
 npm install
 
 npm run dev          # Vite dev server（5173），/api 代理到 127.0.0.1:13900
-npm run build        # vue-tsc 类型检查 + vite build → dist/
+npm run build        # 类型闸门 + vue-tsc 类型检查 + vite build → dist/
+npm run check:types  # 类型严格化闸门（build 与 verify 的第一步，见根 AGENTS.md「类型闸门」）
 npm run mock         # 无真实后端时用：mock API @ 127.0.0.1:13901
 #   窗口 2（Git Bash）：
 #   CIRRUS_API_TARGET=http://127.0.0.1:13901 npm run dev
