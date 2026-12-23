@@ -103,24 +103,34 @@ impl SyncSchedule {
     }
 }
 
-/// 任务定义（HTTP 请求体；`sync-tasks.toml` 里按字段平铺持久化）。
+/// 任务定义（`POST /api/sync/tasks` 的请求体；`PUT /api/sync/tasks/{id}` 整份替换，
+/// 可省略的字段省略即取缺省值；`sync-tasks.toml` 里按字段平铺持久化）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SyncTaskDef {
+    /// 任务名；省略或为空时按来源文件夹名生成。
     #[serde(default)]
     pub name: String,
     pub direction: SyncDirection,
+    /// 本机文件夹；不能为空。
     #[serde(default)]
     pub local_dir: String,
+    /// 云端文件夹；不能为空。
     #[serde(default)]
     pub cloud_dir: String,
+    /// 连子目录一起同步；缺省 true。
     #[serde(default = "default_true")]
     pub recursive: bool,
+    /// 镜像删除：删掉目标端里来源端没有的条目，目标端不能是根。只有手动运行会删，
+    /// 定时与监控触发的运行永不删除。缺省 false。
     #[serde(default)]
     pub delete: bool,
+    /// 不同步的相对路径模式（如 `*.tmp`）。
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// 计划配置；缺省手动。
     #[serde(default = "default_schedule")]
     pub schedule: SyncScheduleDto,
+    /// 监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。
     #[serde(default)]
     pub watch: bool,
 }

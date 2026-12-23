@@ -207,6 +207,7 @@ pub async fn mkdir(
 pub struct RenameDto {
     pub source: String,
     pub target_name: String,
+    /// 新名字已被别的文件占用时放行；涉及目录的冲突照旧报错。缺省 false。
     #[serde(default)]
     pub force: bool,
 }
@@ -316,6 +317,7 @@ pub async fn move_entries(
 pub struct CopyDto {
     pub sources: Vec<String>,
     pub target_dir: String,
+    /// 目标目录里已有同名文件时放行；涉及目录的冲突照旧报错。缺省 false。
     #[serde(default)]
     pub allow_file_conflict: bool,
 }
@@ -369,6 +371,7 @@ pub async fn copy(
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct DeleteDto {
     pub path: String,
+    /// 目录连同内容一并移入回收站；缺省 false。
     #[serde(default)]
     pub recursive: bool,
 }

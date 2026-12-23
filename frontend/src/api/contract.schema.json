@@ -217,6 +217,7 @@
       "properties": {
         "allow_file_conflict": {
           "default": false,
+          "description": "目标目录里已有同名文件时放行；涉及目录的冲突照旧报错。缺省 false。",
           "type": "boolean"
         },
         "sources": {
@@ -256,6 +257,7 @@
         },
         "recursive": {
           "default": false,
+          "description": "目录连同内容一并移入回收站；缺省 false。",
           "type": "boolean"
         }
       },
@@ -282,6 +284,7 @@
     "EndpointDto": {
       "properties": {
         "path": {
+          "description": "本机目录或云端目录的路径（按 `type`）。",
           "type": "string"
         },
         "type": {
@@ -882,10 +885,11 @@
       "type": "object"
     },
     "RemoteSettingsDto": {
-      "description": "`PUT /api/system/remote` 的请求体。\n\n`password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。\n两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。",
+      "description": "`PUT /api/system/remote` 的请求体。**整份替换**：省略 `enabled` 就是关闭、省略\n白名单就是清空，所以要改就四项一起发。\n\n`password` 是例外：省略 / null / 空串 = 不改密码；非空 = 设置新密码。\n两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。",
       "properties": {
         "allowed_hosts": {
           "default": [],
+          "description": "允许连接的域名（经反向代理 / 穿透时用，请求的 Host 必须在表里）。",
           "items": {
             "type": "string"
           },
@@ -893,6 +897,7 @@
         },
         "allowed_ips": {
           "default": [],
+          "description": "允许连接的来源：单个 IP 地址或 CIDR（如 `192.168.1.0/24`）。",
           "items": {
             "type": "string"
           },
@@ -900,10 +905,12 @@
         },
         "enabled": {
           "default": false,
+          "description": "允许远程连接；开启要求已设置密码且白名单非空。",
           "type": "boolean"
         },
         "password": {
           "default": null,
+          "description": "新密码；省略 / null / 空串 = 不改。",
           "type": [
             "string",
             "null"
@@ -948,6 +955,7 @@
       "properties": {
         "force": {
           "default": false,
+          "description": "新名字已被别的文件占用时放行；涉及目录的冲突照旧报错。缺省 false。",
           "type": "boolean"
         },
         "source": {
@@ -1078,17 +1086,21 @@
       "type": "object"
     },
     "SyncOptionsDto": {
+      "description": "同步选项（`SyncPlanDto.options`），全部可省略。",
       "properties": {
         "delete": {
           "default": false,
+          "description": "删除目标端里来源端没有的条目；缺省 false。",
           "type": "boolean"
         },
         "dry_run": {
           "default": false,
+          "description": "执行这份计划时只列出动作、不实际传输；缺省 false。",
           "type": "boolean"
         },
         "exclude": {
           "default": [],
+          "description": "不同步的相对路径模式（如 `*.tmp`）。",
           "items": {
             "type": "string"
           },
@@ -1096,6 +1108,7 @@
         },
         "jobs": {
           "default": null,
+          "description": "同时传输的文件数（1 ~ 32）；省略按 32，启用 `verify` 时固定为 1。",
           "minimum": 0,
           "type": [
             "integer",
@@ -1104,10 +1117,12 @@
         },
         "recursive": {
           "default": false,
+          "description": "连子目录一起同步；缺省 false。",
           "type": "boolean"
         },
         "verify": {
           "default": false,
+          "description": "比对并修复目标端的文件内容，仅支持本地 → 云端；缺省 false。",
           "type": "boolean"
         }
       },
@@ -1462,14 +1477,16 @@
       ]
     },
     "SyncTaskDef": {
-      "description": "任务定义（HTTP 请求体；`sync-tasks.toml` 里按字段平铺持久化）。",
+      "description": "任务定义（`POST /api/sync/tasks` 的请求体；`PUT /api/sync/tasks/{id}` 整份替换，\n可省略的字段省略即取缺省值；`sync-tasks.toml` 里按字段平铺持久化）。",
       "properties": {
         "cloud_dir": {
           "default": "",
+          "description": "云端文件夹；不能为空。",
           "type": "string"
         },
         "delete": {
           "default": false,
+          "description": "镜像删除：删掉目标端里来源端没有的条目，目标端不能是根。只有手动运行会删，\n定时与监控触发的运行永不删除。缺省 false。",
           "type": "boolean"
         },
         "direction": {
@@ -1477,6 +1494,7 @@
         },
         "exclude": {
           "default": [],
+          "description": "不同步的相对路径模式（如 `*.tmp`）。",
           "items": {
             "type": "string"
           },
@@ -1484,24 +1502,29 @@
         },
         "local_dir": {
           "default": "",
+          "description": "本机文件夹；不能为空。",
           "type": "string"
         },
         "name": {
           "default": "",
+          "description": "任务名；省略或为空时按来源文件夹名生成。",
           "type": "string"
         },
         "recursive": {
           "default": true,
+          "description": "连子目录一起同步；缺省 true。",
           "type": "boolean"
         },
         "schedule": {
           "$ref": "#/$defs/SyncScheduleDto",
           "default": {
             "type": "manual"
-          }
+          },
+          "description": "计划配置；缺省手动。"
         },
         "watch": {
           "default": false,
+          "description": "监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。",
           "type": "boolean"
         }
       },

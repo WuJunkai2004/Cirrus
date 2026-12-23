@@ -113,6 +113,9 @@ export interface CancelResult {
 export type CancelStatus = 'cancelled' | 'removed'
 
 export interface CopyDto {
+  /**
+   * 目标目录里已有同名文件时放行；涉及目录的冲突照旧报错。缺省 false。
+   */
   allow_file_conflict?: boolean
   sources: string[]
   target_dir: string
@@ -127,6 +130,9 @@ export interface CreateDownloadDto {
 
 export interface DeleteDto {
   path: string
+  /**
+   * 目录连同内容一并移入回收站；缺省 false。
+   */
   recursive?: boolean
 }
 
@@ -141,6 +147,9 @@ export interface DownloadLink {
 }
 
 export interface EndpointDto {
+  /**
+   * 本机目录或云端目录的路径（按 `type`）。
+   */
   path: string
   type: EndpointKindDto
 }
@@ -469,15 +478,28 @@ export interface RecycleMutationResult {
 }
 
 /**
- * `PUT /api/system/remote` 的请求体。
+ * `PUT /api/system/remote` 的请求体。**整份替换**：省略 `enabled` 就是关闭、省略
+ * 白名单就是清空，所以要改就四项一起发。
  *
- * `password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
+ * `password` 是例外：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
  * 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
  */
 export interface RemoteSettingsDto {
+  /**
+   * 允许连接的域名（经反向代理 / 穿透时用，请求的 Host 必须在表里）。
+   */
   allowed_hosts?: string[]
+  /**
+   * 允许连接的来源：单个 IP 地址或 CIDR（如 `192.168.1.0/24`）。
+   */
   allowed_ips?: string[]
+  /**
+   * 允许远程连接；开启要求已设置密码且白名单非空。
+   */
   enabled?: boolean
+  /**
+   * 新密码；省略 / null / 空串 = 不改。
+   */
   password?: string | null
 }
 
@@ -493,6 +515,9 @@ export interface RemoteStatus {
 }
 
 export interface RenameDto {
+  /**
+   * 新名字已被别的文件占用时放行；涉及目录的冲突照旧报错。缺省 false。
+   */
   force?: boolean
   source: string
   target_name: string
@@ -549,12 +574,33 @@ export interface SyncExecuteDto {
   plan_id: string
 }
 
+/**
+ * 同步选项（`SyncPlanDto.options`），全部可省略。
+ */
 export interface SyncOptionsDto {
+  /**
+   * 删除目标端里来源端没有的条目；缺省 false。
+   */
   delete?: boolean
+  /**
+   * 执行这份计划时只列出动作、不实际传输；缺省 false。
+   */
   dry_run?: boolean
+  /**
+   * 不同步的相对路径模式（如 `*.tmp`）。
+   */
   exclude?: string[]
+  /**
+   * 同时传输的文件数（1 ~ 32）；省略按 32，启用 `verify` 时固定为 1。
+   */
   jobs?: number | null
+  /**
+   * 连子目录一起同步；缺省 false。
+   */
   recursive?: boolean
+  /**
+   * 比对并修复目标端的文件内容，仅支持本地 → 云端；缺省 false。
+   */
   verify?: boolean
 }
 
@@ -717,17 +763,43 @@ export type SyncScheduleView =
 export type SyncTarget = 'local' | 'cloud'
 
 /**
- * 任务定义（HTTP 请求体；`sync-tasks.toml` 里按字段平铺持久化）。
+ * 任务定义（`POST /api/sync/tasks` 的请求体；`PUT /api/sync/tasks/{id}` 整份替换，
+ * 可省略的字段省略即取缺省值；`sync-tasks.toml` 里按字段平铺持久化）。
  */
 export interface SyncTaskDef {
+  /**
+   * 云端文件夹；不能为空。
+   */
   cloud_dir?: string
+  /**
+   * 镜像删除：删掉目标端里来源端没有的条目，目标端不能是根。只有手动运行会删，
+   * 定时与监控触发的运行永不删除。缺省 false。
+   */
   delete?: boolean
   direction: SyncDirection
+  /**
+   * 不同步的相对路径模式（如 `*.tmp`）。
+   */
   exclude?: string[]
+  /**
+   * 本机文件夹；不能为空。
+   */
   local_dir?: string
+  /**
+   * 任务名；省略或为空时按来源文件夹名生成。
+   */
   name?: string
+  /**
+   * 连子目录一起同步；缺省 true。
+   */
   recursive?: boolean
+  /**
+   * 计划配置；缺省手动。
+   */
   schedule?: SyncScheduleDto
+  /**
+   * 监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。
+   */
   watch?: boolean
 }
 

@@ -32,17 +32,25 @@ pub enum EndpointKindDto {
 pub struct EndpointDto {
     #[serde(rename = "type")]
     pub kind: EndpointKindDto,
+    /// 本机目录或云端目录的路径（按 `type`）。
     pub path: String,
 }
 
+/// 同步选项（`SyncPlanDto.options`），全部可省略。
 #[derive(Deserialize, Default, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SyncOptionsDto {
+    /// 连子目录一起同步；缺省 false。
     pub recursive: bool,
+    /// 不同步的相对路径模式（如 `*.tmp`）。
     pub exclude: Vec<String>,
+    /// 执行这份计划时只列出动作、不实际传输；缺省 false。
     pub dry_run: bool,
+    /// 同时传输的文件数（1 ~ 32）；省略按 32，启用 `verify` 时固定为 1。
     pub jobs: Option<usize>,
+    /// 删除目标端里来源端没有的条目；缺省 false。
     pub delete: bool,
+    /// 比对并修复目标端的文件内容，仅支持本地 → 云端；缺省 false。
     pub verify: bool,
 }
 

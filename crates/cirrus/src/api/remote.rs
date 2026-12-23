@@ -43,16 +43,21 @@ pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<RemoteSta
     Ok(Json(RemoteStatus::from(snapshot.as_ref())))
 }
 
-/// `PUT /api/system/remote` 的请求体。
+/// `PUT /api/system/remote` 的请求体。**整份替换**：省略 `enabled` 就是关闭、省略
+/// 白名单就是清空，所以要改就四项一起发。
 ///
-/// `password` 可省略：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
+/// `password` 是例外：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
 /// 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct RemoteSettingsDto {
+    /// 允许远程连接；开启要求已设置密码且白名单非空。
     pub enabled: bool,
+    /// 允许连接的来源：单个 IP 地址或 CIDR（如 `192.168.1.0/24`）。
     pub allowed_ips: Vec<String>,
+    /// 允许连接的域名（经反向代理 / 穿透时用，请求的 Host 必须在表里）。
     pub allowed_hosts: Vec<String>,
+    /// 新密码；省略 / null / 空串 = 不改。
     pub password: Option<String>,
 }
 
