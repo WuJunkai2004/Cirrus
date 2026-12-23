@@ -84,7 +84,7 @@ npm --prefix frontend run format:check  # Prettier（配置在 frontend/.prettie
 - 子智能体的汇报要如实列出「没做好 / 不确定」的点，主智能体逐条复核；**它对第三方库 / 底层行为的断言要实测核对**。简报里涉及安全 / 生命周期的流程先想清楚「谁在等谁」（触发换绑的请求自己就在被中止的任务里）。
 - **并行的前端子智能体会互相干扰**（任何保存都会让主目录的 dev 热重载，打断浏览器回归）：给每个子智能体开隔离的 git worktree（`git worktree add --detach ../Cirrus-wt-<名字> HEAD`，`frontend/node_modules` 用目录联接指回主仓库），各用独立端口（mock `CIRRUS_MOCK_PORT=13911`、vite `--port 5183 --strictPort`）；交回后把 worktree 的 `git diff --binary` 应用回主目录统一跑完整回归。
 - **并行改 Rust 的子智能体不要共享 `CARGO_TARGET_DIR`**：cargo 的产物哈希不含包的绝对路径，「是否过期」看的是上次编译者记录的那批源文件——A 编完后 B 只要此后没再改文件，就直接跑 A 的二进制（出过：四家各自报的测试数里有一家虚高，clippy 秒级「零警告」是假的、代码其实编不过）。要么各用独立的编译目录，要么每次验收前 `touch crates/cirrus/src/main.rs` 并确认输出里有 `Compiling cirrus`。子智能体报的 cargo 结果只当参考，以主仓库合并后那一次为准。
-- **收尾硬规矩（出过事故）**：`git worktree remove --force` 会顺着目录联接删光主仓库的内容。顺序：① `cmd //c "rmdir <联接绝对路径>"`；② 确认联接已不存在（`[ ! -e <worktree>/<联接路径> ]`，失败就停下来查，不要继续）；③ 才 `git worktree remove`。之后再看主仓库 `frontend/node_modules` 条目数（当前 283，与 `package-lock.json` 在 Windows 上的顶层清单一致）和 `frontend/dist/index.html` 在不在。任何「预期成功却报错」的清理步骤都要停下来查。
+- **收尾硬规矩（出过事故）**：`git worktree remove --force` 会顺着目录联接删光主仓库的内容。顺序：① `cmd //c "rmdir <联接绝对路径>"`；② 确认联接已不存在（`[ ! -e <worktree>/<联接路径> ]`，失败就停下来查，不要继续）；③ 才 `git worktree remove`。之后再看主仓库 `frontend/node_modules` 条目数（当前 290，与 `package-lock.json` 在 Windows 上的顶层清单一致）和 `frontend/dist/index.html` 在不在。任何「预期成功却报错」的清理步骤都要停下来查。
 
 ## 验证与测试
 
