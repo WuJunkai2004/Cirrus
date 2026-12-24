@@ -6,9 +6,8 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::State;
-use axum::routing::post;
-use axum::{Json, Router};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{ApiError, ApiResult};
@@ -18,13 +17,9 @@ use crate::state::AppState;
 /// 对话框互斥锁：不排队，第二个请求 `try_lock` 失败立即返回冲突。
 static DIALOG_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
-pub fn router() -> Router<Arc<AppState>> {
-    Router::new().route("/api/dialog/pick", post(pick))
-}
-
 /// `POST /api/dialog/pick`：`{kind: "files"|"folder", multiple?, dir?, title?}`
 /// → `{paths: [...]}`；取消返回空数组。
-async fn pick(
+pub(crate) async fn pick(
     State(_state): State<Arc<AppState>>,
     Json(dto): Json<PickRequest>,
 ) -> ApiResult<Json<PickResult>> {
@@ -135,14 +130,6 @@ fn find_main_window() -> Option<WindowOwner> {
     }
     .ok()?;
     WindowOwner::from_hwnd(hwnd)
-}
-
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // POST /api/dialog/pick
-    c.request::<PickRequest>("POST /api/dialog/pick");
-    c.response::<PickResult>("POST /api/dialog/pick");
 }
 
 #[cfg(test)]

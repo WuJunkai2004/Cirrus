@@ -176,13 +176,6 @@ pub async fn gallery(
     }))
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/gallery：媒体时间线（GalleryItem / Media 随它嵌套进 $defs，方向沿用根）
-    c.response::<GalleryResult>("GET /api/gallery");
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

@@ -1761,20 +1761,6 @@ async fn run_local_upload(
     Ok(())
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // POST /api/upload：multipart 的两条形态（新前端带 ?task=<id> 与旧前端的
-    // 整批）共用一个响应体
-    c.response::<dto::TaskIdResult>("POST /api/upload");
-    // POST /api/upload/begin
-    c.request::<BeginUploadRequest>("POST /api/upload/begin");
-    c.response::<BeginUploadResult>("POST /api/upload/begin");
-    // POST /api/upload/local
-    c.request::<LocalUploadRequest>("POST /api/upload/local");
-    c.response::<dto::TaskIdResult>("POST /api/upload/local");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

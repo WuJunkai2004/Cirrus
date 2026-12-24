@@ -17,7 +17,7 @@
 // handlers 里的登记桩要被 api::contract 引用（仅测试编译），模块本身保持
 // 对 crate 内可见即可。
 pub(crate) mod handlers;
-mod model;
+pub(crate) mod model;
 mod run;
 mod schedule;
 mod store;
@@ -25,15 +25,9 @@ mod watcher;
 
 use std::sync::Arc;
 
-use axum::Router;
-
 use crate::state::AppState;
 
 /// 进程启动时调用一次（在 `api::router` 组装时）：加载已保存的任务并启动调度。
 pub fn init(state: &Arc<AppState>) {
     store::init(state);
-}
-
-pub fn router() -> Router<Arc<AppState>> {
-    handlers::router()
 }

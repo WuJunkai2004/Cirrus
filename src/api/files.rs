@@ -294,27 +294,3 @@ pub async fn delete(
     state.list_cache.hide(&parent, &[&name]);
     Ok(Json(dto::OkResult { ok: true }))
 }
-
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/files/list：目录列表（FileItem / ItemKind 随它嵌套进 $defs，方向沿用根）
-    c.response::<FileListResult>("GET /api/files/list");
-    // GET /api/files/download：下载直链
-    c.response::<DownloadLink>("GET /api/files/download");
-    // POST /api/files/mkdir
-    c.request::<PathRequest>("POST /api/files/mkdir");
-    c.response::<dto::OkResult>("POST /api/files/mkdir");
-    // POST /api/files/rename
-    c.request::<RenameRequest>("POST /api/files/rename");
-    c.response::<dto::OkResult>("POST /api/files/rename");
-    // POST /api/files/move
-    c.request::<MoveRequest>("POST /api/files/move");
-    c.response::<dto::OkResult>("POST /api/files/move");
-    // POST /api/files/copy
-    c.request::<CopyRequest>("POST /api/files/copy");
-    c.response::<dto::OkResult>("POST /api/files/copy");
-    // POST /api/files/delete
-    c.request::<DeleteRequest>("POST /api/files/delete");
-    c.response::<dto::OkResult>("POST /api/files/delete");
-}

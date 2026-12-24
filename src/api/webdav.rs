@@ -106,16 +106,6 @@ fn status(state: &AppState) -> WebdavStatus {
     }
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/system/webdav：服务开关的当前状态
-    c.response::<WebdavStatus>("GET /api/system/webdav");
-    // PUT /api/system/webdav：请求体只有 enabled，且可省略
-    c.request::<WebdavSettingsRequest>("PUT /api/system/webdav");
-    c.response::<WebdavStatus>("PUT /api/system/webdav");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

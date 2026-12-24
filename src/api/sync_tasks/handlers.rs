@@ -10,9 +10,8 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Path as AxumPath, State};
-use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -37,15 +36,6 @@ pub struct SyncTaskList {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct SyncTaskViewResult {
     pub task: SyncTaskView,
-}
-
-pub fn router() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/sync/tasks", get(list).post(create))
-        .route("/api/sync/tasks/{id}", put(update).delete(remove))
-        .route("/api/sync/tasks/{id}/run", post(run_now))
-        .route("/api/sync/tasks/{id}/preview", post(preview))
-        .route("/api/sync/tasks/{id}/execute", post(execute))
 }
 
 fn runtime() -> ApiResult<&'static Runtime> {
@@ -164,28 +154,6 @@ pub async fn execute(
     Ok(Json(TaskIdResult {
         task_id: transfer.id.to_string(),
     }))
-}
-
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/sync/tasks：全部任务视图
-    c.response::<SyncTaskList>("GET /api/sync/tasks");
-    // POST /api/sync/tasks：新建任务（校验失败 400）
-    c.request::<SyncTaskDef>("POST /api/sync/tasks");
-    c.response::<SyncTaskViewResult>("POST /api/sync/tasks");
-    // PUT /api/sync/tasks/{id}：替换定义
-    c.request::<SyncTaskDef>("PUT /api/sync/tasks/{id}");
-    c.response::<SyncTaskViewResult>("PUT /api/sync/tasks/{id}");
-    // DELETE /api/sync/tasks/{id}：删除任务
-    c.response::<OkResult>("DELETE /api/sync/tasks/{id}");
-    // POST /api/sync/tasks/{id}/run：立即手动运行一次
-    c.response::<TaskIdResult>("POST /api/sync/tasks/{id}/run");
-    // POST /api/sync/tasks/{id}/preview：只读扫描（复用一次性同步的 SyncPlan）
-    c.response::<SyncPlan>("POST /api/sync/tasks/{id}/preview");
-    // POST /api/sync/tasks/{id}/execute：执行已预览的计划
-    c.request::<ExecuteRequest>("POST /api/sync/tasks/{id}/execute");
-    c.response::<TaskIdResult>("POST /api/sync/tasks/{id}/execute");
 }
 
 #[cfg(test)]

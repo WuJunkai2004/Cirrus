@@ -24,7 +24,6 @@ use std::collections::{BTreeMap, HashSet};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 
-use super::sync_tasks::handlers as sync_tasks_handlers;
 use crate::schema::base as dto;
 
 /// 一个类型在契约里的出现方向。
@@ -223,22 +222,10 @@ impl Contract {
 pub(crate) fn collect() -> Contract {
     let mut c = Contract::default();
     // schema::base 的共用形态：ErrorBody 不按路由登记（任何接口都可能回错误体，
-    // build 里记成顶层的 x-cirrus-error）。带路由的登记都跟着各自的 handler 模块走。
+    // build 里记成顶层的 x-cirrus-error）。
     c.error_body::<dto::ErrorBody>();
-    super::files::collect_contract(&mut c);
-    super::gallery::collect_contract(&mut c);
-    super::auth::collect_contract(&mut c);
-    super::accounts::collect_contract(&mut c);
-    super::remote::collect_contract(&mut c);
-    super::webdav::collect_contract(&mut c);
-    super::sync::collect_contract(&mut c);
-    super::upload::collect_contract(&mut c);
-    super::downloads::collect_contract(&mut c);
-    super::dialog::collect_contract(&mut c);
-    super::transfers::collect_contract(&mut c);
-    super::recycle::collect_contract(&mut c);
-    super::system::collect_contract(&mut c);
-    sync_tasks_handlers::collect_contract(&mut c);
+    // 路由 → 请求 / 响应类型的登记全部来自 `api::routes` 的单一来源声明。
+    super::routes::collect_contract(&mut c);
     c
 }
 

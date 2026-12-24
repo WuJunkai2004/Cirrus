@@ -205,81 +205,22 @@ pub enum Access {
     LocalOnly,
 }
 
-/// 路由需要的访问类别（纯函数，表与 `api/mod.rs::router` 的注册清单一一对应）。
+/// 路由需要的访问类别（纯函数）。
+///
+/// 访问级别表由 `api::routes` 的 [`routes!`](crate::api::routes) 声明与
+/// `api/mod.rs::router` 的注册清单**同源生成**（`crate::api::routes::lookup`），
+/// 不再单独维护一份表——曾经「router 加了路由、这张表忘了加」会导致访问级别
+/// 静默走 fail closed（新路由对账号一律 403）。
 ///
 /// - 非 `/api` 路径是页面与静态资源（含 SPA 回退），登录会话即可；
 /// - `/dav` 在闸门入口已让路（WebDAV 只认自己的账号密码），到不了这里；
 /// - 方法按注册口径判：`get` 路由的 `HEAD` 与 `GET` 同类；没注册的方法组合
 ///   一律 [`Access::Owner`]（本就 405，fail closed 不影响正确性）。
 pub fn required_access(method: &Method, path: &str) -> Access {
-    let read = matches!(*method, Method::GET | Method::HEAD);
-    let post = *method == Method::POST;
-    let put = *method == Method::PUT;
-    let delete = *method == Method::DELETE;
     if !path.starts_with("/api/") {
         return Access::Web;
     }
-    match path {
-        // 认证：查看状态人人可做；改身份的动作只有主人能做。
-        "/api/auth/status" if read => Access::Web,
-        "/api/auth/login" | "/api/auth/logout" if post => Access::Owner,
-        // 文件浏览与目录操作：新建目录归上传档（不碰已有内容，配合上传侧的
-        // 覆盖闸，只有 web-upload 的账号传不了已存在的名字）；改名 / 移动 /
-        // 复制 / 删除要删除权限。取下载直链是只读动作，与列目录同级。
-        "/api/files/list" | "/api/files/download" if read => Access::Web,
-        "/api/files/mkdir" if post => Access::Upload,
-        "/api/files/rename" | "/api/files/move" | "/api/files/copy" | "/api/files/delete"
-            if post =>
-        {
-            Access::Delete
-        }
-        // 回收站（账号的根不是 `/` 时在 access_denial 再拒一次）。
-        "/api/recycle" if read => Access::Delete,
-        "/api/recycle/restore" | "/api/recycle/delete" if post => Access::Delete,
-        // 下载：创建与产物读取 / 移除是浏览侧动作。
-        "/api/downloads" if post => Access::Web,
-        "/api/downloads/local" | "/api/upload/local" | "/api/dialog/pick" | "/api/system/open"
-            if post =>
-        {
-            Access::LocalOnly
-        }
-        // 浏览器上传（先登记清单再流式发数据，两步同一档）。
-        "/api/upload" | "/api/upload/begin" if post => Access::Upload,
-        // 传输任务与事件流。
-        "/api/transfers" if read => Access::Web,
-        "/api/events" if read => Access::Web,
-        // 同步：一次性执行与任务管理都是主人专属。
-        "/api/sync/plan" | "/api/sync/execute" if post => Access::Owner,
-        "/api/sync/tasks" if read || post => Access::Owner,
-        // 媒体。
-        "/api/preview" | "/api/thumb" | "/api/gallery" if read => Access::Web,
-        // 系统信息与设置（含远程访问、WebDAV 服务、账号管理）。
-        "/api/system/info" if read => Access::Owner,
-        "/api/system/settings" | "/api/system/remote" | "/api/system/webdav" if read || put => {
-            Access::Owner
-        }
-        "/api/system/quit" | "/api/system/clear-cache" if post => Access::Owner,
-        "/api/system/accounts" if read || post => Access::Owner,
-        // 动态段（`/api/downloads/local` 等固定路径已在上面先匹配）。
-        _ if path.starts_with("/api/downloads/") => {
-            if read || delete {
-                Access::Web
-            } else {
-                Access::Owner
-            }
-        }
-        _ if path.starts_with("/api/transfers/") => {
-            if delete {
-                Access::Web
-            } else {
-                Access::Owner
-            }
-        }
-        _ if path.starts_with("/api/sync/tasks/") => Access::Owner,
-        _ if path.starts_with("/api/system/accounts/") => Access::Owner,
-        // 未知的 /api 路径一律按主人专属（fail closed）。
-        _ => Access::Owner,
-    }
+    crate::api::routes::lookup(method, path)
 }
 
 /// 账号会话被拒时统一返回的业务码与提示。

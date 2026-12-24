@@ -913,19 +913,6 @@ async fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // POST /api/downloads：登记待下发的任务（GET /api/downloads/{id} 是文件流，不登记）
-    c.request::<CreateDownloadRequest>("POST /api/downloads");
-    c.response::<dto::TaskIdResult>("POST /api/downloads");
-    // DELETE /api/downloads/{id}：取消并移除
-    c.response::<dto::OkResult>("DELETE /api/downloads/{id}");
-    // POST /api/downloads/local：下载到本机文件夹
-    c.request::<LocalDownloadRequest>("POST /api/downloads/local");
-    c.response::<dto::TaskIdResult>("POST /api/downloads/local");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

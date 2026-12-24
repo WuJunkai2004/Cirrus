@@ -152,17 +152,6 @@ fn to_endpoint(dto: &EndpointRequest) -> Result<SyncEndpoint, ApiError> {
     }
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // POST /api/sync/plan：扫描差异并生成计划
-    c.request::<SyncPlanRequest>("POST /api/sync/plan");
-    c.response::<SyncPlan>("POST /api/sync/plan");
-    // POST /api/sync/execute：后台执行已生成的计划
-    c.request::<SyncExecuteRequest>("POST /api/sync/execute");
-    c.response::<TaskIdResult>("POST /api/sync/execute");
-}
-
 #[cfg(test)]
 mod tests {
     use cloud139::sync::ChangeKind;

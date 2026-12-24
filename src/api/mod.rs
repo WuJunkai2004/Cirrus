@@ -14,6 +14,7 @@ pub mod gallery;
 pub mod media;
 pub mod recycle;
 pub mod remote;
+pub mod routes;
 pub mod sync;
 pub mod sync_tasks;
 pub mod system;
@@ -28,7 +29,7 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post, put};
+use axum::routing::any;
 use rust_embed::RustEmbed;
 use tower_http::trace::TraceLayer;
 
@@ -44,58 +45,11 @@ struct Assets;
 
 pub fn router(state: Arc<AppState>) -> Router {
     sync_tasks::init(&state);
-    Router::new()
-        .route("/api/auth/status", get(auth::status))
-        .route("/api/auth/login", post(auth::login))
-        .route("/api/auth/logout", post(auth::logout))
-        .route("/api/files/list", get(files::list))
-        .route("/api/files/download", get(files::download))
-        .route("/api/files/mkdir", post(files::mkdir))
-        .route("/api/files/rename", post(files::rename))
-        .route("/api/files/move", post(files::move_entries))
-        .route("/api/files/copy", post(files::copy))
-        .route("/api/files/delete", post(files::delete))
-        .route("/api/recycle", get(recycle::list))
-        .route("/api/recycle/restore", post(recycle::restore))
-        .route("/api/recycle/delete", post(recycle::delete))
-        .route("/api/downloads", post(downloads::create))
-        .route(
-            "/api/downloads/{id}",
-            get(downloads::serve).delete(downloads::remove),
-        )
-        .route("/api/upload", post(upload::multipart))
-        .route("/api/upload/begin", post(upload::begin))
-        .route("/api/upload/local", post(upload::local))
-        .route("/api/transfers", get(transfers::list))
-        .route("/api/transfers/{id}", delete(transfers::cancel))
-        .route("/api/events", get(events::sse))
-        .route("/api/downloads/local", post(downloads::local))
-        .route("/api/sync/plan", post(sync::plan))
-        .route("/api/sync/execute", post(sync::execute))
-        .route("/api/preview", get(media::preview))
-        .route("/api/thumb", get(media::thumb))
-        .route("/api/gallery", get(gallery::gallery))
-        .route("/api/system/info", get(system::info))
-        .route(
-            "/api/system/settings",
-            get(system::settings).put(system::update_settings),
-        )
-        .route("/api/system/open", post(system::open))
-        .route("/api/system/quit", post(system::quit))
-        .route("/api/system/clear-cache", post(system::clear_cache))
-        .route("/api/system/remote", get(remote::get).put(remote::put))
-        .route("/api/system/webdav", get(webdav::get).put(webdav::put))
-        .route(
-            "/api/system/accounts",
-            get(accounts::list).post(accounts::create),
-        )
-        .route(
-            "/api/system/accounts/{id}",
-            put(accounts::update).delete(accounts::delete),
-        )
+    // 全部 /api 路由由 `routes!` 单一来源生成（router + 访问级别 + 契约）。
+    routes::build(Router::new())
         // WebDAV 挂在主服务的 `/dav` 路径下：路由永远注册，开关在运行时看
         // `state.webdav` 是否有服务快照（关闭时 `/dav` 一律 404）。
-        // （`crate::webdav` 是 WebDAV 服务模块，与上面的 `webdav` API 模块同
+        // （`crate::webdav` 是 WebDAV 服务模块，与 `api::webdav`（设置接口）同
         // 名不同物。）
         // `/dav/`（带尾斜杠）通配路由不收（实测 matchit 0.8 不回溯到
         // `{*path}`），必须显式注册，否则 OPTIONS /dav/ 这类请求会掉进
@@ -103,9 +57,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/dav", any(crate::webdav::serve))
         .route("/dav/", any(crate::webdav::serve))
         .route("/dav/{*path}", any(crate::webdav::serve))
-        // 各功能模块自带的状态在这里初始化（`router` 只在启动时调用一次）。
-        .merge(dialog::router())
-        .merge(sync_tasks::router())
         .fallback(fallback)
         // 请求来源校验（防 DNS 重绑定 / CSRF）：挂在 TraceLayer 之内。
         .layer(axum::middleware::from_fn_with_state(

@@ -106,19 +106,6 @@ pub async fn delete(
     }))
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/recycle：一页回收站条目（RecycleItem 随它嵌套进 $defs，方向沿用根）
-    c.response::<RecycleList>("GET /api/recycle");
-    // POST /api/recycle/restore、POST /api/recycle/delete：同步完成的批量操作
-    c.response::<RecycleMutationResult>("POST /api/recycle/restore");
-    c.response::<RecycleMutationResult>("POST /api/recycle/delete");
-    // POST /api/recycle/restore、POST /api/recycle/delete 的请求体
-    c.request::<RecycleIdsRequest>("POST /api/recycle/restore");
-    c.request::<RecycleIdsRequest>("POST /api/recycle/delete");
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

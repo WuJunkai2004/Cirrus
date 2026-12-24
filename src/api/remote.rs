@@ -150,16 +150,6 @@ fn sanitize_list(
     Ok(cleaned)
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/system/remote：当前设置（GET 与 PUT 的响应同形）
-    c.response::<RemoteStatus>("GET /api/system/remote");
-    // PUT /api/system/remote：请求体所有字段都可省略
-    c.request::<RemoteSettingsRequest>("PUT /api/system/remote");
-    c.response::<RemoteStatus>("PUT /api/system/remote");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

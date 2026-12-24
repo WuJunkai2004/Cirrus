@@ -105,23 +105,6 @@ pub async fn clear_cache(State(state): State<Arc<AppState>>) -> ApiResult<Json<d
     Ok(Json(dto::OkResult { ok: true }))
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/system/info
-    c.response::<SystemInfo>("GET /api/system/info");
-    // GET /api/system/settings（响应两个字段恒在）
-    c.response::<SystemSettings>("GET /api/system/settings");
-    // PUT /api/system/settings（请求体两个字段都可省略）
-    c.response::<SystemSettings>("PUT /api/system/settings");
-    c.request::<SystemSettingsRequest>("PUT /api/system/settings");
-    // POST /api/system/open
-    c.response::<OpenResult>("POST /api/system/open");
-    // POST /api/system/quit、POST /api/system/clear-cache
-    c.response::<dto::OkResult>("POST /api/system/quit");
-    c.response::<dto::OkResult>("POST /api/system/clear-cache");
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

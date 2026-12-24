@@ -95,18 +95,6 @@ fn extract_authorization(raw: &str) -> String {
     raw.to_string()
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/auth/status（SessionInfo / SessionKind 随它嵌套进 $defs，方向沿用根）
-    c.response::<AuthStatus>("GET /api/auth/status");
-    // POST /api/auth/login
-    c.request::<LoginRequest>("POST /api/auth/login");
-    c.response::<LoginResult>("POST /api/auth/login");
-    // POST /api/auth/logout
-    c.response::<dto::OkResult>("POST /api/auth/logout");
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};

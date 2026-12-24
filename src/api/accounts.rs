@@ -324,21 +324,6 @@ fn normalize_root(raw: &str) -> Result<String, ApiError> {
     Ok(format!("/{}", segments.join("/")))
 }
 
-/// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
-#[cfg(test)]
-pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/system/accounts：全部账号（AccountView 随列表嵌套进 $defs，方向沿用根）
-    c.response::<AccountList>("GET /api/system/accounts");
-    // POST /api/system/accounts：新建
-    c.request::<AccountRequest>("POST /api/system/accounts");
-    c.response::<AccountView>("POST /api/system/accounts");
-    // PUT /api/system/accounts/{id}：更新（省略的字段不改）
-    c.request::<AccountRequest>("PUT /api/system/accounts/{id}");
-    c.response::<AccountView>("PUT /api/system/accounts/{id}");
-    // DELETE /api/system/accounts/{id}
-    c.response::<dto::OkResult>("DELETE /api/system/accounts/{id}");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
