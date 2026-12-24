@@ -82,9 +82,9 @@ const pins = usePinsStore()
 const session = useSessionStore()
 
 /** 删除类写操作（重命名 / 删除 / 剪切 / 复制 / 粘贴 / 内部拖拽）：没有 web-delete 的账号会话入口全部隐藏 */
-const canDelete = computed(() => session.can('web-delete'))
+const canDelete = computed(() => session.can('delete'))
 /** 上传类写操作（新建文件夹 / 浏览器上传）：没有 web-upload 的账号会话全部隐藏 */
-const canUpload = computed(() => session.can('web-upload'))
+const canUpload = computed(() => session.can('write'))
 
 // ---------- 数据加载（stale-while-revalidate：有缓存瞬间上屏，后台刷新） ----------
 const entries = ref<FileItem[]>([])

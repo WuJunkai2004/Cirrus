@@ -71,7 +71,12 @@ impl DavService {
             .map(|account| {
                 (
                     account.id.clone(),
-                    handler_for(state, &account.root, !account.dav_writable()),
+                    handler_for(
+                        state,
+                        &account.root,
+                        !account.dav_writable(),
+                        &account.permissions,
+                    ),
                 )
             })
             .collect();
@@ -216,11 +221,17 @@ fn destination_is_root(headers: &HeaderMap) -> bool {
 }
 
 /// 为一个账号构建 dav 处理器：`root` 是它的可见根目录（`/` = 整个云盘），
-/// `read_only` 为真时只挂浏览与下载所需的方法集。请求路径与 `Destination`
-/// 都按 [`PREFIX`] 解析（文件系统收到的是去掉前缀后的路径）。
-fn handler_for(state: &Arc<AppState>, root: &str, read_only: bool) -> DavHandler {
+/// `read_only` 为真时只挂浏览与下载所需的方法集，`perms` 决定覆盖改 / 删除的
+/// 细分级别（见 [`fs::filesystem`]）。请求路径与 `Destination` 都按 [`PREFIX`]
+/// 解析（文件系统收到的是去掉前缀后的路径）。
+fn handler_for(
+    state: &Arc<AppState>,
+    root: &str,
+    read_only: bool,
+    perms: &[crate::config::Permission],
+) -> DavHandler {
     let mut builder = DavHandler::builder()
-        .filesystem(fs::filesystem(Arc::clone(state), root))
+        .filesystem(fs::filesystem(Arc::clone(state), root, perms))
         .locksystem(FakeLs::new()) // Windows 映射网络盘需要 LOCK / UNLOCK 有处安放
         .strip_prefix(PREFIX)
         .autoindex(false)
@@ -388,9 +399,9 @@ mod tests {
             password_hash: password_hash.into(),
             root: "/".into(),
             permissions: if read_only {
-                vec![Permission::DavRead]
+                vec![Permission::Read]
             } else {
-                vec![Permission::DavRead, Permission::DavWrite]
+                vec![Permission::Read, Permission::Write]
             },
         }
     }

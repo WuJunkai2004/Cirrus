@@ -6,8 +6,8 @@
 // 账号会话模拟（用于验证受限的远程形态）：设 CIRRUS_MOCK_SESSION=account 后，
 // /api/auth/status 的 session 变成账号形态（名字 / 根文件夹 / 权限可用
 // CIRRUS_MOCK_SESSION_NAME / CIRRUS_MOCK_SESSION_ROOT / CIRRUS_MOCK_SESSION_PERMS
-// 覆盖），并且模拟后端对该账号的拒绝：新建文件夹要 web-upload，改名 / 移动 / 复制 /
-// 删除 / 回收站要 web-delete（回收站还要求根为全盘），没有 web-delete 的账号上传
+// 覆盖），并且模拟后端对该账号的拒绝：新建文件夹 / 上传要「写」，改名 / 移动 / 复制
+// 要「覆盖改」，删除 / 回收站要「删除」（回收站还要求根为全盘），没有「覆盖改」的账号上传
 // 已存在的名字整请求 403，系统 / 同步 / 登录接口一律拒绝、根文件夹之外的路径一律 403。
 // 不设这些变量时行为与从前完全一样。
 //
@@ -325,14 +325,22 @@ let loggedIn = true
 const account = 'mock_user@139.com'
 
 // ---------- 账号（内存状态）：全局的「名字 + 密码 + 根文件夹 + 一组权限」 ----------
-// 权限按此顺序输出；隐含链（照后端契约）：web-delete ⇒ web-upload ⇒ web，dav-write ⇒ dav-read。
-// web-manage 是兼容别名（⇒ web-delete）：旧配置里可能还带着，可识别、可回显（排最后），不再有独立语义
-const PERMISSION_ORDER = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-delete', 'web-manage']
+// 四级权限，按此顺序输出；隐含链（照后端契约）：删除 ⇒ 覆盖改 ⇒ 写 ⇒ 读。
+// 旧名（dav-read / dav-write / web / web-upload / web-delete / web-manage）读入时折算，
+// 与后端配置迁移一致。
+const PERMISSION_ORDER = ['read', 'write', 'overwrite', 'delete']
+const PERMISSION_ALIASES = {
+  'dav-read': 'read',
+  web: 'read',
+  'web-upload': 'write',
+  'dav-write': 'delete',
+  'web-delete': 'delete',
+  'web-manage': 'delete',
+}
 const IMPLIED_PERMISSIONS = {
-  'dav-write': 'dav-read',
-  'web-upload': 'web',
-  'web-delete': 'web-upload',
-  'web-manage': 'web-delete',
+  write: 'read',
+  overwrite: 'write',
+  delete: 'overwrite',
 }
 const MAX_ACCOUNTS = 64
 const accounts = []
@@ -349,7 +357,7 @@ const webdav = { enabled: false }
 function webdavStatus() {
   return { enabled: webdav.enabled }
 }
-const hasDavAccount = () => accounts.some((a) => a.permissions.includes('dav-read'))
+const hasDavAccount = () => accounts.some((a) => a.permissions.includes('read'))
 
 /** 账号响应体：不回传密码，只给 password_set */
 function accountView(a) {
@@ -386,13 +394,14 @@ function normalizeRoot(raw) {
   return { root: segments.length ? `/${segments.join('/')}` : '/' }
 }
 
-/** 权限：去重、补齐隐含项、按固定顺序输出；空集合与不认识的名字都是错误 */
+/** 权限：去重、补齐隐含项、按固定顺序输出；空集合与不认识的名字都是错误（旧名折算成四级） */
 function normalizePermissions(raw) {
   if (!Array.isArray(raw)) return { error: '权限无效' }
   const set = new Set()
   for (const item of raw) {
-    if (!PERMISSION_ORDER.includes(item)) return { error: '包含未知权限' }
-    set.add(item)
+    const canonical = PERMISSION_ALIASES[item] ?? (PERMISSION_ORDER.includes(item) ? item : undefined)
+    if (!canonical) return { error: '包含未知权限' }
+    set.add(canonical)
   }
   if (!set.size) return { error: '至少选择一项权限' }
   for (;;) {
@@ -432,15 +441,15 @@ const SESSION_ROOT = (() => {
   return segments.length ? `/${segments.join('/')}` : '/'
 })()
 const SESSION_PERMS = expandPerms(
-  (process.env.CIRRUS_MOCK_SESSION_PERMS ?? 'web,web-upload')
+  (process.env.CIRRUS_MOCK_SESSION_PERMS ?? 'read')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
 )
 
-/** 生效权限要含全部隐含项（照后端：web-delete ⇒ web-upload ⇒ web）：环境变量只写叶子也展开 */
+/** 生效权限要含全部隐含项（照后端：删除 ⇒ 覆盖改 ⇒ 写 ⇒ 读）：环境变量只写叶子也展开；旧名先折算 */
 function expandPerms(list) {
-  const set = new Set(list)
+  const set = new Set(list.map((p) => PERMISSION_ALIASES[p] ?? p))
   for (;;) {
     let grew = false
     for (const [perm, implied] of Object.entries(IMPLIED_PERMISSIONS)) {
@@ -840,25 +849,28 @@ const server = createServer(async (req, res) => {
     if (isPost && ['/api/upload/local', '/api/downloads/local', '/api/dialog/pick', '/api/system/open'].includes(p)) {
       return { status: 403, code: 'local_only', message: '仅本机可用' }
     }
-    // 权限（照后端归类）：新建文件夹要 web-upload；改名 / 移动 / 复制 / 删除要 web-delete；
-    // 回收站要 web-delete 且根为全盘（回收站条目没有路径，没法按根过滤）
-    if (isPost && p === '/api/files/mkdir' && !perms.includes('web-upload')) {
+    // 权限（照后端四级归类）：新建文件夹 / 上传新文件要「写」；改名 / 移动 / 复制
+    // 要「覆盖改」；删除 / 回收站要「删除」（回收站还要求根为全盘）
+    if (isPost && p === '/api/files/mkdir' && !perms.includes('write')) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
     if (
       isPost &&
-      ['/api/files/rename', '/api/files/move', '/api/files/copy', '/api/files/delete'].includes(p) &&
-      !perms.includes('web-delete')
+      ['/api/files/rename', '/api/files/move', '/api/files/copy'].includes(p) &&
+      !perms.includes('overwrite')
     ) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
-    if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('web-delete'))) {
+    if (isPost && p === '/api/files/delete' && !perms.includes('delete')) {
+      return { status: 403, code: 'forbidden', message: '账号没有此权限' }
+    }
+    if (p.startsWith('/api/recycle') && (SESSION_ROOT !== '/' || !perms.includes('delete'))) {
       return { status: 403, code: 'forbidden', message: '账号没有此权限' }
     }
     if (isPost && p === '/api/upload/begin') {
-      // 上传登记（照 src/api/upload.rs::begin）：要 web-upload；目标目录与每个
-      // 文件的子路径都要落在根文件夹内；没有 web-delete 的账号落点已有同名条目就拒
-      if (!perms.includes('web-upload')) {
+      // 上传登记（照 src/service/upload.rs::begin）：要「写」；目标目录与每个
+      // 文件的子路径都要落在根文件夹内；没有「覆盖改」的账号落点已有同名条目就拒
+      if (!perms.includes('write')) {
         return { status: 403, code: 'forbidden', message: '账号没有此权限' }
       }
       const body = await readJson()
@@ -870,7 +882,7 @@ const server = createServer(async (req, res) => {
       if (files.some((f) => !safeUploadSubPath(String(f?.name ?? '')))) {
         return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
       }
-      if (!perms.includes('web-delete')) {
+      if (!perms.includes('overwrite')) {
         for (const f of files) {
           const full = resolvePathScope(`${target}/${f.name}`)
           const existing = dirs.get(parentOf(full))?.get(baseName(full))
@@ -883,7 +895,7 @@ const server = createServer(async (req, res) => {
       return null
     }
     if (isPost && p === '/api/upload') {
-      if (!perms.includes('web-upload')) {
+      if (!perms.includes('write')) {
         return { status: 403, code: 'forbidden', message: '账号没有此权限' }
       }
       // multipart 也要过根限定（照 src/api/upload.rs）：path 字段（目标
@@ -905,8 +917,8 @@ const server = createServer(async (req, res) => {
         }
         return baseName(decoded.replace(/\\/g, '/'))
       }
-      // 没有 web-delete 的账号只允许上传目标位置不存在的名字（防篡改：不能顶掉已有条目）
-      if (!perms.includes('web-delete')) {
+      // 没有「覆盖改」的账号只允许上传目标位置不存在的名字（防篡改：不能顶掉已有条目）
+      if (!perms.includes('overwrite')) {
         for (const m of text.matchAll(/filename="([^"]*)"/g)) {
           const raw = m[1]
           if (!raw || !safeSubPath(raw)) continue // 空字段后端当普通文本忽略；形状不合法交给下面的子路径检查
@@ -1433,7 +1445,7 @@ const server = createServer(async (req, res) => {
     }
 
     // ---------- webdav ----------
-    // 设置接口只剩 enabled；开启的前提是至少一个账号带 WebDAV 权限（dav-read）
+    // 设置接口只剩 enabled；开启的前提是至少一个账号带任何权限（四级统一后凡有任一权限都能登 WebDAV）
     if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())
     if (p === '/api/system/webdav' && req.method === 'POST') {
       const body = await readJson()
@@ -1454,7 +1466,7 @@ const server = createServer(async (req, res) => {
       if (v.error) return bad(res, 400, v.error)
       const r = normalizeRoot(body.root ?? '/')
       if (r.error) return bad(res, 400, r.error)
-      const perms = normalizePermissions(body.permissions ?? ['dav-read'])
+      const perms = normalizePermissions(body.permissions ?? ['read'])
       if (perms.error) return bad(res, 400, perms.error)
       const made = {
         id: freshAccountId(),
@@ -1489,8 +1501,8 @@ const server = createServer(async (req, res) => {
         // 服务开启时，改完之后仍要至少一个 WebDAV 账号
         if (
           webdav.enabled &&
-          !perms.permissions.includes('dav-read') &&
-          !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
+          !perms.permissions.includes('read') &&
+          !accounts.some((a) => a.id !== made.id && a.permissions.includes('read'))
         ) {
           return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
         }
@@ -1510,8 +1522,8 @@ const server = createServer(async (req, res) => {
       // 服务开启时至少保留一个 WebDAV 账号；没开时允许删到 0 个
       if (
         webdav.enabled &&
-        made.permissions.includes('dav-read') &&
-        !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
+        made.permissions.includes('read') &&
+        !accounts.some((a) => a.id !== made.id && a.permissions.includes('read'))
       ) {
         return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
       }

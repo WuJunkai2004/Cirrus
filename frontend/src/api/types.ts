@@ -25,5 +25,5 @@ export type RemoteSetRequest = Required<Omit<RemoteSettingsRequest, 'password'>>
  */
 export type SyncTaskDefInput = Required<Pick<SyncTaskDef, 'direction' | 'local_dir' | 'cloud_dir'>> & SyncTaskDef
 
-/** 全部权限，按展示顺序：WebDAV 两项在前，网页三项在后（web-manage 兼容别名不展示） */
-export const PERMISSIONS: readonly Permission[] = ['dav-read', 'dav-write', 'web', 'web-upload', 'web-delete']
+/** 全部权限，按展示顺序：读 → 写 → 覆盖改 → 删除（隐含链：删除 ⇒ 覆盖改 ⇒ 写 ⇒ 读） */
+export const PERMISSIONS: readonly Permission[] = ['read', 'write', 'overwrite', 'delete']

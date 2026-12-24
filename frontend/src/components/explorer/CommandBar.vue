@@ -42,9 +42,9 @@ const props = defineProps<{
 const session = useSessionStore()
 
 /** 删除类写操作（剪切 / 复制 / 粘贴 / 重命名 / 删除）：没有 web-delete 的账号会话整组隐藏 */
-const canDelete = computed(() => session.can('web-delete'))
+const canDelete = computed(() => session.can('delete'))
 /** 上传类写操作（新建文件夹 / 上传文件 / 上传文件夹）：没有 web-upload 的账号会话隐藏 */
-const canUpload = computed(() => session.can('web-upload'))
+const canUpload = computed(() => session.can('write'))
 /** 「新建」下拉的内容（文件夹 = 上传；上传文件 / 文件夹 = 上传 + 非远程会话） */
 const hasNew = computed(() => canUpload.value)
 

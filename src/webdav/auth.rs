@@ -392,8 +392,8 @@ mod tests {
             password_hash: password_hash.into(),
             root: "/".into(),
             permissions: vec![
-                crate::config::Permission::DavRead,
-                crate::config::Permission::DavWrite,
+                crate::config::Permission::Read,
+                crate::config::Permission::Write,
             ],
         }
     }
@@ -816,32 +816,29 @@ mod tests {
         assert!(phc.starts_with("$argon2id$"), "意外的前缀：{phc}");
     }
 
-    /// 一个账号都没有、或没有一个带 WebDAV 权限的账号 → 拒绝构建（Basic 认证是唯一的防线）。
+    /// 一个账号都没有、或只有一个没有任何权限的账号 → 拒绝构建（Basic 认证是唯一的防线）。
     #[test]
     fn new_rejects_no_dav_accounts() {
         assert!(AuthState::new(&[]).is_err());
-        let web_only = Account {
-            permissions: vec![
-                crate::config::Permission::Web,
-                crate::config::Permission::WebUpload,
-            ],
-            ..test_user("u1234567", "webonly", sample_hash())
+        let no_perm = Account {
+            permissions: vec![],
+            ..test_user("u1234567", "nobody", sample_hash())
         };
-        assert!(AuthState::new(&[web_only]).is_err());
+        assert!(AuthState::new(&[no_perm]).is_err());
     }
 
-    /// 只有网页权限的账号登不了 `/dav`：凭据对也 401（当它不存在）。
+    /// 没有任何权限的账号登不了 `/dav`：凭据对也 401（当它不存在）。
     #[tokio::test]
-    async fn web_only_account_cannot_authenticate_on_dav() {
-        let web_only = Account {
-            permissions: vec![crate::config::Permission::Web],
-            ..test_user("u0000001", "webonly", sample_hash())
+    async fn no_permission_account_cannot_authenticate_on_dav() {
+        let no_perm = Account {
+            permissions: vec![],
+            ..test_user("u0000001", "nobody", sample_hash())
         };
-        let state = AuthState::new(&[test_user("u1234567", "user", sample_hash()), web_only])
+        let state = AuthState::new(&[test_user("u1234567", "user", sample_hash()), no_perm])
             .expect("AuthState");
         let response = state
             .verify_basic(
-                Some(&basic("webonly", "secret")),
+                Some(&basic("nobody", "secret")),
                 IpAddr::from([127, 0, 0, 1]),
             )
             .await

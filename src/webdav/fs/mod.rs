@@ -21,6 +21,7 @@ use dav_server::fs::{
 };
 use uuid::Uuid;
 
+use crate::config::Permission;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::util;
@@ -32,11 +33,35 @@ use meta::{ItemMeta, remote_path_of};
 ///
 /// `root` 是这个文件系统的可见根目录（云端路径，`/` 表示整个云盘）：
 /// 子用户看到的 `/` 就是它，拼出的任何云端路径都到不了它之上。
-pub fn filesystem(state: Arc<AppState>, root: &str) -> Box<dyn GuardedFileSystem<()>> {
+/// `perms` 是账号的四级权限：方法集已按「读 / 写」二分（只读账号拿不到写方法），
+/// 这里再按「覆盖改 / 删除」细分——改名 / 移动 / 复制要「覆盖改」，删除要「删除」。
+pub fn filesystem(
+    state: Arc<AppState>,
+    root: &str,
+    perms: &[Permission],
+) -> Box<dyn GuardedFileSystem<()>> {
     Box::new(CloudFs {
         state,
         root: root.to_string(),
+        levels: Levels::of(perms),
     })
+}
+
+/// 写操作细分所需的级别（读 / 写已经由方法集二分，这里只管覆盖改与删除）。
+#[derive(Clone, Copy)]
+pub(super) struct Levels {
+    overwrite: bool,
+    delete: bool,
+}
+
+impl Levels {
+    fn of(perms: &[Permission]) -> Self {
+        let has = |need: Permission| perms.iter().any(|p| p.implies(need));
+        Self {
+            overwrite: has(Permission::Overwrite),
+            delete: has(Permission::Delete),
+        }
+    }
 }
 
 /// 把根目录前缀与 WebDAV 相对路径拼成云端路径（纯函数）。
@@ -66,6 +91,8 @@ pub struct CloudFs {
     pub(super) state: Arc<AppState>,
     /// 可见根目录（云端路径，`/` 表示整个云盘）。
     pub(super) root: String,
+    /// 覆盖改 / 删除的层级（读 / 写已由方法集二分）。
+    pub(super) levels: Levels,
 }
 
 impl CloudFs {
@@ -95,6 +122,10 @@ impl CloudFs {
     async fn remove_entry(&self, path: &DavPath) -> Result<(), FsError> {
         let remote = self.remote_of(path);
         if remote == "/" {
+            return Err(FsError::Forbidden);
+        }
+        // 删除要「删除」级（四级里最高一级）。
+        if !self.levels.delete {
             return Err(FsError::Forbidden);
         }
         let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
@@ -403,6 +434,10 @@ impl DavFileSystem for CloudFs {
             if source == "/" || target == "/" {
                 return Err(FsError::Forbidden);
             }
+            // 改名 / 移动要「覆盖改」级。
+            if !self.levels.overwrite {
+                return Err(FsError::Forbidden);
+            }
             let from_parent = util::parent_of(&source).unwrap_or_else(|| "/".to_string());
             let to_parent = util::parent_of(&target).unwrap_or_else(|| "/".to_string());
             // dav-server 在 Overwrite: T 时已先删目标，这里不会遇到同名目录冲突；
@@ -468,6 +503,10 @@ impl DavFileSystem for CloudFs {
             let source = self.remote_of(from);
             let target = self.remote_of(to);
             if source == "/" || target == "/" {
+                return Err(FsError::Forbidden);
+            }
+            // 复制 = 覆盖改（往目标目录写新条目）级。
+            if !self.levels.overwrite {
                 return Err(FsError::Forbidden);
             }
             // dav-server 对目录 COPY 自己递归（create_dir + 逐个文件 copy），

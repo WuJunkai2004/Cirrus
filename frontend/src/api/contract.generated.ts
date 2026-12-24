@@ -392,9 +392,19 @@ export interface PathRequest {
 }
 
 /**
- * 账号权限。配置与接口里都写成 kebab-case 字符串（`dav-read`、`web-upload` 等）。
+ * 账号权限。统一四级，隐含链：删除 ⇒ 覆盖改 ⇒ 写 ⇒ 读（只表达相邻一级，
+ * 跨级判定用 [`Permission::implies`]）。网页会话与 WebDAV 共用这一套四级：
+ * 拥有某级即在两处都拥有对应能力，可见范围都限定在账号的 `root` 内。
+ *
+ * 旧配置（`dav-read` / `dav-write` / `web` / `web-upload` / `web-delete` /
+ * `web-manage`）读入时按各变体上的 `alias` 折算：
+ * - `dav-read`、`web` → 读；
+ * - `web-upload` → 写；
+ * - `dav-write`、`web-delete`、`web-manage` → 删除（含覆盖改，与旧的“读写 WebDAV
+ *   含删除”“网页删除含上传”一致）。`dav-write` 折算到删除，旧 WebDAV 读写账号的
+ *   删除能力不丢；`web-manage` 是兼容别名，同样折到删除。
  */
-export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-delete' | 'web-manage'
+export type Permission = 'read' | 'write' | 'overwrite' | 'delete'
 
 /**
  * `POST /api/dialog/pick` 的请求体。

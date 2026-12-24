@@ -454,7 +454,7 @@ mod tests {
     #[tokio::test]
     async fn gallery_root_is_pinned_to_account_scope() {
         use crate::config::Permission;
-        let scoped = crate::guard::account_session_for_test("/相册", &[Permission::Web]).await;
+        let scoped = crate::guard::account_session_for_test("/相册", &[Permission::Read]).await;
         // 没带起点：从账号的根开始，而不是整盘 `/`。
         assert_eq!(gallery_root(&scoped, None).unwrap(), "/相册");
         // 根内的起点放行（不报错），但起点仍强制收敛到账号的根。
@@ -466,7 +466,7 @@ mod tests {
         }
         // 根为 `/` 的账号同样按会话收敛（简报口径：账号会话一律忽略请求
         // 起点，从 `session.root()` 开始遍历）。
-        let full = crate::guard::account_session_for_test("/", &[Permission::Web]).await;
+        let full = crate::guard::account_session_for_test("/", &[Permission::Read]).await;
         assert_eq!(gallery_root(&full, None).unwrap(), "/");
         assert_eq!(gallery_root(&full, Some("/手机图片")).unwrap(), "/");
     }

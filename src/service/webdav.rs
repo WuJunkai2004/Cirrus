@@ -120,11 +120,12 @@ mod tests {
 
     #[test]
     fn builds_valid_settings() {
-        let next = build_settings(&dto(true), &[account(&[Permission::DavRead])]).unwrap();
+        let next = build_settings(&dto(true), &[account(&[Permission::Read])]).unwrap();
         assert!(next.enabled);
     }
 
-    /// 不变量：开启服务 ⇒ 至少一个带 WebDAV 权限的账号（只有网页权限的不算）。
+    /// 不变量：开启服务 ⇒ 至少一个带任何权限的账号（四级统一后凡有任一权限都可登
+    /// WebDAV；空权限账号不算）。
     #[test]
     fn rejects_enable_without_dav_accounts() {
         let err = build_settings(&dto(true), &[]).unwrap_err();
@@ -133,14 +134,14 @@ mod tests {
             "实际消息：{}",
             err.message
         );
-        let web_only = account(&[Permission::Web, Permission::WebUpload]);
-        assert!(build_settings(&dto(true), std::slice::from_ref(&web_only)).is_err());
+        let no_perm = account(&[]);
+        assert!(build_settings(&dto(true), std::slice::from_ref(&no_perm)).is_err());
     }
 
     /// 账号的权限表没补齐隐含项（手改的配置）也算带 WebDAV 权限。
     #[test]
     fn allows_enable_with_unclosed_dav_permission() {
-        let next = build_settings(&dto(true), &[account(&[Permission::DavWrite])]).unwrap();
+        let next = build_settings(&dto(true), &[account(&[Permission::Write])]).unwrap();
         assert!(next.enabled);
     }
 

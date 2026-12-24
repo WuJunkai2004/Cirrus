@@ -16,7 +16,7 @@ const name = ref(props.req.account?.name ?? '')
 const password = ref('')
 const root = ref(props.req.account?.root ?? '/')
 /** 本地编辑的权限，随「保存」一起提交；新建默认只给 WebDAV 读 */
-const permissions = ref<Permission[]>(props.req.account ? [...props.req.account.permissions] : ['dav-read'])
+const permissions = ref<Permission[]>(props.req.account ? [...props.req.account.permissions] : ['read'])
 
 /** 打开「选择云端文件夹」，叠在本对话框上面；选定后填回根文件夹 */
 function pickRoot() {

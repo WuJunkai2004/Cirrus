@@ -12,7 +12,7 @@
 //! ```ignore
 //! routes! {
 //!     "/api/files/list" {
-//!         GET => files::list, access: Web, res: crate::schema::files::FileListResult;
+//!         GET => files::list, access: Read, res: crate::schema::files::FileListResult;
 //!     }
 //!     "/api/system/settings" {
 //!         GET => system::settings, access: Owner, res: crate::schema::system::SystemSettings;
@@ -158,7 +158,7 @@ fn path_matches(template: &str, path: &str) -> bool {
 routes! {
     // ---- 认证 ----
     "/api/auth/status" {
-        GET => auth::status, access: Web, res: crate::schema::auth::AuthStatus;
+        GET => auth::status, access: Read, res: crate::schema::auth::AuthStatus;
     }
     "/api/auth/login" {
         POST => auth::login, access: Owner,
@@ -169,25 +169,25 @@ routes! {
     }
     // ---- 文件浏览与目录操作 ----
     "/api/files/list" {
-        GET => files::list, access: Web, res: crate::schema::files::FileListResult;
+        GET => files::list, access: Read, res: crate::schema::files::FileListResult;
     }
     "/api/files/download" {
-        GET => files::download, access: Web, res: crate::schema::files::DownloadLink;
+        GET => files::download, access: Read, res: crate::schema::files::DownloadLink;
     }
     "/api/files/mkdir" {
-        POST => files::mkdir, access: Upload,
+        POST => files::mkdir, access: Write,
             req: crate::schema::files::PathRequest, res: crate::schema::base::OkResult;
     }
     "/api/files/rename" {
-        POST => files::rename, access: Delete,
+        POST => files::rename, access: Overwrite,
             req: crate::schema::files::RenameRequest, res: crate::schema::base::OkResult;
     }
     "/api/files/move" {
-        POST => files::move_entries, access: Delete,
+        POST => files::move_entries, access: Overwrite,
             req: crate::schema::files::MoveRequest, res: crate::schema::base::OkResult;
     }
     "/api/files/copy" {
-        POST => files::copy, access: Delete,
+        POST => files::copy, access: Overwrite,
             req: crate::schema::files::CopyRequest, res: crate::schema::base::OkResult;
     }
     "/api/files/delete" {
@@ -208,7 +208,7 @@ routes! {
     }
     // ---- 下载（浏览器保存）----
     "/api/downloads" {
-        POST => downloads::create, access: Web,
+        POST => downloads::create, access: Read,
             req: crate::schema::downloads::CreateDownloadRequest, res: crate::schema::base::TaskIdResult;
     }
     "/api/downloads/local" {
@@ -216,18 +216,18 @@ routes! {
             req: crate::schema::downloads::LocalDownloadRequest, res: crate::schema::base::TaskIdResult;
     }
     "/api/downloads/{id}" {
-        GET => downloads::serve, access: Web;
+        GET => downloads::serve, access: Read;
     }
     "/api/downloads/cancel" {
-        POST => downloads::remove, access: Web,
+        POST => downloads::remove, access: Read,
             req: crate::schema::base::IdRequest, res: crate::schema::base::OkResult;
     }
     // ---- 上传 ----
     "/api/upload" {
-        POST => upload::multipart, access: Upload, res: crate::schema::base::TaskIdResult;
+        POST => upload::multipart, access: Write, res: crate::schema::base::TaskIdResult;
     }
     "/api/upload/begin" {
-        POST => upload::begin, access: Upload,
+        POST => upload::begin, access: Write,
             req: crate::schema::upload::BeginUploadRequest, res: crate::schema::upload::BeginUploadResult;
     }
     "/api/upload/local" {
@@ -236,14 +236,14 @@ routes! {
     }
     // ---- 传输任务与事件流 ----
     "/api/transfers" {
-        GET => transfers::list, access: Web, res: crate::schema::transfers::TransferList;
+        GET => transfers::list, access: Read, res: crate::schema::transfers::TransferList;
     }
     "/api/transfers/cancel" {
-        POST => transfers::cancel, access: Web,
+        POST => transfers::cancel, access: Read,
             req: crate::schema::base::IdRequest, res: crate::schema::transfers::CancelResult;
     }
     "/api/events" {
-        GET => events::sse, access: Web, res: crate::transfer::TransferView;
+        GET => events::sse, access: Read, res: crate::transfer::TransferView;
     }
     // ---- 同步（一次性预览 → 执行）----
     "/api/sync/plan" {
@@ -256,13 +256,13 @@ routes! {
     }
     // ---- 媒体 ----
     "/api/preview" {
-        GET => media::preview, access: Web;
+        GET => media::preview, access: Read;
     }
     "/api/thumb" {
-        GET => media::thumb, access: Web;
+        GET => media::thumb, access: Read;
     }
     "/api/gallery" {
-        GET => gallery::gallery, access: Web, res: crate::schema::gallery::GalleryResult;
+        GET => gallery::gallery, access: Read, res: crate::schema::gallery::GalleryResult;
     }
     // ---- 系统 ----
     "/api/system/info" {

@@ -52,10 +52,14 @@ const eventValidator = validatorOf(eventRoute.type)
 // ---------- 起三个临时 mock ----------
 const INSTANCES = [
   { port: BASE_PORT, env: {}, label: '普通实例' },
-  { port: BASE_PORT + 1, env: { CIRRUS_MOCK_SESSION: 'account' }, label: '账号（访问 + 上传）' },
+  {
+    port: BASE_PORT + 1,
+    env: { CIRRUS_MOCK_SESSION: 'account', CIRRUS_MOCK_SESSION_PERMS: 'read,write' },
+    label: '账号（访问 + 上传）',
+  },
   {
     port: BASE_PORT + 2,
-    env: { CIRRUS_MOCK_SESSION: 'account', CIRRUS_MOCK_SESSION_PERMS: 'web,web-upload,web-delete' },
+    env: { CIRRUS_MOCK_SESSION: 'account', CIRRUS_MOCK_SESSION_PERMS: 'read,write,overwrite,delete' },
     label: '账号（带删除）',
   },
 ]
@@ -240,7 +244,7 @@ await probe(PLAIN, 'POST', '/api/system/accounts', {
   name: 'probe',
   password: 'pw',
   root: '/',
-  permissions: ['dav-read', 'web'],
+  permissions: ['read', 'write'],
 })
 const accounts = await call(PLAIN, 'GET', '/api/system/accounts')
 const accId = accounts.json?.accounts?.[0]?.id

@@ -184,7 +184,9 @@ fn validate_name(
 
 /// 解析权限字符串数组（纯函数）：逐个匹配 kebab-case 名，空数组或含未知项都
 /// 拒绝；通过后经 [`config::normalize_permissions`] 去重、补齐隐含项、按固定
-/// 顺序排列。
+/// 顺序排列。新名是四级 `read` / `write` / `overwrite` / `delete`；兼容旧名
+/// （`dav-read` / `dav-write` / `web` / `web-upload` / `web-delete` / `web-manage`），
+/// 折算规则与配置读入一致。
 fn parse_permissions(raw: &[String]) -> Result<Vec<Permission>, ApiError> {
     if raw.is_empty() {
         return Err(ApiError::bad_request("至少选择一项权限"));
@@ -192,12 +194,10 @@ fn parse_permissions(raw: &[String]) -> Result<Vec<Permission>, ApiError> {
     let mut parsed = Vec::with_capacity(raw.len());
     for name in raw {
         let permission = match name.as_str() {
-            "dav-read" => Permission::DavRead,
-            "dav-write" => Permission::DavWrite,
-            "web" => Permission::Web,
-            "web-upload" => Permission::WebUpload,
-            "web-delete" => Permission::WebDelete,
-            "web-manage" => Permission::WebManage,
+            "read" | "dav-read" | "web" => Permission::Read,
+            "write" | "web-upload" => Permission::Write,
+            "overwrite" => Permission::Overwrite,
+            "delete" | "dav-write" | "web-delete" | "web-manage" => Permission::Delete,
             _ => return Err(ApiError::bad_request("包含未知权限")),
         };
         parsed.push(permission);
@@ -222,8 +222,8 @@ fn build_new_account(
         root: normalize_root(dto.root.as_deref().unwrap_or("/"))?,
         permissions: match &dto.permissions {
             Some(raw) => parse_permissions(raw)?,
-            // 缺省：只读 WebDAV。
-            None => vec![Permission::DavRead],
+            // 缺省：只读。
+            None => vec![Permission::Read],
         },
     })
 }
@@ -342,7 +342,7 @@ mod tests {
 
     // ---------- 新建 ----------
 
-    /// 新建的缺省值：`root` = `/`、权限 = `["dav-read"]`、id 是 8 位小写字母数字；
+    /// 新建的缺省值：`root` = `/`、权限 = `["read"]`、id 是 8 位小写字母数字；
     /// 显式给权限与根文件夹时归一化、补齐隐含项并按固定顺序排列。
     #[test]
     fn create_applies_defaults() {
@@ -350,7 +350,7 @@ mod tests {
             build_new_account(&dto(Some("alice"), Some("secret")), &[], "$argon2id$h").unwrap();
         assert_eq!(created.name, "alice");
         assert_eq!(created.root, "/");
-        assert_eq!(created.permissions, [Permission::DavRead]);
+        assert_eq!(created.permissions, [Permission::Read]);
         assert_eq!(created.password_hash, "$argon2id$h");
         assert_eq!(created.id.len(), 8);
         assert!(
@@ -359,6 +359,7 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         );
+        // 旧名 web-manage + dav-write 都折算成「删除」，补齐成整条四级。
         let explicit = AccountRequest {
             name: Some("bob".into()),
             password: Some("secret".into()),
@@ -367,23 +368,13 @@ mod tests {
         };
         let created = build_new_account(&explicit, &[], "$argon2id$h").unwrap();
         assert_eq!(created.root, "/相册/旅行");
-        assert_eq!(
-            created.permissions,
-            [
-                Permission::DavRead,
-                Permission::DavWrite,
-                Permission::Web,
-                Permission::WebUpload,
-                Permission::WebDelete,
-                Permission::WebManage
-            ]
-        );
+        assert_eq!(created.permissions, ALL_PERMISSIONS.to_vec());
     }
 
     /// 用户名：空、只含空白、含冒号、与现有账号大小写不敏感重名都拒绝。
     #[test]
     fn create_rejects_invalid_names() {
-        let accounts = [account("id000001", "alice", &[Permission::DavRead])];
+        let accounts = [account("id000001", "alice", &[Permission::Read])];
         for bad in [None, Some(""), Some("   ")] {
             let err = build_new_account(&dto(bad, Some("secret")), &accounts, "h").unwrap_err();
             assert!(
@@ -413,7 +404,7 @@ mod tests {
             );
         }
         // 改名到 admin 同样被拒。
-        let current = account("id000001", "alice", &[Permission::DavRead]);
+        let current = account("id000001", "alice", &[Permission::Read]);
         let accounts = vec![current.clone()];
         let err = build_updated_account(&dto(Some("ADMIN"), None), &current, &accounts, None)
             .unwrap_err();
@@ -428,8 +419,8 @@ mod tests {
     /// 放行；改成大小写不同的变体、别的账号占用它，仍然拒绝。
     #[test]
     fn existing_admin_account_keeps_its_name() {
-        let legacy = account("id000002", "admin", &[Permission::Web]);
-        let other = account("id000003", "bob", &[Permission::Web]);
+        let legacy = account("id000002", "admin", &[Permission::Read]);
+        let other = account("id000003", "bob", &[Permission::Read]);
         let accounts = vec![legacy.clone(), other.clone()];
         let kept = build_updated_account(&dto(Some("admin"), None), &legacy, &accounts, None)
             .expect("已有 admin 账号原样保存应放行");
@@ -458,7 +449,7 @@ mod tests {
                 account(
                     &format!("id{i:06}"),
                     &format!("user{i}"),
-                    &[Permission::DavRead],
+                    &[Permission::Read],
                 )
             })
             .collect();
@@ -488,7 +479,7 @@ mod tests {
             name: "alice".into(),
             password_hash: "$argon2id$old".into(),
             root: "/相册".into(),
-            permissions: vec![Permission::DavRead],
+            permissions: vec![Permission::Read],
         };
         let accounts = vec![current.clone()];
         let updated = build_updated_account(&dto(None, None), &current, &accounts, None).unwrap();
@@ -498,10 +489,10 @@ mod tests {
     /// 更新时与自己的名字大小写不同允许（排除自己）；与别人重名被拒。
     #[test]
     fn update_name_rules() {
-        let current = account("id000001", "alice", &[Permission::DavRead]);
+        let current = account("id000001", "alice", &[Permission::Read]);
         let accounts = vec![
             current.clone(),
-            account("id000002", "bob", &[Permission::Web]),
+            account("id000002", "bob", &[Permission::Read]),
         ];
         let updated =
             build_updated_account(&dto(Some("  Alice "), None), &current, &accounts, None).unwrap();
@@ -514,7 +505,7 @@ mod tests {
     /// 更新时显式给新密码哈希则替换，省略（None）沿用。
     #[test]
     fn update_password_hash_follows_argument() {
-        let current = account("id000001", "alice", &[Permission::DavRead]);
+        let current = account("id000001", "alice", &[Permission::Read]);
         let updated = build_updated_account(
             &dto(None, None),
             &current,
@@ -536,7 +527,7 @@ mod tests {
     /// 按 id 找不到：404「账号不存在」。
     #[test]
     fn unknown_id_is_not_found() {
-        let accounts = [account("id000001", "alice", &[Permission::DavRead])];
+        let accounts = [account("id000001", "alice", &[Permission::Read])];
         let err = find_account(&accounts, "zzzzzzzz").unwrap_err();
         assert_eq!(err.status, StatusCode::NOT_FOUND);
         assert!(err.message.contains("账号不存在"));
@@ -570,7 +561,16 @@ mod tests {
         );
         assert_eq!(
             parse_permissions(&["dav-write".to_string(), "dav-write".to_string()]).unwrap(),
-            [Permission::DavRead, Permission::DavWrite]
+            ALL_PERMISSIONS.to_vec()
+        );
+        // 新四级名同样认。
+        assert_eq!(
+            parse_permissions(&["write".to_string()]).unwrap(),
+            [Permission::Read, Permission::Write]
+        );
+        assert_eq!(
+            parse_permissions(&["overwrite".to_string()]).unwrap(),
+            [Permission::Read, Permission::Write, Permission::Overwrite]
         );
     }
 
@@ -594,7 +594,7 @@ mod tests {
     /// 服务开启时删掉最后一个带 WebDAV 权限的账号被拒；服务关闭时允许删到 0。
     #[test]
     fn delete_last_dav_account_follows_enabled_switch() {
-        let accounts = [account("id000001", "davonly", &[Permission::DavRead])];
+        let accounts = [account("id000001", "davonly", &[Permission::Read])];
         let next = without(&accounts, "id000001");
         let err = ensure_dav_survivor(true, &next).unwrap_err();
         assert!(
@@ -607,31 +607,27 @@ mod tests {
         ensure_dav_survivor(false, &next).unwrap();
     }
 
-    /// 服务开启时把最后一个带 WebDAV 权限的账号改到只剩网页权限被拒；
-    /// 还有别的 WebDAV 账号时允许。
+    /// 服务开启时把最后一个带 WebDAV 权限的账号改到没有任何权限（不再是 WebDAV
+    /// 账号）被拒；还有别的 WebDAV 账号时允许。
     #[test]
     fn demoting_last_dav_account_follows_enabled_switch() {
-        let accounts = [account(
-            "id000001",
-            "alice",
-            &[Permission::DavRead, Permission::Web],
-        )];
+        let accounts = [account("id000001", "alice", &[Permission::Read])];
         let demoted = Account {
-            permissions: vec![Permission::Web],
+            permissions: vec![],
             ..accounts[0].clone()
         };
         assert!(ensure_dav_survivor(true, std::slice::from_ref(&demoted)).is_err());
-        let other = account("id000002", "bob", &[Permission::DavRead]);
+        let other = account("id000002", "bob", &[Permission::Read]);
         assert!(ensure_dav_survivor(true, &[demoted, other]).is_ok());
     }
 
-    /// 服务开启时删掉「只有网页权限」的账号（还留着 WebDAV 账号）允许。
+    /// 服务开启时删掉一个账号（还留着 WebDAV 账号）允许。
     #[test]
     fn delete_web_only_account_is_allowed_while_enabled() {
-        let dav = account("id000001", "davonly", &[Permission::DavRead]);
+        let dav = account("id000001", "davonly", &[Permission::Read]);
         let accounts = [
             dav.clone(),
-            account("id000003", "webonly", &[Permission::Web]),
+            account("id000003", "webonly", &[Permission::Read]),
         ];
         assert!(ensure_dav_survivor(true, &without(&accounts, "id000003")).is_ok());
         assert!(ensure_dav_survivor(true, std::slice::from_ref(&dav)).is_ok());
@@ -643,14 +639,14 @@ mod tests {
     /// 绝不出现 `password_hash`（键名锁死旧 `json!` 形态）。
     #[test]
     fn account_view_hides_password_hash() {
-        let view = AccountView::from(&account("id000001", "alice", &[Permission::DavWrite]));
+        let view = AccountView::from(&account("id000001", "alice", &[Permission::Write]));
         assert_eq!(
             serde_json::to_value(&view).unwrap(),
             json!({
                 "id": "id000001",
                 "name": "alice",
                 "root": "/",
-                "permissions": ["dav-read", "dav-write"],
+                "permissions": ["read", "write"],
                 "password_set": true,
             })
         );
@@ -670,7 +666,7 @@ mod tests {
             accounts: vec![AccountView::from(&account(
                 "id000002",
                 "bob",
-                &[Permission::Web],
+                &[Permission::Read],
             ))],
         };
         assert_eq!(
@@ -680,7 +676,7 @@ mod tests {
                     "id": "id000002",
                     "name": "bob",
                     "root": "/",
-                    "permissions": ["web"],
+                    "permissions": ["read"],
                     "password_set": true,
                 }]
             })

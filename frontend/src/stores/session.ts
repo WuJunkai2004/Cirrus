@@ -45,7 +45,7 @@ export const useSessionStore = defineStore('session', {
         if (kind === 'settings' || kind === 'sync') return false
         // 回收站（还原 / 彻底删除）要删除权限；根文件夹不是 / 的账号没有回收站
         // （回收站条目没有路径，后端没法按根过滤，一律拒绝——不显示入口，免得点开是报错）
-        if (kind === 'recycle') return this.can('web-delete') && !this.scoped
+        if (kind === 'recycle') return this.can('delete') && !this.scoped
         return true
       }
     },

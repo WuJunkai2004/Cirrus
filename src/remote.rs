@@ -888,7 +888,7 @@ mod tests {
         assert!(!session.is_account());
         assert!(session.is_remote());
         assert!(!session.scoped());
-        assert!(session.has(Permission::WebManage));
+        assert!(session.has(Permission::Delete));
         assert_eq!(session.info().kind, SessionKind::Owner);
         for user in ["Admin", "ADMIN", "admin ", "网关用户", ""] {
             verify_with(sample_hash(), Some(basic(user, "secret")))
@@ -1010,7 +1010,7 @@ mod tests {
                 "alice",
                 hash_password("alice-secret").expect("hash"),
                 "/相册",
-                &[Permission::Web, Permission::WebUpload],
+                &[Permission::Read, Permission::Write],
             )],
         );
         let peer = IpAddr::from([203, 0, 113, 10]);
@@ -1023,10 +1023,10 @@ mod tests {
         assert_eq!(session.account_name(), Some("alice"));
         assert_eq!(session.root(), "/相册");
         assert!(session.scoped());
-        assert!(session.has(Permission::Web));
-        assert!(session.has(Permission::WebUpload));
-        assert!(!session.has(Permission::WebManage));
-        assert!(!session.has(Permission::DavRead));
+        assert!(session.has(Permission::Read));
+        assert!(session.has(Permission::Write));
+        assert!(!session.has(Permission::Delete));
+        assert!(!session.has(Permission::Overwrite));
         assert_eq!(
             gate.authorize(Some(&basic("alice", "alice-secret")), peer)
                 .await
@@ -1048,22 +1048,23 @@ mod tests {
         );
     }
 
-    /// 没有 `web` 权限的账号登不了网页：密码对也 401。
+    /// 没有任何权限的账号登不了网页：密码对也 401（四级统一后凡有任一权限都能
+    /// 访问网页，只有空权限表才登不进来）。
     #[tokio::test]
-    async fn account_without_web_cannot_log_in() {
+    async fn account_without_any_permission_cannot_log_in() {
         let gate = RemoteGate::new(
             &RemoteSettings::default(),
             &[account(
                 "id001",
-                "davonly",
+                "nobody",
                 hash_password("dav-secret").expect("hash"),
                 "/",
-                &[Permission::DavRead, Permission::DavWrite],
+                &[],
             )],
         );
         let response = gate
             .authorize(
-                Some(&basic("davonly", "dav-secret")),
+                Some(&basic("nobody", "dav-secret")),
                 IpAddr::from([203, 0, 113, 11]),
             )
             .await
@@ -1086,7 +1087,7 @@ mod tests {
                 "admin",
                 hash_password("acc-secret").expect("hash"),
                 "/相册",
-                &[Permission::Web],
+                &[Permission::Read],
             )],
         );
         let peer = IpAddr::from([203, 0, 113, 12]);
@@ -1120,7 +1121,7 @@ mod tests {
                 "alice",
                 hash_password("alice-secret").expect("hash"),
                 "/相册",
-                &[Permission::Web],
+                &[Permission::Read],
             )],
         );
         let peer = IpAddr::from([203, 0, 113, 12]);
@@ -1142,14 +1143,14 @@ mod tests {
                 "alice",
                 alice_hash.clone(),
                 "/相册",
-                &[Permission::Web],
+                &[Permission::Read],
             )],
         );
         let peer = IpAddr::from([203, 0, 113, 13]);
         let header = basic("alice", "alice-secret");
         let first = gate.authorize(Some(&header), peer).await.unwrap();
-        assert!(first.has(Permission::Web));
-        assert!(!first.has(Permission::WebManage));
+        assert!(first.has(Permission::Read));
+        assert!(!first.has(Permission::Delete));
         // 同一账号、同一密码，加了权限：缓存里的旧会话不能再放行。
         gate.replace(
             RemoteSettings::default(),
@@ -1158,11 +1159,11 @@ mod tests {
                 "alice",
                 alice_hash,
                 "/相册",
-                &[Permission::Web, Permission::WebManage],
+                &[Permission::Read, Permission::Delete],
             )],
         );
         let second = gate.authorize(Some(&header), peer).await.unwrap();
-        assert!(second.has(Permission::WebManage));
+        assert!(second.has(Permission::Delete));
         // 删掉账号：凭据随即失效（没有主人密码时 401）。
         gate.replace(RemoteSettings::default(), Vec::new());
         assert_eq!(
@@ -1208,7 +1209,7 @@ mod tests {
         let scoped = |root: &str| {
             Session::account(&Account {
                 root: root.into(),
-                permissions: vec![Permission::Web],
+                permissions: vec![Permission::Read],
                 ..Account::default()
             })
         };
@@ -1231,12 +1232,10 @@ mod tests {
                 "name": null,
                 "root": "/",
                 "permissions": [
-                    "dav-read",
-                    "dav-write",
-                    "web",
-                    "web-upload",
-                    "web-delete",
-                    "web-manage",
+                    "read",
+                    "write",
+                    "overwrite",
+                    "delete",
                 ],
             })
         );
@@ -1247,7 +1246,7 @@ mod tests {
         let account_session = Session::account(&Account {
             name: "alice".into(),
             root: "/相册".into(),
-            permissions: vec![Permission::WebUpload],
+            permissions: vec![Permission::Write],
             ..Account::default()
         })
         .info();
@@ -1257,7 +1256,7 @@ mod tests {
                 "kind": "account",
                 "name": "alice",
                 "root": "/相册",
-                "permissions": ["web", "web-upload"],
+                "permissions": ["read", "write"],
             })
         );
     }

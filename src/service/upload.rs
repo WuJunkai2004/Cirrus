@@ -1487,7 +1487,7 @@ fn sub_path_in_scope(sub_path: &str) -> bool {
 /// 是否要做「不许覆盖」的检查（纯函数）：只有没有 `web-delete` 的账号会话
 /// 受限；本机 / 主人会话、带 `web-delete` 的账号都不受限。
 fn needs_no_overwrite_gate(session: &Session) -> bool {
-    session.is_account() && !session.has(Permission::WebDelete)
+    session.is_account() && !session.has(Permission::Overwrite)
 }
 
 /// 一个上传目标的云端落点：(父目录, 落地文件名)。
@@ -2031,24 +2031,19 @@ mod tests {
         assert_eq!(first_conflict(&targets, &existing), None);
     }
 
-    /// 覆盖闸只对没有 web-delete 的账号会话生效：本机、主人、带 web-delete
-    /// 的账号都不受限。
+    /// 覆盖闸只对没有「覆盖改」的账号会话生效：本机、主人、带覆盖改的账号都不受限。
     #[tokio::test]
     async fn no_overwrite_gate_applies_to_upload_only_accounts() {
         assert!(!needs_no_overwrite_gate(&Session::local()));
         assert!(!needs_no_overwrite_gate(&Session::owner_remote()));
-        let deleter = crate::guard::account_session_for_test(
+        let over = crate::guard::account_session_for_test(
             "/",
-            &[
-                Permission::Web,
-                Permission::WebUpload,
-                Permission::WebDelete,
-            ],
+            &[Permission::Read, Permission::Write, Permission::Overwrite],
         )
         .await;
-        assert!(!needs_no_overwrite_gate(&deleter));
+        assert!(!needs_no_overwrite_gate(&over));
         let uploader =
-            crate::guard::account_session_for_test("/", &[Permission::Web, Permission::WebUpload])
+            crate::guard::account_session_for_test("/", &[Permission::Read, Permission::Write])
                 .await;
         assert!(needs_no_overwrite_gate(&uploader));
     }
@@ -2116,11 +2111,9 @@ mod tests {
         assert!(validate_manifest(&mut [planned("../a.txt", 1)], &Session::local()).is_ok());
         assert!(validate_manifest(&mut [planned("../a.txt", 1)], &Session::owner_remote()).is_ok());
         // 账号会话：点段、绝对路径都是越界。
-        let account = crate::guard::account_session_for_test(
-            "/相册",
-            &[Permission::Web, Permission::WebUpload],
-        )
-        .await;
+        let account =
+            crate::guard::account_session_for_test("/相册", &[Permission::Read, Permission::Write])
+                .await;
         let error = validate_manifest(&mut [planned("../a.txt", 1)], &account).unwrap_err();
         assert_eq!(
             (error.status, error.code),

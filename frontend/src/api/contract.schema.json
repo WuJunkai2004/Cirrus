@@ -730,36 +730,26 @@
       "type": "object"
     },
     "Permission": {
-      "description": "账号权限。配置与接口里都写成 kebab-case 字符串（`dav-read`、`web-upload` 等）。",
+      "description": "账号权限。统一四级，隐含链：删除 ⇒ 覆盖改 ⇒ 写 ⇒ 读（只表达相邻一级，\n跨级判定用 [`Permission::implies`]）。网页会话与 WebDAV 共用这一套四级：\n拥有某级即在两处都拥有对应能力，可见范围都限定在账号的 `root` 内。\n\n旧配置（`dav-read` / `dav-write` / `web` / `web-upload` / `web-delete` /\n`web-manage`）读入时按各变体上的 `alias` 折算：\n- `dav-read`、`web` → 读；\n- `web-upload` → 写；\n- `dav-write`、`web-delete`、`web-manage` → 删除（含覆盖改，与旧的“读写 WebDAV\n  含删除”“网页删除含上传”一致）。`dav-write` 折算到删除，旧 WebDAV 读写账号的\n  删除能力不丢；`web-manage` 是兼容别名，同样折到删除。",
       "oneOf": [
         {
-          "const": "dav-read",
-          "description": "读 WebDAV：浏览、下载。",
+          "const": "read",
+          "description": "读：登录网页 / WebDAV、浏览、预览、下载、图片时间线。",
           "type": "string"
         },
         {
-          "const": "dav-write",
-          "description": "写 WebDAV：上传、改名、移动、删除（隐含读）。",
+          "const": "write",
+          "description": "写：新建目录、上传新文件（不覆盖已有条目）。",
           "type": "string"
         },
         {
-          "const": "web",
-          "description": "访问网页：登录网页界面，浏览、预览、浏览器下载（范围 = 根文件夹）。",
+          "const": "overwrite",
+          "description": "覆盖改：覆盖已有同名文件、改名、移动、复制。",
           "type": "string"
         },
         {
-          "const": "web-upload",
-          "description": "网页上传：浏览器上传、新建目录（隐含访问网页）。",
-          "type": "string"
-        },
-        {
-          "const": "web-delete",
-          "description": "网页删除：改名、移动、复制、删除、回收站（隐含上传与访问网页）。\n单独设一项的目的是防篡改：没有它的账号上传时不能覆盖云端已有条目，\n也动不了改名 / 移动 / 删除 / 回收站。",
-          "type": "string"
-        },
-        {
-          "const": "web-manage",
-          "description": "网页管理：兼容别名，等价 `web-delete`（隐含删除、上传与访问网页）。\n只为旧配置保留——旧账号里可能只有它（甚至没有 web-upload），读取与\n保存时按隐含链补齐，接口里不应再新授。",
+          "const": "delete",
+          "description": "删除：删除、回收站。",
           "type": "string"
         }
       ]
