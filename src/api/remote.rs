@@ -50,7 +50,7 @@ pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<RemoteSta
 /// 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-pub struct RemoteSettingsDto {
+pub struct RemoteSettingsRequest {
     /// 允许远程连接；开启要求已设置密码且白名单非空。
     pub enabled: bool,
     /// 允许连接的来源：单个 IP 地址或 CIDR（如 `192.168.1.0/24`）。
@@ -67,7 +67,7 @@ pub struct RemoteSettingsDto {
 /// 有效监听地址变化时在线重绑主监听，不重启进程。
 pub async fn put(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<RemoteSettingsDto>,
+    Json(dto): Json<RemoteSettingsRequest>,
 ) -> ApiResult<Json<RemoteStatus>> {
     let snapshot = state.remote.snapshot();
     // 新密码先过 argon2（可能失败）；构建与校验保持纯函数，便于单测。
@@ -134,7 +134,7 @@ pub async fn put(
 /// 密码后白名单，哪条先不满足就返回哪条。
 fn build_settings(
     current: &RemoteSettings,
-    dto: &RemoteSettingsDto,
+    dto: &RemoteSettingsRequest,
     new_password_hash: Option<&str>,
 ) -> Result<RemoteSettings, ApiError> {
     let password_hash = match new_password_hash {
@@ -195,7 +195,7 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // GET /api/system/remote：当前设置（GET 与 PUT 的响应同形）
     c.response::<RemoteStatus>("GET /api/system/remote");
     // PUT /api/system/remote：请求体所有字段都可省略
-    c.request::<RemoteSettingsDto>("PUT /api/system/remote");
+    c.request::<RemoteSettingsRequest>("PUT /api/system/remote");
     c.response::<RemoteStatus>("PUT /api/system/remote");
 }
 
@@ -209,8 +209,8 @@ mod tests {
         ips: &[&str],
         hosts: &[&str],
         password: Option<&str>,
-    ) -> RemoteSettingsDto {
-        RemoteSettingsDto {
+    ) -> RemoteSettingsRequest {
+        RemoteSettingsRequest {
             enabled,
             allowed_ips: ips.iter().map(|s| s.to_string()).collect(),
             allowed_hosts: hosts.iter().map(|s| s.to_string()).collect(),
@@ -250,7 +250,7 @@ mod tests {
     /// 解析照常成功。
     #[test]
     fn dto_ignores_extra_listen_field() {
-        let dto: RemoteSettingsDto = serde_json::from_str(
+        let dto: RemoteSettingsRequest = serde_json::from_str(
             r#"{"enabled": true, "listen": "public", "allowed_ips": ["10.0.0.1"], "allowed_hosts": [], "password": null}"#,
         )
         .expect("解析");
@@ -308,7 +308,7 @@ mod tests {
         let ips: Vec<String> = (0..=MAX_LIST_ENTRIES)
             .map(|i| format!("10.0.0.{i}"))
             .collect();
-        let dto = RemoteSettingsDto {
+        let dto = RemoteSettingsRequest {
             enabled: true,
             allowed_ips: ips,
             allowed_hosts: vec![],
@@ -320,7 +320,7 @@ mod tests {
         let hosts: Vec<String> = (0..=MAX_LIST_ENTRIES)
             .map(|i| format!("h{i}.example.com"))
             .collect();
-        let dto = RemoteSettingsDto {
+        let dto = RemoteSettingsRequest {
             enabled: true,
             allowed_ips: vec![],
             allowed_hosts: hosts,

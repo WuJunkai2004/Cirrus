@@ -60,7 +60,7 @@ impl From<&AppSettings> for SystemSettings {
 /// `PUT /api/system/settings` 的请求体：两个字段都可省略，省略按 false 处理。
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-pub struct SystemSettingsDto {
+pub struct SystemSettingsRequest {
     pub auto_open: bool,
     pub autostart: bool,
 }
@@ -110,7 +110,7 @@ pub async fn settings(State(state): State<Arc<AppState>>) -> ApiResult<Json<Syst
 /// 创建 / 删除启动项快捷方式。
 pub async fn update_settings(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<SystemSettingsDto>,
+    Json(dto): Json<SystemSettingsRequest>,
 ) -> ApiResult<Json<SystemSettings>> {
     let current = state.settings.read().unwrap().clone();
     if dto.autostart && !desktop::autostart_supported() {
@@ -183,7 +183,7 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     c.response::<SystemSettings>("GET /api/system/settings");
     // PUT /api/system/settings（请求体两个字段都可省略）
     c.response::<SystemSettings>("PUT /api/system/settings");
-    c.request::<SystemSettingsDto>("PUT /api/system/settings");
+    c.request::<SystemSettingsRequest>("PUT /api/system/settings");
     // POST /api/system/open
     c.response::<OpenResult>("POST /api/system/open");
     // POST /api/system/quit、POST /api/system/clear-cache
@@ -274,12 +274,12 @@ mod tests {
         );
     }
 
-    /// 请求体两个字段都可省略（省略按 false），与旧的 `SystemSettingsDto` 行为一致。
+    /// 请求体两个字段都可省略（省略按 false），与旧的 `SystemSettingsRequest` 行为一致。
     #[test]
     fn settings_request_fields_are_omittable() {
-        let empty: SystemSettingsDto = serde_json::from_value(json!({})).unwrap();
+        let empty: SystemSettingsRequest = serde_json::from_value(json!({})).unwrap();
         assert!(!empty.auto_open && !empty.autostart);
-        let full: SystemSettingsDto =
+        let full: SystemSettingsRequest =
             serde_json::from_value(json!({"auto_open": true, "autostart": true})).unwrap();
         assert!(full.auto_open && full.autostart);
     }

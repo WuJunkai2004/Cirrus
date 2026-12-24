@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// username / password / read_only / users）由 serde 忽略。
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-pub struct WebdavSettingsDto {
+pub struct WebdavSettingsRequest {
     pub enabled: bool,
 }
 

@@ -50,7 +50,7 @@ const PIPE_BYTES: usize = 256 * 1024;
 const PENDING_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct CreateDownloadDto {
+pub struct CreateDownloadRequest {
     /// 要下发的云端路径（文件或目录）。
     pub remote_path: String,
 }
@@ -60,7 +60,7 @@ pub struct CreateDownloadDto {
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(dto): Json<CreateDownloadDto>,
+    Json(dto): Json<CreateDownloadRequest>,
 ) -> ApiResult<Json<dto::TaskIdResult>> {
     let path = dto.remote_path.trim().to_string();
     if path.is_empty() || path == "/" {
@@ -499,7 +499,7 @@ pub async fn remove(
 // ---------- 下载到本机文件夹 ----------
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct LocalDownloadDto {
+pub struct LocalDownloadRequest {
     /// 云端路径（文件或目录）。
     pub paths: Vec<String>,
     /// 已存在的本机目标目录。
@@ -529,7 +529,7 @@ fn validate_remote_paths(raw: &[String]) -> ApiResult<Vec<String>> {
 /// `{paths: [...], local_dir, overwrite?}` → `{task_id}`。
 pub async fn local(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<LocalDownloadDto>,
+    Json(dto): Json<LocalDownloadRequest>,
 ) -> ApiResult<Json<dto::TaskIdResult>> {
     let paths = validate_remote_paths(&dto.paths)?;
     let trimmed_dir = dto.local_dir.trim();
@@ -934,12 +934,12 @@ async fn remove_any(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // POST /api/downloads：登记待下发的任务（GET /api/downloads/{id} 是文件流，不登记）
-    c.request::<CreateDownloadDto>("POST /api/downloads");
+    c.request::<CreateDownloadRequest>("POST /api/downloads");
     c.response::<dto::TaskIdResult>("POST /api/downloads");
     // DELETE /api/downloads/{id}：取消并移除
     c.response::<dto::OkResult>("DELETE /api/downloads/{id}");
     // POST /api/downloads/local：下载到本机文件夹
-    c.request::<LocalDownloadDto>("POST /api/downloads/local");
+    c.request::<LocalDownloadRequest>("POST /api/downloads/local");
     c.response::<dto::TaskIdResult>("POST /api/downloads/local");
 }
 
@@ -952,11 +952,11 @@ mod tests {
     /// 请求体形态锁死：`overwrite` 缺省为 false，`paths` 必须给。
     #[test]
     fn download_request_dtos_parse() {
-        let create: CreateDownloadDto =
+        let create: CreateDownloadRequest =
             serde_json::from_value(json!({"remote_path": "/相册/2024"})).expect("请求体应可解析");
         assert_eq!(create.remote_path, "/相册/2024");
 
-        let local: LocalDownloadDto = serde_json::from_value(json!({
+        let local: LocalDownloadRequest = serde_json::from_value(json!({
             "paths": ["/相册/a.jpg", "/相册/夹"],
             "local_dir": "C:\\下载",
             "overwrite": true,
@@ -967,7 +967,7 @@ mod tests {
         assert!(local.overwrite);
 
         // 最小形态：只给 paths 与 local_dir 也能解析。
-        let bare: LocalDownloadDto = serde_json::from_value(json!({
+        let bare: LocalDownloadRequest = serde_json::from_value(json!({
             "paths": ["/相册/b.jpg"],
             "local_dir": "C:\\下载",
         }))

@@ -11,8 +11,8 @@ use super::dto;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
 use crate::schema::files::{
-    CopyDto, DeleteDto, DownloadLink, DownloadQuery, FileItem, FileListResult, ItemKind, ListQuery,
-    MoveDto, PathDto, RenameDto,
+    CopyRequest, DeleteRequest, DownloadLink, DownloadQuery, FileItem, FileListResult, ItemKind,
+    ListQuery, MoveRequest, PathRequest, RenameRequest,
 };
 use crate::state::AppState;
 
@@ -99,7 +99,7 @@ pub async fn download(
 pub async fn mkdir(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(dto): Json<PathDto>,
+    Json(dto): Json<PathRequest>,
 ) -> ApiResult<Json<dto::OkResult>> {
     let path = dto.path.trim().to_string();
     if path.is_empty() {
@@ -124,7 +124,7 @@ pub async fn mkdir(
 pub async fn rename(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(dto): Json<RenameDto>,
+    Json(dto): Json<RenameRequest>,
 ) -> ApiResult<Json<dto::OkResult>> {
     let source = dto.source.trim().to_string();
     if source.is_empty() {
@@ -167,7 +167,7 @@ pub async fn rename(
 pub async fn move_entries(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(dto): Json<MoveDto>,
+    Json(dto): Json<MoveRequest>,
 ) -> ApiResult<Json<dto::OkResult>> {
     if dto.sources.is_empty() {
         return Err(ApiError::bad_request("sources 不能为空"));
@@ -220,7 +220,7 @@ pub async fn move_entries(
 pub async fn copy(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(dto): Json<CopyDto>,
+    Json(dto): Json<CopyRequest>,
 ) -> ApiResult<Json<dto::OkResult>> {
     if dto.sources.is_empty() {
         return Err(ApiError::bad_request("sources 不能为空"));
@@ -267,7 +267,7 @@ pub async fn copy(
 pub async fn delete(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(dto): Json<DeleteDto>,
+    Json(dto): Json<DeleteRequest>,
 ) -> ApiResult<Json<dto::OkResult>> {
     let path = dto.path.trim().to_string();
     if path.is_empty() || path == "/" {
@@ -303,18 +303,18 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // GET /api/files/download：下载直链
     c.response::<DownloadLink>("GET /api/files/download");
     // POST /api/files/mkdir
-    c.request::<PathDto>("POST /api/files/mkdir");
+    c.request::<PathRequest>("POST /api/files/mkdir");
     c.response::<dto::OkResult>("POST /api/files/mkdir");
     // POST /api/files/rename
-    c.request::<RenameDto>("POST /api/files/rename");
+    c.request::<RenameRequest>("POST /api/files/rename");
     c.response::<dto::OkResult>("POST /api/files/rename");
     // POST /api/files/move
-    c.request::<MoveDto>("POST /api/files/move");
+    c.request::<MoveRequest>("POST /api/files/move");
     c.response::<dto::OkResult>("POST /api/files/move");
     // POST /api/files/copy
-    c.request::<CopyDto>("POST /api/files/copy");
+    c.request::<CopyRequest>("POST /api/files/copy");
     c.response::<dto::OkResult>("POST /api/files/copy");
     // POST /api/files/delete
-    c.request::<DeleteDto>("POST /api/files/delete");
+    c.request::<DeleteRequest>("POST /api/files/delete");
     c.response::<dto::OkResult>("POST /api/files/delete");
 }

@@ -1,10 +1,10 @@
 import { http, enc } from './client'
 import type {
-  ExecuteDto,
+  ExecuteRequest,
   OkResult,
-  SyncExecuteDto,
+  SyncExecuteRequest,
   SyncPlan,
-  SyncPlanDto,
+  SyncPlanRequest,
   SyncTaskDef,
   SyncTaskDefInput,
   SyncTaskList,
@@ -15,9 +15,9 @@ import type {
 export const syncApi = {
   // ---------- 一次性同步 ----------
   /** 生成计划（后端存 state），返回 plan_id + actions */
-  plan: (req: SyncPlanDto) => http.post<SyncPlan, SyncPlanDto>('/api/sync/plan', req),
+  plan: (req: SyncPlanRequest) => http.post<SyncPlan, SyncPlanRequest>('/api/sync/plan', req),
   /** 后台执行，进度走 SSE（kind = sync） */
-  execute: (planId: string) => http.post<TaskIdResult, SyncExecuteDto>('/api/sync/execute', { plan_id: planId }),
+  execute: (planId: string) => http.post<TaskIdResult, SyncExecuteRequest>('/api/sync/execute', { plan_id: planId }),
 
   // ---------- 同步任务 ----------
   listTasks: () => http.get<SyncTaskList>('/api/sync/tasks'),
@@ -32,5 +32,5 @@ export const syncApi = {
   previewTask: (id: string) => http.post<SyncPlan>(`/api/sync/tasks/${enc(id)}/preview`),
   /** 执行预览的计划，结果记入任务的上次运行 */
   executeTaskPlan: (id: string, planId: string) =>
-    http.post<TaskIdResult, ExecuteDto>(`/api/sync/tasks/${enc(id)}/execute`, { plan_id: planId }),
+    http.post<TaskIdResult, ExecuteRequest>(`/api/sync/tasks/${enc(id)}/execute`, { plan_id: planId }),
 }

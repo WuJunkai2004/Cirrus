@@ -62,7 +62,7 @@ pub async fn status(
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct LoginDto {
+pub struct LoginRequest {
     /// 粘贴的 authorization 值、带 `Basic ` 前缀的值或整条 Cookie 串。
     pub token: String,
 }
@@ -81,7 +81,7 @@ pub struct LoginResult {
 /// （后端负责解析出 `authorization` 的值再交给 cloud139 校验）。
 pub async fn login(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<LoginDto>,
+    Json(dto): Json<LoginRequest>,
 ) -> ApiResult<Json<LoginResult>> {
     let token = extract_authorization(&dto.token);
     if token.is_empty() {
@@ -130,7 +130,7 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // GET /api/auth/status（SessionInfo / SessionKind 随它嵌套进 $defs，方向沿用根）
     c.response::<AuthStatus>("GET /api/auth/status");
     // POST /api/auth/login
-    c.request::<LoginDto>("POST /api/auth/login");
+    c.request::<LoginRequest>("POST /api/auth/login");
     c.response::<LoginResult>("POST /api/auth/login");
     // POST /api/auth/logout
     c.response::<dto::OkResult>("POST /api/auth/logout");
@@ -200,7 +200,7 @@ mod tests {
     /// 请求体形态锁死（后端能接受这个形态）。
     #[test]
     fn login_dto_shape_is_locked() {
-        let parsed: LoginDto =
+        let parsed: LoginRequest =
             serde_json::from_value(json!({"token": "Basic Zm9vOmJhcg=="})).expect("应可解析");
         assert_eq!(parsed.token, "Basic Zm9vOmJhcg==");
     }

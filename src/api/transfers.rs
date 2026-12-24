@@ -11,7 +11,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
 use crate::schema::transfers::*;
 use crate::state::AppState;
-use crate::transfer::{Transfer, TransferDto};
+use crate::transfer::{Transfer, TransferView};
 use crate::util;
 
 /// 任务对该会话是否可见（纯逻辑）：账号会话只看得到自己发起的任务；
@@ -37,7 +37,7 @@ pub async fn list(
         .filter(|t| visible_to(t, account.as_deref()))
         .cloned()
         .collect();
-    let mut items: Vec<TransferDto> = transfers.iter().map(|t| t.snapshot()).collect();
+    let mut items: Vec<TransferView> = transfers.iter().map(|t| t.snapshot()).collect();
     items.sort_by_key(|t| t.created_at);
     Json(TransferList(items))
 }
@@ -91,12 +91,12 @@ pub async fn cancel(
 /// 本模块进接口契约的类型；汇总与生成见 `api::contract`。
 #[cfg(test)]
 pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
-    // GET /api/transfers：任务快照数组（TransferDto 随它嵌套进 $defs）
+    // GET /api/transfers：任务快照数组（TransferView 随它嵌套进 $defs）
     c.response::<TransferList>("GET /api/transfers");
     // DELETE /api/transfers/{id}：取消 / 移除
     c.response::<CancelResult>("DELETE /api/transfers/{id}");
     // SSE 的数据形态：每条 transfer 事件的数据就是一份任务快照
-    c.response::<TransferDto>("GET /api/events");
+    c.response::<TransferView>("GET /api/events");
 }
 
 #[cfg(test)]

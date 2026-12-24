@@ -29,7 +29,7 @@ pub enum SyncDirection {
 /// `daily`（带 `time`，`HH:MM`）；其余回 400。只作为请求侧的形态，任务视图里
 /// 给的是精确形态 `SyncScheduleView`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, schemars::JsonSchema)]
-pub struct SyncScheduleDto {
+pub struct SyncScheduleRequest {
     #[serde(rename = "type", default)]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +48,7 @@ pub enum SyncSchedule {
 
 /// 任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。
 ///
-/// 请求侧是宽类型 `SyncScheduleDto`（宽容解析、后端校验）；响应侧给前端可判别联合。
+/// 请求侧是宽类型 `SyncScheduleRequest`（宽容解析、后端校验）；响应侧给前端可判别联合。
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SyncScheduleView {
@@ -71,19 +71,19 @@ impl SyncSchedule {
         matches!(self, Self::Manual)
     }
 
-    fn to_dto(&self) -> SyncScheduleDto {
+    fn to_dto(&self) -> SyncScheduleRequest {
         match self {
-            Self::Manual => SyncScheduleDto {
+            Self::Manual => SyncScheduleRequest {
                 kind: "manual".into(),
                 minutes: None,
                 time: None,
             },
-            Self::Interval { minutes } => SyncScheduleDto {
+            Self::Interval { minutes } => SyncScheduleRequest {
                 kind: "interval".into(),
                 minutes: Some(i64::from(*minutes)),
                 time: None,
             },
-            Self::Daily { time } => SyncScheduleDto {
+            Self::Daily { time } => SyncScheduleRequest {
                 kind: "daily".into(),
                 minutes: None,
                 time: Some(time.format("%H:%M").to_string()),
@@ -129,7 +129,7 @@ pub struct SyncTaskDef {
     pub exclude: Vec<String>,
     /// 计划配置；缺省手动。
     #[serde(default = "default_schedule")]
-    pub schedule: SyncScheduleDto,
+    pub schedule: SyncScheduleRequest,
     /// 监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。
     #[serde(default)]
     pub watch: bool,
@@ -139,8 +139,8 @@ fn default_true() -> bool {
     true
 }
 
-fn default_schedule() -> SyncScheduleDto {
-    SyncScheduleDto {
+fn default_schedule() -> SyncScheduleRequest {
+    SyncScheduleRequest {
         kind: "manual".into(),
         minutes: None,
         time: None,
@@ -314,7 +314,7 @@ pub fn default_name(direction: SyncDirection, local_dir: &str, cloud_dir: &str) 
 }
 
 /// 解析计划配置；错误信息面向用户（映射为 400）。
-pub fn parse_schedule(dto: &SyncScheduleDto) -> Result<SyncSchedule, String> {
+pub fn parse_schedule(dto: &SyncScheduleRequest) -> Result<SyncSchedule, String> {
     match dto.kind.as_str() {
         "manual" => Ok(SyncSchedule::Manual),
         "interval" => {
@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn schedule_validation() {
         let mut d = def(SyncDirection::Upload);
-        d.schedule = SyncScheduleDto {
+        d.schedule = SyncScheduleRequest {
             kind: "interval".into(),
             minutes: Some(4),
             time: None,
@@ -508,7 +508,7 @@ mod tests {
             parse_schedule(&validate_def(d.clone()).unwrap().schedule),
             Ok(SyncSchedule::Interval { minutes: 5 })
         ));
-        d.schedule = SyncScheduleDto {
+        d.schedule = SyncScheduleRequest {
             kind: "daily".into(),
             minutes: None,
             time: Some("24:00".into()),
@@ -614,7 +614,7 @@ mod tests {
                 recursive: true,
                 delete: false,
                 exclude: vec!["*.tmp".into()],
-                schedule: SyncScheduleDto {
+                schedule: SyncScheduleRequest {
                     kind: "interval".into(),
                     minutes: Some(30),
                     time: None,

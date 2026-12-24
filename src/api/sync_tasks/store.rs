@@ -39,7 +39,7 @@ struct TaskRecord {
     delete: bool,
     #[serde(default)]
     exclude: Vec<String>,
-    schedule: model::SyncScheduleDto,
+    schedule: model::SyncScheduleRequest,
     watch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_run: Option<model::SyncRunSummary>,
@@ -417,7 +417,7 @@ mod tests {
                 recursive: true,
                 delete: true,
                 exclude: vec!["*.tmp".into(), "  ".into()],
-                schedule: model::SyncScheduleDto {
+                schedule: model::SyncScheduleRequest {
                     kind: "interval".into(),
                     minutes: Some(30),
                     time: None,

@@ -1,6 +1,22 @@
 {
   "$defs": {
-    "AccountDto": {
+    "AccountList": {
+      "description": "`GET /api/system/accounts` 的响应：全部账号。",
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AccountView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "title": "AccountList",
+      "type": "object"
+    },
+    "AccountRequest": {
       "description": "账号的创建 / 更新请求体：省略的字段在更新时表示「不改」。\n\n`permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回\n422 纯文本，而不是统一的 `{code, message}`。",
       "properties": {
         "name": {
@@ -31,23 +47,7 @@
           ]
         }
       },
-      "title": "AccountDto",
-      "type": "object"
-    },
-    "AccountList": {
-      "description": "`GET /api/system/accounts` 的响应：全部账号。",
-      "properties": {
-        "accounts": {
-          "items": {
-            "$ref": "#/$defs/AccountView"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "accounts"
-      ],
-      "title": "AccountList",
+      "title": "AccountRequest",
       "type": "object"
     },
     "AccountView": {
@@ -121,7 +121,7 @@
       "title": "AuthStatus",
       "type": "object"
     },
-    "BeginUploadDto": {
+    "BeginUploadRequest": {
       "description": "`POST /api/upload/begin` 的请求体：上传清单。",
       "properties": {
         "files": {
@@ -145,7 +145,7 @@
         "path",
         "files"
       ],
-      "title": "BeginUploadDto",
+      "title": "BeginUploadRequest",
       "type": "object"
     },
     "BeginUploadResult": {
@@ -213,7 +213,7 @@
         }
       ]
     },
-    "CopyDto": {
+    "CopyRequest": {
       "properties": {
         "allow_file_conflict": {
           "default": false,
@@ -234,10 +234,10 @@
         "sources",
         "target_dir"
       ],
-      "title": "CopyDto",
+      "title": "CopyRequest",
       "type": "object"
     },
-    "CreateDownloadDto": {
+    "CreateDownloadRequest": {
       "properties": {
         "remote_path": {
           "description": "要下发的云端路径（文件或目录）。",
@@ -247,10 +247,10 @@
       "required": [
         "remote_path"
       ],
-      "title": "CreateDownloadDto",
+      "title": "CreateDownloadRequest",
       "type": "object"
     },
-    "DeleteDto": {
+    "DeleteRequest": {
       "properties": {
         "path": {
           "type": "string"
@@ -264,7 +264,7 @@
       "required": [
         "path"
       ],
-      "title": "DeleteDto",
+      "title": "DeleteRequest",
       "type": "object"
     },
     "DownloadLink": {
@@ -281,14 +281,21 @@
       "title": "DownloadLink",
       "type": "object"
     },
-    "EndpointDto": {
+    "EndpointKindRequest": {
+      "enum": [
+        "local",
+        "cloud"
+      ],
+      "type": "string"
+    },
+    "EndpointRequest": {
       "properties": {
         "path": {
           "description": "本机目录或云端目录的路径（按 `type`）。",
           "type": "string"
         },
         "type": {
-          "$ref": "#/$defs/EndpointKindDto"
+          "$ref": "#/$defs/EndpointKindRequest"
         }
       },
       "required": [
@@ -296,13 +303,6 @@
         "path"
       ],
       "type": "object"
-    },
-    "EndpointKindDto": {
-      "enum": [
-        "local",
-        "cloud"
-      ],
-      "type": "string"
     },
     "ErrorBody": {
       "description": "所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。",
@@ -323,7 +323,7 @@
       "title": "ErrorBody",
       "type": "object"
     },
-    "ExecuteDto": {
+    "ExecuteRequest": {
       "properties": {
         "plan_id": {
           "type": "string"
@@ -332,7 +332,7 @@
       "required": [
         "plan_id"
       ],
-      "title": "ExecuteDto",
+      "title": "ExecuteRequest",
       "type": "object"
     },
     "FileItem": {
@@ -498,7 +498,7 @@
         }
       ]
     },
-    "LocalDownloadDto": {
+    "LocalDownloadRequest": {
       "properties": {
         "local_dir": {
           "description": "已存在的本机目标目录。",
@@ -521,10 +521,10 @@
         "paths",
         "local_dir"
       ],
-      "title": "LocalDownloadDto",
+      "title": "LocalDownloadRequest",
       "type": "object"
     },
-    "LocalUploadDto": {
+    "LocalUploadRequest": {
       "description": "`POST /api/upload/local` 的请求体：后端直读本机路径上传。",
       "properties": {
         "force": {
@@ -545,10 +545,10 @@
         "local_path",
         "remote_dir"
       ],
-      "title": "LocalUploadDto",
+      "title": "LocalUploadRequest",
       "type": "object"
     },
-    "LoginDto": {
+    "LoginRequest": {
       "properties": {
         "token": {
           "description": "粘贴的 authorization 值、带 `Basic ` 前缀的值或整条 Cookie 串。",
@@ -558,7 +558,7 @@
       "required": [
         "token"
       ],
-      "title": "LoginDto",
+      "title": "LoginRequest",
       "type": "object"
     },
     "LoginResult": {
@@ -594,7 +594,7 @@
         }
       ]
     },
-    "MoveDto": {
+    "MoveRequest": {
       "properties": {
         "sources": {
           "items": {
@@ -610,7 +610,7 @@
         "sources",
         "target_dir"
       ],
-      "title": "MoveDto",
+      "title": "MoveRequest",
       "type": "object"
     },
     "OkResult": {
@@ -658,7 +658,7 @@
       "title": "OpenResult",
       "type": "object"
     },
-    "PathDto": {
+    "PathRequest": {
       "properties": {
         "path": {
           "type": "string"
@@ -667,7 +667,7 @@
       "required": [
         "path"
       ],
-      "title": "PathDto",
+      "title": "PathRequest",
       "type": "object"
     },
     "Permission": {
@@ -705,7 +705,7 @@
         }
       ]
     },
-    "PickDto": {
+    "PickRequest": {
       "description": "`POST /api/dialog/pick` 的请求体。",
       "properties": {
         "dir": {
@@ -735,7 +735,7 @@
       "required": [
         "kind"
       ],
-      "title": "PickDto",
+      "title": "PickRequest",
       "type": "object"
     },
     "PickResult": {
@@ -779,7 +779,7 @@
       ],
       "type": "object"
     },
-    "RecycleIdsDto": {
+    "RecycleIdsRequest": {
       "description": "`POST /api/recycle/restore`、`POST /api/recycle/delete` 的请求体。",
       "properties": {
         "ids": {
@@ -793,7 +793,7 @@
       "required": [
         "ids"
       ],
-      "title": "RecycleIdsDto",
+      "title": "RecycleIdsRequest",
       "type": "object"
     },
     "RecycleItem": {
@@ -884,7 +884,7 @@
       "title": "RecycleMutationResult",
       "type": "object"
     },
-    "RemoteSettingsDto": {
+    "RemoteSettingsRequest": {
       "description": "`PUT /api/system/remote` 的请求体。**整份替换**：省略 `enabled` 就是关闭、省略\n白名单就是清空，所以要改就四项一起发。\n\n`password` 是例外：省略 / null / 空串 = 不改密码；非空 = 设置新密码。\n两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。",
       "properties": {
         "allowed_hosts": {
@@ -917,7 +917,7 @@
           ]
         }
       },
-      "title": "RemoteSettingsDto",
+      "title": "RemoteSettingsRequest",
       "type": "object"
     },
     "RemoteStatus": {
@@ -951,7 +951,7 @@
       "title": "RemoteStatus",
       "type": "object"
     },
-    "RenameDto": {
+    "RenameRequest": {
       "properties": {
         "force": {
           "default": false,
@@ -969,7 +969,7 @@
         "source",
         "target_name"
       ],
-      "title": "RenameDto",
+      "title": "RenameRequest",
       "type": "object"
     },
     "RunStatus": {
@@ -1073,7 +1073,7 @@
       ],
       "type": "string"
     },
-    "SyncExecuteDto": {
+    "SyncExecuteRequest": {
       "properties": {
         "plan_id": {
           "type": "string"
@@ -1082,11 +1082,11 @@
       "required": [
         "plan_id"
       ],
-      "title": "SyncExecuteDto",
+      "title": "SyncExecuteRequest",
       "type": "object"
     },
-    "SyncOptionsDto": {
-      "description": "同步选项（`SyncPlanDto.options`），全部可省略。",
+    "SyncOptionsRequest": {
+      "description": "同步选项（`SyncPlanRequest.options`），全部可省略。",
       "properties": {
         "delete": {
           "default": false,
@@ -1313,23 +1313,23 @@
         }
       ]
     },
-    "SyncPlanDto": {
+    "SyncPlanRequest": {
       "properties": {
         "dest": {
-          "$ref": "#/$defs/EndpointDto"
+          "$ref": "#/$defs/EndpointRequest"
         },
         "options": {
-          "$ref": "#/$defs/SyncOptionsDto"
+          "$ref": "#/$defs/SyncOptionsRequest"
         },
         "source": {
-          "$ref": "#/$defs/EndpointDto"
+          "$ref": "#/$defs/EndpointRequest"
         }
       },
       "required": [
         "source",
         "dest"
       ],
-      "title": "SyncPlanDto",
+      "title": "SyncPlanRequest",
       "type": "object"
     },
     "SyncRunSummary": {
@@ -1384,7 +1384,7 @@
       ],
       "type": "object"
     },
-    "SyncScheduleDto": {
+    "SyncScheduleRequest": {
       "description": "计划配置的宽 DTO（请求形态：`{\"type\": ...}` + 可选 `minutes` / `time`）。\n\n用宽类型接收、由后端校验（`parse_schedule`），不让 serde 层直接拒绝——那样\n会回不带 JSON 错误体的 422。`type` 现在是任意字符串，合法的组合只有三种：\n`manual`（不带 `minutes` / `time`）、`interval`（带 `minutes`，≥ 5）、\n`daily`（带 `time`，`HH:MM`）；其余回 400。只作为请求侧的形态，任务视图里\n给的是精确形态 `SyncScheduleView`。",
       "properties": {
         "minutes": {
@@ -1407,7 +1407,7 @@
       "type": "object"
     },
     "SyncScheduleView": {
-      "description": "任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。\n\n请求侧是宽类型 `SyncScheduleDto`（宽容解析、后端校验）；响应侧给前端可判别联合。",
+      "description": "任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。\n\n请求侧是宽类型 `SyncScheduleRequest`（宽容解析、后端校验）；响应侧给前端可判别联合。",
       "oneOf": [
         {
           "description": "手动触发，不排程。",
@@ -1516,7 +1516,7 @@
           "type": "boolean"
         },
         "schedule": {
-          "$ref": "#/$defs/SyncScheduleDto",
+          "$ref": "#/$defs/SyncScheduleRequest",
           "default": {
             "type": "manual"
           },
@@ -1754,7 +1754,7 @@
       "title": "SystemSettings",
       "type": "object"
     },
-    "SystemSettingsDto": {
+    "SystemSettingsRequest": {
       "description": "`PUT /api/system/settings` 的请求体：两个字段都可省略，省略按 false 处理。",
       "properties": {
         "auto_open": {
@@ -1766,7 +1766,7 @@
           "type": "boolean"
         }
       },
-      "title": "SystemSettingsDto",
+      "title": "SystemSettingsRequest",
       "type": "object"
     },
     "TaskIdResult": {
@@ -1783,7 +1783,35 @@
       "title": "TaskIdResult",
       "type": "object"
     },
-    "TransferDto": {
+    "TransferKind": {
+      "description": "任务类型。",
+      "enum": [
+        "upload",
+        "download",
+        "sync"
+      ],
+      "type": "string"
+    },
+    "TransferList": {
+      "description": "`GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。",
+      "items": {
+        "$ref": "#/$defs/TransferView"
+      },
+      "title": "TransferList",
+      "type": "array"
+    },
+    "TransferStatus": {
+      "description": "任务状态。",
+      "enum": [
+        "pending",
+        "running",
+        "finished",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "TransferView": {
       "description": "传输任务的 JSON 快照：`GET /api/transfers` 的元素，也是 `GET /api/events`\n每条 `transfer` 事件的数据（REST 与 SSE 共用同一形状）。",
       "properties": {
         "confirmed": {
@@ -1849,35 +1877,7 @@
       ],
       "type": "object"
     },
-    "TransferKind": {
-      "description": "任务类型。",
-      "enum": [
-        "upload",
-        "download",
-        "sync"
-      ],
-      "type": "string"
-    },
-    "TransferList": {
-      "description": "`GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。",
-      "items": {
-        "$ref": "#/$defs/TransferDto"
-      },
-      "title": "TransferList",
-      "type": "array"
-    },
-    "TransferStatus": {
-      "description": "任务状态。",
-      "enum": [
-        "pending",
-        "running",
-        "finished",
-        "failed",
-        "cancelled"
-      ],
-      "type": "string"
-    },
-    "WebdavSettingsDto": {
+    "WebdavSettingsRequest": {
       "description": "`PUT /api/system/webdav` 的请求体。请求里多出来的旧字段（public / port /\nusername / password / read_only / users）由 serde 忽略。",
       "properties": {
         "enabled": {
@@ -1885,7 +1885,7 @@
           "type": "boolean"
         }
       },
-      "title": "WebdavSettingsDto",
+      "title": "WebdavSettingsRequest",
       "type": "object"
     },
     "WebdavStatus": {
@@ -1909,7 +1909,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/auth/login",
-      "type": "LoginDto"
+      "type": "LoginRequest"
     },
     {
       "dir": "res",
@@ -1933,7 +1933,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/dialog/pick",
-      "type": "PickDto"
+      "type": "PickRequest"
     },
     {
       "dir": "res",
@@ -1945,7 +1945,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/downloads",
-      "type": "CreateDownloadDto"
+      "type": "CreateDownloadRequest"
     },
     {
       "dir": "res",
@@ -1957,7 +1957,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/downloads/local",
-      "type": "LocalDownloadDto"
+      "type": "LocalDownloadRequest"
     },
     {
       "dir": "res",
@@ -1975,13 +1975,13 @@
       "dir": "res",
       "method": "GET",
       "path": "/api/events",
-      "type": "TransferDto"
+      "type": "TransferView"
     },
     {
       "dir": "req",
       "method": "POST",
       "path": "/api/files/copy",
-      "type": "CopyDto"
+      "type": "CopyRequest"
     },
     {
       "dir": "res",
@@ -1993,7 +1993,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/files/delete",
-      "type": "DeleteDto"
+      "type": "DeleteRequest"
     },
     {
       "dir": "res",
@@ -2017,7 +2017,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/files/mkdir",
-      "type": "PathDto"
+      "type": "PathRequest"
     },
     {
       "dir": "res",
@@ -2029,7 +2029,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/files/move",
-      "type": "MoveDto"
+      "type": "MoveRequest"
     },
     {
       "dir": "res",
@@ -2041,7 +2041,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/files/rename",
-      "type": "RenameDto"
+      "type": "RenameRequest"
     },
     {
       "dir": "res",
@@ -2065,7 +2065,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/recycle/delete",
-      "type": "RecycleIdsDto"
+      "type": "RecycleIdsRequest"
     },
     {
       "dir": "res",
@@ -2077,7 +2077,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/recycle/restore",
-      "type": "RecycleIdsDto"
+      "type": "RecycleIdsRequest"
     },
     {
       "dir": "res",
@@ -2089,7 +2089,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/sync/execute",
-      "type": "SyncExecuteDto"
+      "type": "SyncExecuteRequest"
     },
     {
       "dir": "res",
@@ -2101,7 +2101,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/sync/plan",
-      "type": "SyncPlanDto"
+      "type": "SyncPlanRequest"
     },
     {
       "dir": "res",
@@ -2149,7 +2149,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/sync/tasks/{id}/execute",
-      "type": "ExecuteDto"
+      "type": "ExecuteRequest"
     },
     {
       "dir": "res",
@@ -2179,7 +2179,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/system/accounts",
-      "type": "AccountDto"
+      "type": "AccountRequest"
     },
     {
       "dir": "res",
@@ -2197,7 +2197,7 @@
       "dir": "req",
       "method": "PUT",
       "path": "/api/system/accounts/{id}",
-      "type": "AccountDto"
+      "type": "AccountRequest"
     },
     {
       "dir": "res",
@@ -2239,7 +2239,7 @@
       "dir": "req",
       "method": "PUT",
       "path": "/api/system/remote",
-      "type": "RemoteSettingsDto"
+      "type": "RemoteSettingsRequest"
     },
     {
       "dir": "res",
@@ -2257,7 +2257,7 @@
       "dir": "req",
       "method": "PUT",
       "path": "/api/system/settings",
-      "type": "SystemSettingsDto"
+      "type": "SystemSettingsRequest"
     },
     {
       "dir": "res",
@@ -2275,7 +2275,7 @@
       "dir": "req",
       "method": "PUT",
       "path": "/api/system/webdav",
-      "type": "WebdavSettingsDto"
+      "type": "WebdavSettingsRequest"
     },
     {
       "dir": "res",
@@ -2305,7 +2305,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/upload/begin",
-      "type": "BeginUploadDto"
+      "type": "BeginUploadRequest"
     },
     {
       "dir": "res",
@@ -2317,7 +2317,7 @@
       "dir": "req",
       "method": "POST",
       "path": "/api/upload/local",
-      "type": "LocalUploadDto"
+      "type": "LocalUploadRequest"
     },
     {
       "dir": "res",

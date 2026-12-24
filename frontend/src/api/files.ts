@@ -1,5 +1,5 @@
 import { http, enc, type HttpOpts } from './client'
-import type { CopyDto, DeleteDto, FileListResult, MoveDto, OkResult, PathDto, RenameDto } from './types'
+import type { CopyRequest, DeleteRequest, FileListResult, MoveRequest, OkResult, PathRequest, RenameRequest } from './types'
 
 const PAGE_SIZE = 500
 
@@ -22,18 +22,18 @@ export const filesApi = {
   listPage: (path: string, page = 1, pageSize = PAGE_SIZE) =>
     http.get<FileListResult>(`/api/files/list?path=${enc(path)}&page=${page}&page_size=${pageSize}`),
   /** mkdir_all 语义 */
-  mkdir: (path: string) => http.post<OkResult, PathDto>('/api/files/mkdir', { path }),
+  mkdir: (path: string) => http.post<OkResult, PathRequest>('/api/files/mkdir', { path }),
   rename: (source: string, targetName: string, force = false) =>
-    http.post<OkResult, RenameDto>('/api/files/rename', { source, target_name: targetName, force }),
+    http.post<OkResult, RenameRequest>('/api/files/rename', { source, target_name: targetName, force }),
   move: (sources: string[], targetDir: string) =>
-    http.post<OkResult, MoveDto>('/api/files/move', { sources, target_dir: targetDir }),
+    http.post<OkResult, MoveRequest>('/api/files/move', { sources, target_dir: targetDir }),
   copy: (sources: string[], targetDir: string, allowFileConflict = false) =>
-    http.post<OkResult, CopyDto>('/api/files/copy', {
+    http.post<OkResult, CopyRequest>('/api/files/copy', {
       sources,
       target_dir: targetDir,
       allow_file_conflict: allowFileConflict,
     }),
   /** 移入云盘回收站；批量删除带 silent：失败不逐条弹 toast，由调用方汇总展示 */
   delete: (path: string, recursive = true, opts?: HttpOpts) =>
-    http.post<OkResult, DeleteDto>('/api/files/delete', { path, recursive }, opts),
+    http.post<OkResult, DeleteRequest>('/api/files/delete', { path, recursive }, opts),
 }

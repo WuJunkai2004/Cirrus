@@ -147,7 +147,7 @@ pub async fn preview(
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct ExecuteDto {
+pub struct ExecuteRequest {
     plan_id: String,
 }
 
@@ -155,7 +155,7 @@ pub struct ExecuteDto {
 pub async fn execute(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-    Json(dto): Json<ExecuteDto>,
+    Json(dto): Json<ExecuteRequest>,
 ) -> ApiResult<Json<TaskIdResult>> {
     let id = util::parse_uuid(&id)?;
     let plan_id =
@@ -184,7 +184,7 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // POST /api/sync/tasks/{id}/preview：只读扫描（复用一次性同步的 SyncPlan）
     c.response::<SyncPlan>("POST /api/sync/tasks/{id}/preview");
     // POST /api/sync/tasks/{id}/execute：执行已预览的计划
-    c.request::<ExecuteDto>("POST /api/sync/tasks/{id}/execute");
+    c.request::<ExecuteRequest>("POST /api/sync/tasks/{id}/execute");
     c.response::<TaskIdResult>("POST /api/sync/tasks/{id}/execute");
 }
 

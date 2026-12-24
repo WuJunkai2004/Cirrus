@@ -3,7 +3,7 @@ import { downloadsApi } from '../api/downloads'
 import { http } from '../api/client'
 import { connectEvents, type SseState } from '../api/sse'
 import { transfersApi } from '../api/transfers'
-import type { DownloadLink, TransferDto, TransferStatus } from '../api/types'
+import type { DownloadLink, TransferView, TransferStatus } from '../api/types'
 import { percent, uid } from '../utils/format'
 import { useTabsStore } from './tabs'
 import { useToastStore } from './toast'
@@ -77,7 +77,7 @@ function flushUploadOutcomes() {
   useTabsStore().bumpRefresh()
 }
 
-export interface TransferTaskView extends TransferDto {
+export interface TransferTaskView extends TransferView {
   done: boolean
   failed: boolean
   cancelled: boolean
@@ -87,7 +87,7 @@ export interface TransferTaskView extends TransferDto {
   /**
    * 本地行还在算哈希（两步上传并入后端任务之前）：进度条画不确定态——条在动，
    * 但不显示百分比与字节、到不了 100%；并入后端任务后由真实进度接管。
-   * 不进 TransferDto（后端不认识这个字段），事件合并不覆盖它，并入时显式清掉。
+   * 不进 TransferView（后端不认识这个字段），事件合并不覆盖它，并入时显式清掉。
    */
   indeterminate?: boolean
 }
@@ -199,12 +199,12 @@ export const useTransferStore = defineStore('transfer', {
       }
     },
 
-    applyEvent(e: TransferDto, live = false) {
+    applyEvent(e: TransferView, live = false) {
       // 同步（kind = sync）与其他任务一样进 tasks，传输页 / dock 都能看到
       this.upsertTask(e, live)
     },
 
-    upsertTask(e: TransferDto, live = false) {
+    upsertTask(e: TransferView, live = false) {
       const now = Date.now()
       const flags = deriveFlags(e.status)
       let t = this.tasks.find((x) => x.id === e.id)

@@ -71,7 +71,7 @@ pub struct DownloadLink {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct PathDto {
+pub struct PathRequest {
     pub path: String,
 }
 
@@ -82,7 +82,7 @@ pub struct DownloadQuery {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct RenameDto {
+pub struct RenameRequest {
     pub source: String,
     pub target_name: String,
     /// 新名字已被别的文件占用时放行；涉及目录的冲突照旧报错。缺省 false。
@@ -91,13 +91,13 @@ pub struct RenameDto {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct MoveDto {
+pub struct MoveRequest {
     pub sources: Vec<String>,
     pub target_dir: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct CopyDto {
+pub struct CopyRequest {
     pub sources: Vec<String>,
     pub target_dir: String,
     /// 目标目录里已有同名文件时放行；涉及目录的冲突照旧报错。缺省 false。
@@ -106,7 +106,7 @@ pub struct CopyDto {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct DeleteDto {
+pub struct DeleteRequest {
     pub path: String,
     /// 目录连同内容一并移入回收站；缺省 false。
     #[serde(default)]
@@ -240,11 +240,11 @@ mod tests {
     /// 五个目录操作的请求体形态锁死（后端能接受这些形态）。
     #[test]
     fn write_dtos_accept_expected_shape() {
-        let mkdir: PathDto =
+        let mkdir: PathRequest =
             serde_json::from_value(json!({"path": "/新建文件夹"})).expect("mkdir 请求体应可解析");
         assert_eq!(mkdir.path, "/新建文件夹");
 
-        let rename: RenameDto = serde_json::from_value(
+        let rename: RenameRequest = serde_json::from_value(
             json!({"source": "/a/旧名.txt", "target_name": "新名.txt", "force": true}),
         )
         .expect("rename 请求体应可解析");
@@ -252,19 +252,19 @@ mod tests {
         assert_eq!(rename.target_name, "新名.txt");
         assert!(rename.force);
         // force 可省略（按 false）。
-        let no_force: RenameDto =
+        let no_force: RenameRequest =
             serde_json::from_value(json!({"source": "/a", "target_name": "b"}))
                 .expect("不带 force 的 rename 请求体应可解析");
         assert!(!no_force.force);
 
-        let mv: MoveDto = serde_json::from_value(
+        let mv: MoveRequest = serde_json::from_value(
             json!({"sources": ["/a/1.txt", "/a/2.txt"], "target_dir": "/b"}),
         )
         .expect("move 请求体应可解析");
         assert_eq!(mv.sources, ["/a/1.txt", "/a/2.txt"]);
         assert_eq!(mv.target_dir, "/b");
 
-        let copy: CopyDto = serde_json::from_value(
+        let copy: CopyRequest = serde_json::from_value(
             json!({"sources": ["/a/1.txt"], "target_dir": "/b", "allow_file_conflict": true}),
         )
         .expect("copy 请求体应可解析");
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(copy.target_dir, "/b");
         assert!(copy.allow_file_conflict);
 
-        let delete: DeleteDto =
+        let delete: DeleteRequest =
             serde_json::from_value(json!({"path": "/a/1.txt", "recursive": true}))
                 .expect("delete 请求体应可解析");
         assert_eq!(delete.path, "/a/1.txt");

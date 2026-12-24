@@ -1,5 +1,5 @@
 import { ApiError, http } from './client'
-import type { BeginUploadDto, BeginUploadResult, LocalUploadDto, PlannedFile, TaskIdResult } from './types'
+import type { BeginUploadRequest, BeginUploadResult, LocalUploadRequest, PlannedFile, TaskIdResult } from './types'
 
 export interface UploadEntry {
   file: File
@@ -38,7 +38,7 @@ export async function beginUpload(
   sha256?: Map<string, string>
 ): Promise<BeginUploadResult> {
   let res: Response
-  const payload: BeginUploadDto = {
+  const payload: BeginUploadRequest = {
     path: remoteDir,
     force,
     files: entries.map((e) => {
@@ -137,7 +137,7 @@ export function uploadMultipart(
 
 /** 后端直读本机文件上传（需 UI 显式确认）。返回后台任务的 task_id，旧后端没有时为空 */
 export function uploadLocal(localPath: string, remoteDir: string, force = false) {
-  return http.post<TaskIdResult, LocalUploadDto>('/api/upload/local', {
+  return http.post<TaskIdResult, LocalUploadRequest>('/api/upload/local', {
     local_path: localPath,
     remote_dir: remoteDir,
     force,

@@ -23,23 +23,23 @@ pub struct StoredSyncPlan {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum EndpointKindDto {
+pub enum EndpointKindRequest {
     Local,
     Cloud,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct EndpointDto {
+pub struct EndpointRequest {
     #[serde(rename = "type")]
-    pub kind: EndpointKindDto,
+    pub kind: EndpointKindRequest,
     /// 本机目录或云端目录的路径（按 `type`）。
     pub path: String,
 }
 
-/// 同步选项（`SyncPlanDto.options`），全部可省略。
+/// 同步选项（`SyncPlanRequest.options`），全部可省略。
 #[derive(Deserialize, Default, schemars::JsonSchema)]
 #[serde(default)]
-pub struct SyncOptionsDto {
+pub struct SyncOptionsRequest {
     /// 连子目录一起同步；缺省 false。
     pub recursive: bool,
     /// 不同步的相对路径模式（如 `*.tmp`）。
@@ -55,11 +55,11 @@ pub struct SyncOptionsDto {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct SyncPlanDto {
-    pub source: EndpointDto,
-    pub dest: EndpointDto,
+pub struct SyncPlanRequest {
+    pub source: EndpointRequest,
+    pub dest: EndpointRequest,
     #[serde(default)]
-    pub options: SyncOptionsDto,
+    pub options: SyncOptionsRequest,
 }
 
 /// 同步动作计划传输的原因（`new` / `changed` / `verify`）。
@@ -221,7 +221,7 @@ pub struct SyncPlan {
 /// `POST /api/sync/plan`：扫描差异并生成计划，返回 plan_id 与动作列表。
 pub async fn plan(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<SyncPlanDto>,
+    Json(dto): Json<SyncPlanRequest>,
 ) -> ApiResult<Json<SyncPlan>> {
     let client = state.client().await?;
     let source = to_endpoint(&dto.source)?;
@@ -268,14 +268,14 @@ pub async fn plan(
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct SyncExecuteDto {
+pub struct SyncExecuteRequest {
     pub plan_id: String,
 }
 
 /// `POST /api/sync/execute`：后台执行已生成的计划，SSE 推送进度。
 pub async fn execute(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<SyncExecuteDto>,
+    Json(dto): Json<SyncExecuteRequest>,
 ) -> ApiResult<Json<TaskIdResult>> {
     let id =
         Uuid::parse_str(dto.plan_id.trim()).map_err(|_| ApiError::not_found("无效的 plan_id"))?;
@@ -343,14 +343,14 @@ async fn execute_plan(
     Ok(())
 }
 
-fn to_endpoint(dto: &EndpointDto) -> Result<SyncEndpoint, ApiError> {
+fn to_endpoint(dto: &EndpointRequest) -> Result<SyncEndpoint, ApiError> {
     let path = dto.path.trim();
     if path.is_empty() {
         return Err(ApiError::bad_request("端点 path 不能为空"));
     }
     match dto.kind {
-        EndpointKindDto::Local => Ok(SyncEndpoint::Local(path.into())),
-        EndpointKindDto::Cloud => Ok(SyncEndpoint::Cloud(path.to_string())),
+        EndpointKindRequest::Local => Ok(SyncEndpoint::Local(path.into())),
+        EndpointKindRequest::Cloud => Ok(SyncEndpoint::Cloud(path.to_string())),
     }
 }
 
@@ -358,10 +358,10 @@ fn to_endpoint(dto: &EndpointDto) -> Result<SyncEndpoint, ApiError> {
 #[cfg(test)]
 pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // POST /api/sync/plan：扫描差异并生成计划
-    c.request::<SyncPlanDto>("POST /api/sync/plan");
+    c.request::<SyncPlanRequest>("POST /api/sync/plan");
     c.response::<SyncPlan>("POST /api/sync/plan");
     // POST /api/sync/execute：后台执行已生成的计划
-    c.request::<SyncExecuteDto>("POST /api/sync/execute");
+    c.request::<SyncExecuteRequest>("POST /api/sync/execute");
     c.response::<TaskIdResult>("POST /api/sync/execute");
 }
 

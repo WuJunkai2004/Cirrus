@@ -557,7 +557,7 @@ mod tests {
             recursive: true,
             delete: true,
             exclude: Vec::new(),
-            schedule: model::SyncScheduleDto {
+            schedule: model::SyncScheduleRequest {
                 kind: "manual".into(),
                 minutes: None,
                 time: None,

@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{ApiError, ApiResult};
-use crate::schema::dialog::{PickDto, PickResult};
+use crate::schema::dialog::{PickRequest, PickResult};
 use crate::state::AppState;
 
 /// 对话框互斥锁：不排队，第二个请求 `try_lock` 失败立即返回冲突。
@@ -26,7 +26,7 @@ pub fn router() -> Router<Arc<AppState>> {
 /// → `{paths: [...]}`；取消返回空数组。
 async fn pick(
     State(_state): State<Arc<AppState>>,
-    Json(dto): Json<PickDto>,
+    Json(dto): Json<PickRequest>,
 ) -> ApiResult<Json<PickResult>> {
     match dto.kind.as_str() {
         "files" | "folder" => {}
@@ -141,7 +141,7 @@ fn find_main_window() -> Option<WindowOwner> {
 #[cfg(test)]
 pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // POST /api/dialog/pick
-    c.request::<PickDto>("POST /api/dialog/pick");
+    c.request::<PickRequest>("POST /api/dialog/pick");
     c.response::<PickResult>("POST /api/dialog/pick");
 }
 
@@ -170,7 +170,7 @@ mod tests {
     /// 请求体形态锁死：`kind` 是字符串（files / folder），其余字段可省略。
     #[test]
     fn pick_dto_parses() {
-        let dto: PickDto = serde_json::from_value(json!({
+        let dto: PickRequest = serde_json::from_value(json!({
             "kind": "files",
             "multiple": true,
             "dir": "C:\\照片",
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(dto.dir.as_deref(), Some("C:\\照片"));
         assert_eq!(dto.title.as_deref(), Some("选择照片"));
 
-        let bare: PickDto =
+        let bare: PickRequest =
             serde_json::from_value(json!({"kind": "folder"})).expect("最小请求体应可解析");
         assert_eq!(bare.kind, "folder");
         assert!(!bare.multiple, "multiple 缺省为 false");

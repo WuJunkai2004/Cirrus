@@ -73,7 +73,7 @@ struct StatusInfo {
     note: Option<String>,
 }
 
-/// 一次传输任务；REST 与 SSE 共用同一 JSON 形状（[`TransferDto`]）。
+/// 一次传输任务；REST 与 SSE 共用同一 JSON 形状（[`TransferView`]）。
 pub struct Transfer {
     pub id: Uuid,
     pub kind: TransferKind,
@@ -93,7 +93,7 @@ pub struct Transfer {
     /// 取消/清理时需要删除的本地路径。
     cleanup: Mutex<Vec<PathBuf>>,
     /// 发起这次传输的账号名（账号会话才有；本机 / 主人 / 同步任务为 `None`）。
-    /// 只用于任务按发起者隔离，不进 [`TransferDto`]（不发给前端）。
+    /// 只用于任务按发起者隔离，不进 [`TransferView`]（不发给前端）。
     owner: Mutex<Option<String>>,
     last_emit: Mutex<Option<Instant>>,
 }
@@ -102,7 +102,7 @@ pub struct Transfer {
 /// 每条 `transfer` 事件的数据（REST 与 SSE 共用同一形状）。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct TransferDto {
+pub struct TransferView {
     pub id: String,
     pub kind: TransferKind,
     /// 任务名（如「上传 3 个文件」）。
@@ -355,9 +355,9 @@ impl Transfer {
         true
     }
 
-    pub fn snapshot(&self) -> TransferDto {
+    pub fn snapshot(&self) -> TransferView {
         let info = self.info.lock().unwrap();
-        TransferDto {
+        TransferView {
             id: self.id.to_string(),
             kind: self.kind,
             name: self.name.clone(),
@@ -442,7 +442,7 @@ mod tests {
     /// 不是布尔；`error` / `note` 恒发、可为 null）。旧 `json!` 形态。
     #[test]
     fn transfer_dto_shape_is_locked() {
-        let dto = TransferDto {
+        let dto = TransferView {
             id: "019876ea-1".to_string(),
             kind: TransferKind::Upload,
             name: "上传 3 个文件".to_string(),
@@ -472,7 +472,7 @@ mod tests {
             })
         );
         // 失败收尾：error 有值、note 为 null，两个键都不缺。
-        let failed = TransferDto {
+        let failed = TransferView {
             kind: TransferKind::Download,
             status: TransferStatus::Failed,
             error: Some("有 1 个子目录没能列出".to_string()),

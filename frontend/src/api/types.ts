@@ -5,19 +5,19 @@
  */
 export type * from './contract.generated'
 
-import type { AccountDto, Permission, RemoteSettingsDto, SyncTaskDef } from './contract.generated'
+import type { AccountRequest, Permission, RemoteSettingsRequest, SyncTaskDef } from './contract.generated'
 
 /**
- * 新建账号的请求比 DTO 严：名字与密码必给（`AccountDto` 为了兼容「更新时省略 = 不改」
+ * 新建账号的请求比 DTO 严：名字与密码必给（`AccountRequest` 为了兼容「更新时省略 = 不改」
  * 做成全可省略，新建不能省）。
  */
-export type AccountCreateRequest = Required<Pick<AccountDto, 'name' | 'password'>> & AccountDto
+export type AccountCreateRequest = Required<Pick<AccountRequest, 'name' | 'password'>> & AccountRequest
 
 /**
  * `PUT /api/system/remote` 的请求比 DTO 严：后端整份替换（省略开关就是关闭、
  * 省略白名单就是清空，只有密码是「不给 = 不改」），所以除密码外必须给全。
  */
-export type RemoteSetRequest = Required<Omit<RemoteSettingsDto, 'password'>> & RemoteSettingsDto
+export type RemoteSetRequest = Required<Omit<RemoteSettingsRequest, 'password'>> & RemoteSettingsRequest
 
 /**
  * 创建 / 更新同步任务的请求比 DTO 严：后端校验 direction / local_dir / cloud_dir

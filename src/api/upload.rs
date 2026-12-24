@@ -84,7 +84,7 @@ pub struct PlannedFile {
 
 /// `POST /api/upload/begin` 的请求体：上传清单。
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct BeginUploadDto {
+pub struct BeginUploadRequest {
     /// 云端目标目录（即数据的落点）。
     pub path: String,
     /// 同名冲突时放行（云端给新文件另分配名字）；缺省 false。
@@ -106,7 +106,7 @@ pub struct UploadPlan {
 
 /// `POST /api/upload/local` 的请求体：后端直读本机路径上传。
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct LocalUploadDto {
+pub struct LocalUploadRequest {
     /// 本机的文件或目录路径。
     pub local_path: String,
     /// 云端目标目录。
@@ -174,7 +174,7 @@ pub struct BeginUploadResult {
 pub async fn begin(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Json(mut dto): Json<BeginUploadDto>,
+    Json(mut dto): Json<BeginUploadRequest>,
 ) -> ApiResult<Json<BeginUploadResult>> {
     let remote_dir = normalized_dir(&dto.path);
     session.check_path(&remote_dir)?;
@@ -1474,7 +1474,7 @@ async fn planned_bytes(items: &[UploadItem]) -> i64 {
 /// 前端需显式确认）。支持文件或目录。
 pub async fn local(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<LocalUploadDto>,
+    Json(dto): Json<LocalUploadRequest>,
 ) -> ApiResult<Json<dto::TaskIdResult>> {
     let local = PathBuf::from(dto.local_path.trim());
     if local.as_os_str().is_empty() {
@@ -1818,10 +1818,10 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // 整批）共用一个响应体
     c.response::<dto::TaskIdResult>("POST /api/upload");
     // POST /api/upload/begin
-    c.request::<BeginUploadDto>("POST /api/upload/begin");
+    c.request::<BeginUploadRequest>("POST /api/upload/begin");
     c.response::<BeginUploadResult>("POST /api/upload/begin");
     // POST /api/upload/local
-    c.request::<LocalUploadDto>("POST /api/upload/local");
+    c.request::<LocalUploadRequest>("POST /api/upload/local");
     c.response::<dto::TaskIdResult>("POST /api/upload/local");
 }
 
@@ -1870,7 +1870,7 @@ mod tests {
     /// 请求体形态锁死：begin 清单的 `sha256` 可省略；local 直传的 `force` 可省略。
     #[test]
     fn upload_request_dtos_parse() {
-        let begin: BeginUploadDto = serde_json::from_value(json!({
+        let begin: BeginUploadRequest = serde_json::from_value(json!({
             "path": "/相册",
             "force": true,
             "files": [
@@ -1887,7 +1887,7 @@ mod tests {
         assert_eq!(begin.files[0].sha256.as_deref(), Some(SHA256_FOR_TEST));
         assert_eq!(begin.files[1].sha256, None, "sha256 可省略");
 
-        let local: LocalUploadDto =
+        let local: LocalUploadRequest =
             serde_json::from_value(json!({"local_path": "C:\\照片", "remote_dir": "/备份"}))
                 .expect("local 请求体应可解析");
         assert_eq!(local.local_path, "C:\\照片");

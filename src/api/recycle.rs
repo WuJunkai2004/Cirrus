@@ -29,7 +29,7 @@ pub struct RecycleQuery {
 
 /// `POST /api/recycle/restore`、`POST /api/recycle/delete` 的请求体。
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct RecycleIdsDto {
+pub struct RecycleIdsRequest {
     /// 要操作的回收站条目 id（非空，一次最多 100 个）。
     pub ids: Vec<String>,
 }
@@ -133,7 +133,7 @@ pub async fn list(
 /// `POST /api/recycle/restore`：批量还原到删除前的原位置。
 pub async fn restore(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<RecycleIdsDto>,
+    Json(dto): Json<RecycleIdsRequest>,
 ) -> ApiResult<Json<RecycleMutationResult>> {
     validate_ids(&dto.ids).map_err(ApiError::bad_request)?;
     let client = state.client().await?;
@@ -155,7 +155,7 @@ pub async fn restore(
 /// 有一个不在回收站（已还原 / 已删除）就整批不提交。
 pub async fn delete(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<RecycleIdsDto>,
+    Json(dto): Json<RecycleIdsRequest>,
 ) -> ApiResult<Json<RecycleMutationResult>> {
     validate_ids(&dto.ids).map_err(ApiError::bad_request)?;
     let client = state.client().await?;
@@ -180,8 +180,8 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     c.response::<RecycleMutationResult>("POST /api/recycle/restore");
     c.response::<RecycleMutationResult>("POST /api/recycle/delete");
     // POST /api/recycle/restore、POST /api/recycle/delete 的请求体
-    c.request::<RecycleIdsDto>("POST /api/recycle/restore");
-    c.request::<RecycleIdsDto>("POST /api/recycle/delete");
+    c.request::<RecycleIdsRequest>("POST /api/recycle/restore");
+    c.request::<RecycleIdsRequest>("POST /api/recycle/delete");
 }
 
 #[cfg(test)]
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn recycle_ids_dto_shape_is_locked() {
         // 请求体：锁「后端能接受这个形态」（请求 DTO 只有 Deserialize）。
-        let parsed: RecycleIdsDto =
+        let parsed: RecycleIdsRequest =
             serde_json::from_value(json!({"ids": ["a-1", "b-2"]})).expect("请求体应可解析");
         assert_eq!(parsed.ids, ["a-1", "b-2"]);
     }

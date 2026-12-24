@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// `POST /api/dialog/pick` 的请求体。
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct PickDto {
+pub struct PickRequest {
     /// `"files"`（选文件）或 `"folder"`（选文件夹）。
     pub kind: String,
     /// 仅 `kind == "files"` 时有意义：允许一次选多个文件；缺省 false。

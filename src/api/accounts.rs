@@ -37,7 +37,7 @@ const MAX_ACCOUNTS: usize = 64;
 /// `permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回
 /// 422 纯文本，而不是统一的 `{code, message}`。
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AccountDto {
+pub struct AccountRequest {
     pub name: Option<String>,
     pub password: Option<String>,
     pub root: Option<String>,
@@ -84,7 +84,7 @@ pub async fn list(State(state): State<Arc<AppState>>) -> ApiResult<Json<AccountL
 /// `POST /api/system/accounts`：新建账号。
 pub async fn create(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<AccountDto>,
+    Json(dto): Json<AccountRequest>,
 ) -> ApiResult<Json<AccountView>> {
     let accounts = state.settings.read().unwrap().accounts.clone();
     // 新建时密码必填；哈希失败是服务器侧问题（argon2 内部错误），不是请求的错。
@@ -107,7 +107,7 @@ pub async fn create(
 pub async fn update(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(dto): Json<AccountDto>,
+    Json(dto): Json<AccountRequest>,
 ) -> ApiResult<Json<AccountView>> {
     let accounts = state.settings.read().unwrap().accounts.clone();
     let current = find_account(&accounts, &id)?.clone();
@@ -266,7 +266,7 @@ fn parse_permissions(raw: &[String]) -> Result<Vec<Permission>, ApiError> {
 /// 根据请求体构建新账号（纯函数）：`password_hash` 由调用方先哈希好传入
 /// （纯函数不做 argon2）。校验失败返回 400，调用方保证此时不改动任何状态。
 fn build_new_account(
-    dto: &AccountDto,
+    dto: &AccountRequest,
     accounts: &[Account],
     password_hash: &str,
 ) -> Result<Account, ApiError> {
@@ -289,7 +289,7 @@ fn build_new_account(
 /// 根据请求体构建更新后的账号（纯函数）：省略的字段沿用当前值；
 /// `new_password_hash` 是本次显式提供的新密码的哈希，未提供时沿用当前哈希。
 fn build_updated_account(
-    dto: &AccountDto,
+    dto: &AccountRequest,
     current: &Account,
     accounts: &[Account],
     new_password_hash: Option<&str>,
@@ -371,10 +371,10 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // GET /api/system/accounts：全部账号（AccountView 随列表嵌套进 $defs，方向沿用根）
     c.response::<AccountList>("GET /api/system/accounts");
     // POST /api/system/accounts：新建
-    c.request::<AccountDto>("POST /api/system/accounts");
+    c.request::<AccountRequest>("POST /api/system/accounts");
     c.response::<AccountView>("POST /api/system/accounts");
     // PUT /api/system/accounts/{id}：更新（省略的字段不改）
-    c.request::<AccountDto>("PUT /api/system/accounts/{id}");
+    c.request::<AccountRequest>("PUT /api/system/accounts/{id}");
     c.response::<AccountView>("PUT /api/system/accounts/{id}");
     // DELETE /api/system/accounts/{id}
     c.response::<dto::OkResult>("DELETE /api/system/accounts/{id}");
@@ -399,8 +399,8 @@ mod tests {
     }
 
     /// 只有 name / password 的请求体。
-    fn dto(name: Option<&str>, password: Option<&str>) -> AccountDto {
-        AccountDto {
+    fn dto(name: Option<&str>, password: Option<&str>) -> AccountRequest {
+        AccountRequest {
             name: name.map(str::to_string),
             password: password.map(str::to_string),
             root: None,
@@ -432,7 +432,7 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         );
-        let explicit = AccountDto {
+        let explicit = AccountRequest {
             name: Some("bob".into()),
             password: Some("secret".into()),
             root: Some("/相册//旅行/".into()),

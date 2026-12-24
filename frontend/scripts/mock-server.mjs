@@ -604,7 +604,7 @@ function removeRecycleByIds(ids) {
 // ---------- SSE ----------
 const sseClients = new Set()
 /**
- * 广播一条 SSE 事件（TransferDto 形状）。owner = 事件归属的会话侧（'local' 本机任务 /
+ * 广播一条 SSE 事件（TransferView 形状）。owner = 事件归属的会话侧（'local' 本机任务 /
  * 'account' 账号任务）：账号会话的实例只推送账号自己的事件，与后端「传输任务按发起账号
  * 隔离」一致。对象就是要发的形状：不论有没有连接都按契约校验。
  */
@@ -618,7 +618,7 @@ function sseSend(obj, owner = 'local') {
 const transfers = new Map() // id -> task
 let taskSeq = 0
 
-/** 任务的对外视图（TransferDto）：owner / timer 是 mock 的内部字段，不外发 */
+/** 任务的对外视图（TransferView）：owner / timer 是 mock 的内部字段，不外发 */
 function transferView(t) {
   return {
     id: t.id,
@@ -1143,7 +1143,7 @@ const server = createServer(async (req, res) => {
       const body = await readJson()
       const remotePath = String(body.remote_path ?? '')
       if (!exists(remotePath)) return bad(res, 404, `不存在：${remotePath}`)
-      // target = 云端路径（浏览器保存的目录下发，见 TransferDto.target 的注释）
+      // target = 云端路径（浏览器保存的目录下发，见 TransferView.target 的注释）
       const task = makeTask(baseName(remotePath), 20 * 1024 * 1024, 'download', remotePath)
       return ok(res, { task_id: task.id })
     }
@@ -1236,7 +1236,7 @@ const server = createServer(async (req, res) => {
       const body = await readJson()
       const localPath = String(body.local_path ?? '')
       if (!localPath.trim()) return bad(res, 400, 'local_path 不能为空')
-      // target = 云端目标目录（LocalUploadDto.remote_dir）
+      // target = 云端目标目录（LocalUploadRequest.remote_dir）
       const task = makeTask(
         localPath.split(/[\\/]/).pop() || 'local.bin',
         12 * 1024 * 1024,
@@ -1309,7 +1309,7 @@ const server = createServer(async (req, res) => {
     if (p === '/api/downloads/local' && req.method === 'POST') {
       const body = await readJson()
       const first = String(body.paths?.[0] ?? '')
-      // target = 本机目标目录（落盘下载，见 TransferDto.target 的注释）
+      // target = 本机目标目录（落盘下载，见 TransferView.target 的注释）
       const task = makeTask(
         baseName(first) || 'download',
         8 * 1024 * 1024,

@@ -1,9 +1,9 @@
-import type { TransferDto, TransferKind, TransferStatus } from './types'
+import type { TransferView, TransferKind, TransferStatus } from './types'
 
 export type SseState = 'connecting' | 'open' | 'error'
 
 export interface SseHandlers {
-  onEvent: (e: TransferDto) => void
+  onEvent: (e: TransferView) => void
   onState: (s: SseState) => void
 }
 
@@ -31,11 +31,11 @@ let warnedKind = false
 let warnedStatus = false
 
 /**
- * 宽容解析 SSE JSON（字段缺失 / 类型不对时给默认值），产出完整的 TransferDto。
+ * 宽容解析 SSE JSON（字段缺失 / 类型不对时给默认值），产出完整的 TransferView。
  * kind / status 不在契约枚举里（后端版本更新发了新值）时丢弃整条事件并 console.warn
  * 一次——产出枚举外的值会让按枚举收紧的下游代码出乱子，旧的 'transfer' 兜底从未被后端发过。
  */
-export function normalizeEvent(raw: unknown): TransferDto | null {
+export function normalizeEvent(raw: unknown): TransferView | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
   if (typeof r.id !== 'string') return null

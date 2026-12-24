@@ -59,7 +59,7 @@ export interface UploadLocalRequest {
 }
 
 /** 账号添加 / 编辑对话框请求 */
-export interface AccountRequest {
+export interface AccountDialogRequest {
   kind: 'account'
   /** 提供时为编辑该账号；缺省 = 新建 */
   account?: AccountView
@@ -107,7 +107,7 @@ export type DialogRequest =
   | PreviewRequest
   | UploadLocalRequest
   | PropsRequest
-  | AccountRequest
+  | AccountDialogRequest
   | OperationProgressRequest
 
 /** 栈条目：带自增 id 供叠放渲染时做 key（弹窗栈后开在上，Esc 只关栈顶） */

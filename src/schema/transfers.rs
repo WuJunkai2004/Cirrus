@@ -2,11 +2,11 @@
 
 use serde::Serialize;
 
-use crate::transfer::TransferDto;
+use crate::transfer::TransferView;
 
 /// `GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct TransferList(pub Vec<TransferDto>);
+pub struct TransferList(pub Vec<TransferView>);
 
 /// `DELETE /api/transfers/{id}` 对任务做了什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]

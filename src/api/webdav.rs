@@ -14,7 +14,7 @@ use axum::extract::State;
 
 use crate::config::{Account, AppSettings, WebdavSettings};
 use crate::error::{ApiError, ApiResult};
-use crate::schema::webdav::{WebdavSettingsDto, WebdavStatus};
+use crate::schema::webdav::{WebdavSettingsRequest, WebdavStatus};
 use crate::state::AppState;
 use crate::webdav;
 
@@ -26,7 +26,7 @@ pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<WebdavSta
 /// `PUT /api/system/webdav`：更新设置并立即生效。
 pub async fn put(
     State(state): State<Arc<AppState>>,
-    Json(dto): Json<WebdavSettingsDto>,
+    Json(dto): Json<WebdavSettingsRequest>,
 ) -> ApiResult<Json<WebdavStatus>> {
     let accounts = state.remote.accounts();
     // 构建与校验保持纯函数，便于单测。
@@ -83,7 +83,7 @@ pub fn autostart(state: Arc<AppState>) {
 /// `/dav` 路径，没有独立监听了。校验失败返回 400，调用方保证此时不改动任何状态。
 /// 不变量：开启服务 ⇒ 至少一个带 WebDAV 权限的账号。
 fn build_settings(
-    dto: &WebdavSettingsDto,
+    dto: &WebdavSettingsRequest,
     accounts: &[Account],
 ) -> Result<WebdavSettings, ApiError> {
     let next = WebdavSettings {
@@ -112,7 +112,7 @@ pub(crate) fn collect_contract(c: &mut crate::api::contract::Contract) {
     // GET /api/system/webdav：服务开关的当前状态
     c.response::<WebdavStatus>("GET /api/system/webdav");
     // PUT /api/system/webdav：请求体只有 enabled，且可省略
-    c.request::<WebdavSettingsDto>("PUT /api/system/webdav");
+    c.request::<WebdavSettingsRequest>("PUT /api/system/webdav");
     c.response::<WebdavStatus>("PUT /api/system/webdav");
 }
 
@@ -122,8 +122,8 @@ mod tests {
     use crate::config::Permission;
     use serde_json::json;
 
-    fn dto(enabled: bool) -> WebdavSettingsDto {
-        WebdavSettingsDto { enabled }
+    fn dto(enabled: bool) -> WebdavSettingsRequest {
+        WebdavSettingsRequest { enabled }
     }
 
     fn account(permissions: &[Permission]) -> Account {

@@ -4,23 +4,23 @@
  */
 
 /**
+ * `GET /api/system/accounts` 的响应：全部账号。
+ */
+export interface AccountList {
+  accounts: AccountView[]
+}
+
+/**
  * 账号的创建 / 更新请求体：省略的字段在更新时表示「不改」。
  *
  * `permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回
  * 422 纯文本，而不是统一的 `{code, message}`。
  */
-export interface AccountDto {
+export interface AccountRequest {
   name?: string | null
   password?: string | null
   permissions?: string[] | null
   root?: string | null
-}
-
-/**
- * `GET /api/system/accounts` 的响应：全部账号。
- */
-export interface AccountList {
-  accounts: AccountView[]
 }
 
 /**
@@ -64,7 +64,7 @@ export interface AuthStatus {
 /**
  * `POST /api/upload/begin` 的请求体：上传清单。
  */
-export interface BeginUploadDto {
+export interface BeginUploadRequest {
   /**
    * 要上传的文件清单。
    */
@@ -112,7 +112,7 @@ export interface CancelResult {
  */
 export type CancelStatus = 'cancelled' | 'removed'
 
-export interface CopyDto {
+export interface CopyRequest {
   /**
    * 目标目录里已有同名文件时放行；涉及目录的冲突照旧报错。缺省 false。
    */
@@ -121,14 +121,14 @@ export interface CopyDto {
   target_dir: string
 }
 
-export interface CreateDownloadDto {
+export interface CreateDownloadRequest {
   /**
    * 要下发的云端路径（文件或目录）。
    */
   remote_path: string
 }
 
-export interface DeleteDto {
+export interface DeleteRequest {
   path: string
   /**
    * 目录连同内容一并移入回收站；缺省 false。
@@ -146,15 +146,15 @@ export interface DownloadLink {
   url: string
 }
 
-export interface EndpointDto {
+export type EndpointKindRequest = 'local' | 'cloud'
+
+export interface EndpointRequest {
   /**
    * 本机目录或云端目录的路径（按 `type`）。
    */
   path: string
-  type: EndpointKindDto
+  type: EndpointKindRequest
 }
-
-export type EndpointKindDto = 'local' | 'cloud'
 
 /**
  * 所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。
@@ -170,7 +170,7 @@ export interface ErrorBody {
   message: string
 }
 
-export interface ExecuteDto {
+export interface ExecuteRequest {
   plan_id: string
 }
 
@@ -279,7 +279,7 @@ export interface GalleryResult {
  */
 export type ItemKind = 'file' | 'dir'
 
-export interface LocalDownloadDto {
+export interface LocalDownloadRequest {
   /**
    * 已存在的本机目标目录。
    */
@@ -297,7 +297,7 @@ export interface LocalDownloadDto {
 /**
  * `POST /api/upload/local` 的请求体：后端直读本机路径上传。
  */
-export interface LocalUploadDto {
+export interface LocalUploadRequest {
   /**
    * 同名冲突时放行；缺省 false。
    */
@@ -312,7 +312,7 @@ export interface LocalUploadDto {
   remote_dir: string
 }
 
-export interface LoginDto {
+export interface LoginRequest {
   /**
    * 粘贴的 authorization 值、带 `Basic ` 前缀的值或整条 Cookie 串。
    */
@@ -335,7 +335,7 @@ export interface LoginResult {
  */
 export type Media = 'image' | 'video'
 
-export interface MoveDto {
+export interface MoveRequest {
   sources: string[]
   target_dir: string
 }
@@ -360,7 +360,7 @@ export interface OpenResult {
   ok: boolean
 }
 
-export interface PathDto {
+export interface PathRequest {
   path: string
 }
 
@@ -372,7 +372,7 @@ export type Permission = 'dav-read' | 'dav-write' | 'web' | 'web-upload' | 'web-
 /**
  * `POST /api/dialog/pick` 的请求体。
  */
-export interface PickDto {
+export interface PickRequest {
   /**
    * 对话框初始目录（本机路径）。
    */
@@ -417,7 +417,7 @@ export interface PlannedFile {
 /**
  * `POST /api/recycle/restore`、`POST /api/recycle/delete` 的请求体。
  */
-export interface RecycleIdsDto {
+export interface RecycleIdsRequest {
   /**
    * 要操作的回收站条目 id（非空，一次最多 100 个）。
    */
@@ -484,7 +484,7 @@ export interface RecycleMutationResult {
  * `password` 是例外：省略 / null / 空串 = 不改密码；非空 = 设置新密码。
  * 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略。
  */
-export interface RemoteSettingsDto {
+export interface RemoteSettingsRequest {
   /**
    * 允许连接的域名（经反向代理 / 穿透时用，请求的 Host 必须在表里）。
    */
@@ -514,7 +514,7 @@ export interface RemoteStatus {
   password_set: boolean
 }
 
-export interface RenameDto {
+export interface RenameRequest {
   /**
    * 新名字已被别的文件占用时放行；涉及目录的冲突照旧报错。缺省 false。
    */
@@ -570,14 +570,14 @@ export type SyncChange = 'new' | 'changed' | 'verify'
  */
 export type SyncDirection = 'upload' | 'download'
 
-export interface SyncExecuteDto {
+export interface SyncExecuteRequest {
   plan_id: string
 }
 
 /**
- * 同步选项（`SyncPlanDto.options`），全部可省略。
+ * 同步选项（`SyncPlanRequest.options`），全部可省略。
  */
-export interface SyncOptionsDto {
+export interface SyncOptionsRequest {
   /**
    * 删除目标端里来源端没有的条目；缺省 false。
    */
@@ -697,10 +697,10 @@ export type SyncPlanAction =
       action: 'unknown'
     }
 
-export interface SyncPlanDto {
-  dest: EndpointDto
-  options?: SyncOptionsDto
-  source: EndpointDto
+export interface SyncPlanRequest {
+  dest: EndpointRequest
+  options?: SyncOptionsRequest
+  source: EndpointRequest
 }
 
 /**
@@ -727,7 +727,7 @@ export interface SyncRunSummary {
  * `daily`（带 `time`，`HH:MM`）；其余回 400。只作为请求侧的形态，任务视图里
  * 给的是精确形态 `SyncScheduleView`。
  */
-export interface SyncScheduleDto {
+export interface SyncScheduleRequest {
   minutes?: number | null
   time?: string | null
   type?: string
@@ -736,7 +736,7 @@ export interface SyncScheduleDto {
 /**
  * 任务视图里的计划配置（已校验后的精确形态，`type` 字段判别）。
  *
- * 请求侧是宽类型 `SyncScheduleDto`（宽容解析、后端校验）；响应侧给前端可判别联合。
+ * 请求侧是宽类型 `SyncScheduleRequest`（宽容解析、后端校验）；响应侧给前端可判别联合。
  */
 export type SyncScheduleView =
   | {
@@ -796,7 +796,7 @@ export interface SyncTaskDef {
   /**
    * 计划配置；缺省手动。
    */
-  schedule?: SyncScheduleDto
+  schedule?: SyncScheduleRequest
   /**
    * 监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。
    */
@@ -923,7 +923,7 @@ export interface SystemSettings {
 /**
  * `PUT /api/system/settings` 的请求体：两个字段都可省略，省略按 false 处理。
  */
-export interface SystemSettingsDto {
+export interface SystemSettingsRequest {
   auto_open?: boolean
   autostart?: boolean
 }
@@ -939,10 +939,25 @@ export interface TaskIdResult {
 }
 
 /**
+ * 任务类型。
+ */
+export type TransferKind = 'upload' | 'download' | 'sync'
+
+/**
+ * `GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。
+ */
+export type TransferList = TransferView[]
+
+/**
+ * 任务状态。
+ */
+export type TransferStatus = 'pending' | 'running' | 'finished' | 'failed' | 'cancelled'
+
+/**
  * 传输任务的 JSON 快照：`GET /api/transfers` 的元素，也是 `GET /api/events`
  * 每条 `transfer` 事件的数据（REST 与 SSE 共用同一形状）。
  */
-export interface TransferDto {
+export interface TransferView {
   /**
    * 已确认的字节数（不是布尔；不经确认链路的任务恒为 0）。
    */
@@ -982,25 +997,10 @@ export interface TransferDto {
 }
 
 /**
- * 任务类型。
- */
-export type TransferKind = 'upload' | 'download' | 'sync'
-
-/**
- * `GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。
- */
-export type TransferList = TransferDto[]
-
-/**
- * 任务状态。
- */
-export type TransferStatus = 'pending' | 'running' | 'finished' | 'failed' | 'cancelled'
-
-/**
  * `PUT /api/system/webdav` 的请求体。请求里多出来的旧字段（public / port /
  * username / password / read_only / users）由 serde 忽略。
  */
-export interface WebdavSettingsDto {
+export interface WebdavSettingsRequest {
   enabled?: boolean
 }
 
