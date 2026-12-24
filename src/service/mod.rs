@@ -21,4 +21,5 @@ pub mod remote;
 pub mod sync;
 pub mod system;
 pub mod transfers;
+pub mod upload;
 pub mod webdav;

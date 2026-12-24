@@ -67,7 +67,7 @@ pub struct AppState {
     /// 已生成的同步计划（`SyncPlan` 不可 Clone，执行时 `remove` 取走）。
     pub sync_plans: Mutex<HashMap<Uuid, crate::service::sync::StoredSyncPlan>>,
     /// 浏览器上传登记时定下的计划（`POST /api/upload/begin`），数据请求认领任务时取走。
-    pub upload_plans: Mutex<HashMap<Uuid, crate::api::upload::UploadPlan>>,
+    pub upload_plans: Mutex<HashMap<Uuid, crate::service::upload::UploadPlan>>,
     /// 云端目录列表 TTL 缓存（进目录零等待的关键）。
     pub list_cache: crate::list_cache::ListCache,
     /// SSE 广播。
