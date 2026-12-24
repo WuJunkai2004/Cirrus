@@ -8,6 +8,7 @@
 //!
 //! 依赖方向：`api` → `service` → `repository` → `state` / cloud139。
 
+pub mod accounts;
 pub mod auth;
 pub mod dialog;
 pub mod events;
@@ -16,5 +17,6 @@ pub mod gallery;
 pub mod media;
 pub mod recycle;
 pub mod remote;
+pub mod system;
 pub mod transfers;
 pub mod webdav;
