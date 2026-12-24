@@ -21,11 +21,11 @@ use axum::Json;
 use axum::extract::{Path, State};
 use uuid::Uuid;
 
-use super::dto;
 use crate::config::{self, Account, AppSettings, Permission};
 use crate::error::{ApiError, ApiResult};
 use crate::remote::OWNER_USERNAME;
 use crate::schema::accounts::*;
+use crate::schema::base as dto;
 use crate::state::AppState;
 use crate::webdav;
 

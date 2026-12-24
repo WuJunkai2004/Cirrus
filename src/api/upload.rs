@@ -40,10 +40,10 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::dto;
 use crate::config::Permission;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
+use crate::schema::base as dto;
 use crate::schema::upload::*;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};

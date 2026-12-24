@@ -8,8 +8,8 @@ use axum::extract::State;
 use cloud139::sync::{SyncEndpoint, SyncOptions, SyncPlan as LibSyncPlan, SyncRequest};
 use uuid::Uuid;
 
-use crate::api::dto::TaskIdResult;
 use crate::error::{ApiError, ApiResult};
+use crate::schema::base::TaskIdResult;
 use crate::schema::sync::*;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};

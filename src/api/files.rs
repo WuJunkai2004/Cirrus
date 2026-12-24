@@ -7,9 +7,9 @@ use axum::Json;
 use axum::extract::{Query, State};
 use cloud139::{ConflictPolicy, EntryKind, EntryRef, remove::RemoveOptions};
 
-use super::dto;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
+use crate::schema::base as dto;
 use crate::schema::files::{
     CopyRequest, DeleteRequest, DownloadLink, DownloadQuery, FileItem, FileListResult, ItemKind,
     ListQuery, MoveRequest, PathRequest, RenameRequest,

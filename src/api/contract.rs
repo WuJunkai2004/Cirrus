@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, HashSet};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 
-use super::dto;
 use super::sync_tasks::handlers as sync_tasks_handlers;
+use crate::schema::base as dto;
 
 /// 一个类型在契约里的出现方向。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -222,7 +222,7 @@ impl Contract {
 /// 汇总全部模块的登记。
 pub(crate) fn collect() -> Contract {
     let mut c = Contract::default();
-    // api::dto 的共用形态：ErrorBody 不按路由登记（任何接口都可能回错误体，
+    // schema::base 的共用形态：ErrorBody 不按路由登记（任何接口都可能回错误体，
     // build 里记成顶层的 x-cirrus-error）。带路由的登记都跟着各自的 handler 模块走。
     c.error_body::<dto::ErrorBody>();
     super::files::collect_contract(&mut c);

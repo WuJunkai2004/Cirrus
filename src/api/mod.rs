@@ -21,9 +21,6 @@ pub mod transfers;
 pub mod upload;
 pub mod webdav;
 
-// 跨 handler 共用的接口形态（进契约，见 `contract`）。
-pub mod dto;
-
 use std::borrow::Cow;
 use std::sync::Arc;
 

@@ -9,6 +9,7 @@
 
 pub mod accounts;
 pub mod auth;
+pub mod base;
 pub mod dialog;
 pub mod downloads;
 pub mod files;

@@ -39,7 +39,7 @@ use crate::remote::Session;
 use crate::schema::downloads::*;
 use crate::state::AppState;
 
-use super::dto;
+use crate::schema::base as dto;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::util;
 use crate::zip_stream::{ZipEntry, ZipStream};

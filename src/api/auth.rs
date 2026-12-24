@@ -6,10 +6,10 @@ use axum::Extension;
 use axum::Json;
 use axum::extract::State;
 
-use super::dto;
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
 use crate::schema::auth::*;
+use crate::schema::base as dto;
 use crate::state::AppState;
 
 pub async fn status(

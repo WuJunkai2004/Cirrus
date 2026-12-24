@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use cloud139::ClientError;
 
-use crate::api::dto::ErrorBody;
+use crate::schema::base::ErrorBody;
 
 /// API 层错误，可从 [`ClientError`] 转换，最终渲染为 JSON。
 #[derive(Debug, Clone)]
@@ -121,7 +121,7 @@ fn classify(err: &ClientError) -> (StatusCode, &'static str) {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status;
-        // 响应体的形态由 `api::dto::ErrorBody` 定（进接口契约）。
+        // 响应体的形态由 `crate::schema::base::ErrorBody` 定（进接口契约）。
         (
             status,
             Json(ErrorBody {

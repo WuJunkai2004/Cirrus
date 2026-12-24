@@ -5,10 +5,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use super::dto;
 use crate::config::AppSettings;
 use crate::desktop;
 use crate::error::{ApiError, ApiResult};
+use crate::schema::base as dto;
 use crate::schema::system::*;
 use crate::state::AppState;
 use crate::util::display_path;

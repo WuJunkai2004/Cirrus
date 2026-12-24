@@ -16,8 +16,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::dto::{OkResult, TaskIdResult};
 use crate::error::{ApiError, ApiResult};
+use crate::schema::base::{OkResult, TaskIdResult};
 use crate::schema::sync::SyncPlan;
 use crate::state::AppState;
 use crate::util;
