@@ -1394,7 +1394,7 @@ mod tests {
             ..AppSettings::default()
         };
         let (state, port, server) = spawn_server(settings).await;
-        crate::api::webdav::autostart(Arc::clone(&state));
+        crate::service::webdav::autostart(Arc::clone(&state));
 
         // WebDAV 账号凭据正确：放行（不是主服务访问密码的 401）。
         let request = format!(
@@ -1438,7 +1438,7 @@ mod tests {
             ..AppSettings::default()
         })
         .await;
-        crate::api::webdav::autostart(Arc::clone(&state));
+        crate::service::webdav::autostart(Arc::clone(&state));
 
         let request = format!(
             "PROPFIND /dav/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1462,7 +1462,7 @@ mod tests {
     #[tokio::test]
     async fn reject_precedes_dav_yield() {
         let (state, port, server) = spawn_server(AppSettings::default()).await; // 远程访问未开启
-        crate::api::webdav::autostart(Arc::clone(&state)); // 服务开着也无济于事
+        crate::service::webdav::autostart(Arc::clone(&state)); // 服务开着也无济于事
 
         let request = "GET /dav/ HTTP/1.1\r\nHost: evil.test\r\n\r\n";
         let bytes = raw_request(port, request).await;
@@ -1487,7 +1487,7 @@ mod tests {
             ..AppSettings::default()
         })
         .await;
-        crate::api::webdav::autostart(Arc::clone(&state));
+        crate::service::webdav::autostart(Arc::clone(&state));
         for target in ["/dav", "/dav/", "/dav/a/b"] {
             let request = format!(
                 "OPTIONS {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"

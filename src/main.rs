@@ -131,7 +131,7 @@ async fn main() {
     state.schedule_cache_trim();
     // 配置里开启了 WebDAV 时自动开启（构建快照放进共享状态，挂在 /dav）；
     // 失败只记录，不影响主服务。
-    api::webdav::autostart(Arc::clone(&state));
+    service::webdav::autostart(Arc::clone(&state));
 
     // 托盘在独立线程里创建（失败只降级，不影响主服务）；
     // 后台预热 PWA 快捷方式搜索（info 接口的 app_installed）。

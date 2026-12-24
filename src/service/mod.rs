@@ -15,4 +15,6 @@ pub mod files;
 pub mod gallery;
 pub mod media;
 pub mod recycle;
+pub mod remote;
 pub mod transfers;
+pub mod webdav;
