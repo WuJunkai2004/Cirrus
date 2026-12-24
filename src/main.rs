@@ -19,6 +19,7 @@ mod guard;
 mod list_cache;
 mod progress;
 mod remote;
+mod schema;
 mod state;
 mod transfer;
 mod util;

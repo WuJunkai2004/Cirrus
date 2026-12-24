@@ -1,0 +1,10 @@
+//! 接口形态（请求 / 响应 DTO）。
+//!
+//! 单一来源就是这里：契约（`contract.schema.json` / 前端 `contract.generated.ts`）
+//! 由 schemars 从这些类型生成。**逻辑在 `crate::api`，类型定义在这里**。
+//!
+//! 少数「领域类型恰好被序列化进接口」的（`config::Permission`、`remote::SessionInfo`
+//! / `SessionKind`、`transfer::TransferDto` / `TransferKind` / `TransferStatus`）
+//! 留在各自领域模块，契约直接引用它们——避免领域反向依赖 schema。
+
+pub mod files;
