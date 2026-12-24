@@ -10,18 +10,12 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use cloud139::{Cloud139, Entry, EntryKind, download::DownloadOptions};
-use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
+use crate::schema::media::MediaQuery;
 use crate::state::AppState;
 use crate::util;
-
-/// `/api/preview`、`/api/thumb` 的查询参数。
-#[derive(Debug, Deserialize)]
-pub struct MediaQuery {
-    pub path: String,
-}
 
 /// `GET /api/preview?path=`：原文件缓存后以 Range 方式流式服务（视频 seek）。
 pub async fn preview(

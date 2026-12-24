@@ -30,13 +30,13 @@ use cloud139::{
     download::{DownloadOptions, OpenFileOptions, OpenedFile},
 };
 use futures::StreamExt;
-use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
+use crate::schema::downloads::*;
 use crate::state::AppState;
 
 use super::dto;
@@ -48,12 +48,6 @@ use crate::zip_stream::{ZipEntry, ZipStream};
 const PIPE_BYTES: usize = 256 * 1024;
 /// 登记后浏览器一直没来取：到点作废，不留永远的 pending。
 const PENDING_TTL: Duration = Duration::from_secs(60);
-
-#[derive(Deserialize, schemars::JsonSchema)]
-pub struct CreateDownloadRequest {
-    /// 要下发的云端路径（文件或目录）。
-    pub remote_path: String,
-}
 
 /// `POST /api/downloads`：登记一个待下发任务（`pending`）。真正的列目录与下发在
 /// `GET /api/downloads/{id}` 里做——浏览器一连上就开始收字节。
@@ -497,17 +491,6 @@ pub async fn remove(
 }
 
 // ---------- 下载到本机文件夹 ----------
-
-#[derive(Deserialize, schemars::JsonSchema)]
-pub struct LocalDownloadRequest {
-    /// 云端路径（文件或目录）。
-    pub paths: Vec<String>,
-    /// 已存在的本机目标目录。
-    pub local_dir: String,
-    /// 覆盖同名目标；缺省跳过。
-    #[serde(default)]
-    pub overwrite: bool,
-}
 
 /// 校验并规范化云端路径列表：去首尾空白，拒绝空串与根目录。
 fn validate_remote_paths(raw: &[String]) -> ApiResult<Vec<String>> {

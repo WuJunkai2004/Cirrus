@@ -7,7 +7,17 @@
 //! / `SessionKind`、`transfer::TransferView` / `TransferKind` / `TransferStatus`）
 //! 留在各自领域模块，契约直接引用它们——避免领域反向依赖 schema。
 
+pub mod accounts;
+pub mod auth;
 pub mod dialog;
+pub mod downloads;
 pub mod files;
+pub mod gallery;
+pub mod media;
+pub mod recycle;
+pub mod remote;
+pub mod sync;
+pub mod system;
 pub mod transfers;
+pub mod upload;
 pub mod webdav;

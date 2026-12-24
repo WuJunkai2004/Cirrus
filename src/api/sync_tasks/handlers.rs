@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::api::dto::{OkResult, TaskIdResult};
-use crate::api::sync::SyncPlan;
 use crate::error::{ApiError, ApiResult};
+use crate::schema::sync::SyncPlan;
 use crate::state::AppState;
 use crate::util;
 
