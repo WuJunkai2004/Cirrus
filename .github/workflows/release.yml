@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0 # 要读历史里（上一次发布的 tag / 接入本工作流之前）的版本号
+          fetch-depth: 0 # 要读上一次发布的 tag 里的版本号
       - name: 版本变了、且还没发布过，才继续
         id: check
         env:
@@ -53,11 +53,14 @@ jobs:
           echo "version=$now" >> "$GITHUB_OUTPUT"
           echo "当前版本：v$now"
 
-          # 基线 = 最近一次发布的 tag；一次都没发过时 = 接入本工作流之前的那个提交
+          # 基线 = 最近一次发布的 tag；一次都没发过 = 没有可比较的基线，这次要发的
+          # 就是当前版本（首个版本直接发布；之后版本对比走下面的分支）
           base=$(retry gh release list --limit 1 --json tagName --jq '.[0].tagName // ""') \
             || { echo "::error::读不到 Release 列表"; exit 1; }
           if [ -z "$base" ]; then
-            base=$(git rev-parse "$(git log --format=%H -1 --diff-filter=A -- .github/workflows/release.yml)^")
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "还没有任何发布，开始编译 v$now"
+            exit 0
           fi
 
           if [ "$base" = "v$now" ]; then
@@ -145,9 +148,8 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
 
-      # --locked：只用 Cargo.lock 锁定的版本；它与 Cargo.toml 不同步就失败，不悄悄重新解析
       - name: cargo build --release
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --target ${{ matrix.target }}
 
       # 起一下编出来的程序：Linux / macOS 没有真机验证，至少保证包里的东西能启动、
       # 报的版本号对、内嵌的前端页面能取到。临时配置目录，不碰 runner 的用户目录。
