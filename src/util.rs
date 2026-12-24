@@ -220,6 +220,11 @@ pub fn format_cloud_time(modified: Option<chrono::DateTime<chrono::Utc>>) -> Str
         .to_string()
 }
 
+/// 路径是否存在（`tokio::fs::try_exists` 的布尔便捷版，出错按不存在）。
+pub async fn exists(path: &Path) -> bool {
+    tokio::fs::try_exists(path).await.unwrap_or(false)
+}
+
 /// 仅测试用：把 `YYYY-MM-DD HH:MM:SS` 的东八区墙钟解析为 UTC 时刻
 /// （`Entry::modified` 字段是 `DateTime<Utc>`）。
 #[cfg(test)]
