@@ -17,7 +17,7 @@
       "type": "object"
     },
     "AccountRequest": {
-      "description": "账号的创建 / 更新请求体：省略的字段在更新时表示「不改」。\n\n`permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回\n422 纯文本，而不是统一的 `{code, message}`。",
+      "description": "账号的创建请求体（`POST /api/system/accounts`）：省略的字段取缺省值。\n\n`permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回\n422 纯文本，而不是统一的 `{code, message}`。",
       "properties": {
         "name": {
           "type": [
@@ -48,6 +48,47 @@
         }
       },
       "title": "AccountRequest",
+      "type": "object"
+    },
+    "AccountUpdateRequest": {
+      "description": "账号的更新请求体（`POST /api/system/accounts/update`）：`id` 定位账号，\n其余字段省略表示「不改」。",
+      "properties": {
+        "id": {
+          "description": "要更新的账号 id。",
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "AccountUpdateRequest",
       "type": "object"
     },
     "AccountView": {
@@ -325,11 +366,15 @@
     },
     "ExecuteRequest": {
       "properties": {
+        "id": {
+          "type": "string"
+        },
         "plan_id": {
           "type": "string"
         }
       },
       "required": [
+        "id",
         "plan_id"
       ],
       "title": "ExecuteRequest",
@@ -481,6 +526,20 @@
         "truncated"
       ],
       "title": "GalleryResult",
+      "type": "object"
+    },
+    "IdRequest": {
+      "description": "以条目 id 定位的写操作（取消传输 / 取消下载 / 删除账号 / 运行同步任务等）的\n统一请求体：全站 RPC 把 id 放进 body，不再走路径参数。",
+      "properties": {
+        "id": {
+          "description": "目标条目的 id（传输任务 id、账号 id、同步任务 id 等）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "IdRequest",
       "type": "object"
     },
     "ItemKind": {
@@ -1551,6 +1610,69 @@
       "title": "SyncTaskList",
       "type": "object"
     },
+    "SyncTaskUpdateRequest": {
+      "description": "`POST /api/sync/tasks/update` 的请求体：`id` 定位任务，其余字段是整份新定义。",
+      "properties": {
+        "cloud_dir": {
+          "default": "",
+          "description": "云端文件夹；不能为空。",
+          "type": "string"
+        },
+        "delete": {
+          "default": false,
+          "description": "镜像删除：删掉目标端里来源端没有的条目，目标端不能是根。只有手动运行会删，\n定时与监控触发的运行永不删除。缺省 false。",
+          "type": "boolean"
+        },
+        "direction": {
+          "$ref": "#/$defs/SyncDirection"
+        },
+        "exclude": {
+          "default": [],
+          "description": "不同步的相对路径模式（如 `*.tmp`）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "要更新的任务 id。",
+          "type": "string"
+        },
+        "local_dir": {
+          "default": "",
+          "description": "本机文件夹；不能为空。",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "description": "任务名；省略或为空时按来源文件夹名生成。",
+          "type": "string"
+        },
+        "recursive": {
+          "default": true,
+          "description": "连子目录一起同步；缺省 true。",
+          "type": "boolean"
+        },
+        "schedule": {
+          "$ref": "#/$defs/SyncScheduleRequest",
+          "default": {
+            "type": "manual"
+          },
+          "description": "计划配置；缺省手动。"
+        },
+        "watch": {
+          "default": false,
+          "description": "监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "direction"
+      ],
+      "title": "SyncTaskUpdateRequest",
+      "type": "object"
+    },
     "SyncTaskView": {
       "description": "任务视图（`GET /api/sync/tasks`、`POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}`\n响应里 `task` 字段的形态）：定义字段平铺 + 运行态字段。",
       "properties": {
@@ -1956,6 +2078,18 @@
     {
       "dir": "req",
       "method": "POST",
+      "path": "/api/downloads/cancel",
+      "type": "IdRequest"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/downloads/cancel",
+      "type": "OkResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
       "path": "/api/downloads/local",
       "type": "LocalDownloadRequest"
     },
@@ -1964,12 +2098,6 @@
       "method": "POST",
       "path": "/api/downloads/local",
       "type": "TaskIdResult"
-    },
-    {
-      "dir": "res",
-      "method": "DELETE",
-      "path": "/api/downloads/{id}",
-      "type": "OkResult"
     },
     {
       "dir": "res",
@@ -2128,46 +2256,64 @@
       "type": "SyncTaskViewResult"
     },
     {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/tasks/delete",
+      "type": "IdRequest"
+    },
+    {
       "dir": "res",
-      "method": "DELETE",
-      "path": "/api/sync/tasks/{id}",
+      "method": "POST",
+      "path": "/api/sync/tasks/delete",
       "type": "OkResult"
     },
     {
       "dir": "req",
-      "method": "PUT",
-      "path": "/api/sync/tasks/{id}",
-      "type": "SyncTaskDef"
-    },
-    {
-      "dir": "res",
-      "method": "PUT",
-      "path": "/api/sync/tasks/{id}",
-      "type": "SyncTaskViewResult"
-    },
-    {
-      "dir": "req",
       "method": "POST",
-      "path": "/api/sync/tasks/{id}/execute",
+      "path": "/api/sync/tasks/execute",
       "type": "ExecuteRequest"
     },
     {
       "dir": "res",
       "method": "POST",
-      "path": "/api/sync/tasks/{id}/execute",
+      "path": "/api/sync/tasks/execute",
       "type": "TaskIdResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/tasks/preview",
+      "type": "IdRequest"
     },
     {
       "dir": "res",
       "method": "POST",
-      "path": "/api/sync/tasks/{id}/preview",
+      "path": "/api/sync/tasks/preview",
       "type": "SyncPlan"
     },
     {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/tasks/run",
+      "type": "IdRequest"
+    },
+    {
       "dir": "res",
       "method": "POST",
-      "path": "/api/sync/tasks/{id}/run",
+      "path": "/api/sync/tasks/run",
       "type": "TaskIdResult"
+    },
+    {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/sync/tasks/update",
+      "type": "SyncTaskUpdateRequest"
+    },
+    {
+      "dir": "res",
+      "method": "POST",
+      "path": "/api/sync/tasks/update",
+      "type": "SyncTaskViewResult"
     },
     {
       "dir": "res",
@@ -2188,21 +2334,27 @@
       "type": "AccountView"
     },
     {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/system/accounts/delete",
+      "type": "IdRequest"
+    },
+    {
       "dir": "res",
-      "method": "DELETE",
-      "path": "/api/system/accounts/{id}",
+      "method": "POST",
+      "path": "/api/system/accounts/delete",
       "type": "OkResult"
     },
     {
       "dir": "req",
-      "method": "PUT",
-      "path": "/api/system/accounts/{id}",
-      "type": "AccountRequest"
+      "method": "POST",
+      "path": "/api/system/accounts/update",
+      "type": "AccountUpdateRequest"
     },
     {
       "dir": "res",
-      "method": "PUT",
-      "path": "/api/system/accounts/{id}",
+      "method": "POST",
+      "path": "/api/system/accounts/update",
       "type": "AccountView"
     },
     {
@@ -2237,13 +2389,13 @@
     },
     {
       "dir": "req",
-      "method": "PUT",
+      "method": "POST",
       "path": "/api/system/remote",
       "type": "RemoteSettingsRequest"
     },
     {
       "dir": "res",
-      "method": "PUT",
+      "method": "POST",
       "path": "/api/system/remote",
       "type": "RemoteStatus"
     },
@@ -2255,13 +2407,13 @@
     },
     {
       "dir": "req",
-      "method": "PUT",
+      "method": "POST",
       "path": "/api/system/settings",
       "type": "SystemSettingsRequest"
     },
     {
       "dir": "res",
-      "method": "PUT",
+      "method": "POST",
       "path": "/api/system/settings",
       "type": "SystemSettings"
     },
@@ -2273,13 +2425,13 @@
     },
     {
       "dir": "req",
-      "method": "PUT",
+      "method": "POST",
       "path": "/api/system/webdav",
       "type": "WebdavSettingsRequest"
     },
     {
       "dir": "res",
-      "method": "PUT",
+      "method": "POST",
       "path": "/api/system/webdav",
       "type": "WebdavStatus"
     },
@@ -2290,9 +2442,15 @@
       "type": "TransferList"
     },
     {
+      "dir": "req",
+      "method": "POST",
+      "path": "/api/transfers/cancel",
+      "type": "IdRequest"
+    },
+    {
       "dir": "res",
-      "method": "DELETE",
-      "path": "/api/transfers/{id}",
+      "method": "POST",
+      "path": "/api/transfers/cancel",
       "type": "CancelResult"
     },
     {

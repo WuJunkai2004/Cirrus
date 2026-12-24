@@ -11,12 +11,27 @@ export interface AccountList {
 }
 
 /**
- * 账号的创建 / 更新请求体：省略的字段在更新时表示「不改」。
+ * 账号的创建请求体（`POST /api/system/accounts`）：省略的字段取缺省值。
  *
  * `permissions` 接成字符串数组自己解析：让 serde 的枚举反序列化直接拒绝会回
  * 422 纯文本，而不是统一的 `{code, message}`。
  */
 export interface AccountRequest {
+  name?: string | null
+  password?: string | null
+  permissions?: string[] | null
+  root?: string | null
+}
+
+/**
+ * 账号的更新请求体（`POST /api/system/accounts/update`）：`id` 定位账号，
+ * 其余字段省略表示「不改」。
+ */
+export interface AccountUpdateRequest {
+  /**
+   * 要更新的账号 id。
+   */
+  id: string
   name?: string | null
   password?: string | null
   permissions?: string[] | null
@@ -171,6 +186,7 @@ export interface ErrorBody {
 }
 
 export interface ExecuteRequest {
+  id: string
   plan_id: string
 }
 
@@ -272,6 +288,17 @@ export interface GalleryResult {
    * 目录数超过上限，遍历提前停止，结果不完整。
    */
   truncated: boolean
+}
+
+/**
+ * 以条目 id 定位的写操作（取消传输 / 取消下载 / 删除账号 / 运行同步任务等）的
+ * 统一请求体：全站 RPC 把 id 放进 body，不再走路径参数。
+ */
+export interface IdRequest {
+  /**
+   * 目标条目的 id（传输任务 id、账号 id、同步任务 id 等）。
+   */
+  id: string
 }
 
 /**
@@ -811,6 +838,50 @@ export interface SyncTaskList {
    * 所有已保存的任务（按保存顺序）。
    */
   tasks: SyncTaskView[]
+}
+
+/**
+ * `POST /api/sync/tasks/update` 的请求体：`id` 定位任务，其余字段是整份新定义。
+ */
+export interface SyncTaskUpdateRequest {
+  /**
+   * 云端文件夹；不能为空。
+   */
+  cloud_dir?: string
+  /**
+   * 镜像删除：删掉目标端里来源端没有的条目，目标端不能是根。只有手动运行会删，
+   * 定时与监控触发的运行永不删除。缺省 false。
+   */
+  delete?: boolean
+  direction: SyncDirection
+  /**
+   * 不同步的相对路径模式（如 `*.tmp`）。
+   */
+  exclude?: string[]
+  /**
+   * 要更新的任务 id。
+   */
+  id: string
+  /**
+   * 本机文件夹；不能为空。
+   */
+  local_dir?: string
+  /**
+   * 任务名；省略或为空时按来源文件夹名生成。
+   */
+  name?: string
+  /**
+   * 连子目录一起同步；缺省 true。
+   */
+  recursive?: boolean
+  /**
+   * 计划配置；缺省手动。
+   */
+  schedule?: SyncScheduleRequest
+  /**
+   * 监控本机文件夹，有变化就上传；仅 upload 方向可用。缺省 false。
+   */
+  watch?: boolean
 }
 
 /**

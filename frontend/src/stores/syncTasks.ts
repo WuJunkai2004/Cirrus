@@ -55,7 +55,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
 
     async update(id: string, def: SyncTaskDefInput): Promise<SyncTaskView | null> {
       try {
-        const { task } = await syncApi.updateTask(id, def)
+        const { task } = await syncApi.updateTask({ id, ...def })
         this.upsert(task)
         return task
       } catch {
@@ -65,7 +65,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
 
     async remove(id: string): Promise<boolean> {
       try {
-        await syncApi.deleteTask(id)
+        await syncApi.deleteTask({ id })
         this.tasks = this.tasks.filter((t) => t.id !== id)
         delete this.activeRuns[id]
         return true
@@ -77,7 +77,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
     /** 立即同步；返回传输任务 id，进度走 SSE */
     async run(id: string): Promise<string | null> {
       try {
-        const r = await syncApi.runTask(id)
+        const r = await syncApi.runTask({ id })
         if (r.task_id) this.activeRuns[id] = r.task_id
         void this.load()
         return r.task_id ?? null
@@ -89,7 +89,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
     /** 按任务配置只读生成计划（不动两端） */
     async preview(id: string): Promise<SyncPlan | null> {
       try {
-        return await syncApi.previewTask(id)
+        return await syncApi.previewTask({ id })
       } catch {
         return null
       }
@@ -98,7 +98,7 @@ export const useSyncTasksStore = defineStore('syncTasks', {
     /** 执行某个预览计划；返回传输任务 id，进度走 SSE */
     async executePlan(id: string, planId: string): Promise<string | null> {
       try {
-        const r = await syncApi.executeTaskPlan(id, planId)
+        const r = await syncApi.executeTaskPlan({ id, plan_id: planId })
         if (r.task_id) this.activeRuns[id] = r.task_id
         void this.load()
         return r.task_id ?? null

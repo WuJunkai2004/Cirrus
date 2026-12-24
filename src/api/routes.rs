@@ -12,11 +12,11 @@
 //! ```ignore
 //! routes! {
 //!     "/api/files/list" {
-//!         GET files::list, access: Web, res: crate::schema::files::FileListResult;
+//!         GET => files::list, access: Web, res: crate::schema::files::FileListResult;
 //!     }
 //!     "/api/system/settings" {
-//!         GET system::settings, access: Owner, res: crate::schema::system::SystemSettings;
-//!         PUT system::update_settings, access: Owner,
+//!         GET => system::settings, access: Owner, res: crate::schema::system::SystemSettings;
+//!         POST => system::update_settings, access: Owner,
 //!             req: crate::schema::system::SystemSettingsRequest,
 //!             res: crate::schema::system::SystemSettings;
 //!     }
@@ -217,7 +217,10 @@ routes! {
     }
     "/api/downloads/{id}" {
         GET => downloads::serve, access: Web;
-        DELETE => downloads::remove, access: Web, res: crate::schema::base::OkResult;
+    }
+    "/api/downloads/cancel" {
+        POST => downloads::remove, access: Web,
+            req: crate::schema::base::IdRequest, res: crate::schema::base::OkResult;
     }
     // ---- 上传 ----
     "/api/upload" {
@@ -235,8 +238,9 @@ routes! {
     "/api/transfers" {
         GET => transfers::list, access: Web, res: crate::schema::transfers::TransferList;
     }
-    "/api/transfers/{id}" {
-        DELETE => transfers::cancel, access: Web, res: crate::schema::transfers::CancelResult;
+    "/api/transfers/cancel" {
+        POST => transfers::cancel, access: Web,
+            req: crate::schema::base::IdRequest, res: crate::schema::transfers::CancelResult;
     }
     "/api/events" {
         GET => events::sse, access: Web, res: crate::transfer::TransferView;
@@ -266,7 +270,7 @@ routes! {
     }
     "/api/system/settings" {
         GET => system::settings, access: Owner, res: crate::schema::system::SystemSettings;
-        PUT => system::update_settings, access: Owner,
+        POST => system::update_settings, access: Owner,
             req: crate::schema::system::SystemSettingsRequest, res: crate::schema::system::SystemSettings;
     }
     "/api/system/open" {
@@ -280,12 +284,12 @@ routes! {
     }
     "/api/system/remote" {
         GET => remote::get, access: Owner, res: crate::schema::remote::RemoteStatus;
-        PUT => remote::put, access: Owner,
+        POST => remote::put, access: Owner,
             req: crate::schema::remote::RemoteSettingsRequest, res: crate::schema::remote::RemoteStatus;
     }
     "/api/system/webdav" {
         GET => webdav::get, access: Owner, res: crate::schema::webdav::WebdavStatus;
-        PUT => webdav::put, access: Owner,
+        POST => webdav::put, access: Owner,
             req: crate::schema::webdav::WebdavSettingsRequest, res: crate::schema::webdav::WebdavStatus;
     }
     "/api/system/accounts" {
@@ -293,10 +297,13 @@ routes! {
         POST => accounts::create, access: Owner,
             req: crate::schema::accounts::AccountRequest, res: crate::schema::accounts::AccountView;
     }
-    "/api/system/accounts/{id}" {
-        PUT => accounts::update, access: Owner,
-            req: crate::schema::accounts::AccountRequest, res: crate::schema::accounts::AccountView;
-        DELETE => accounts::delete, access: Owner, res: crate::schema::base::OkResult;
+    "/api/system/accounts/update" {
+        POST => accounts::update, access: Owner,
+            req: crate::schema::accounts::AccountUpdateRequest, res: crate::schema::accounts::AccountView;
+    }
+    "/api/system/accounts/delete" {
+        POST => accounts::delete, access: Owner,
+            req: crate::schema::base::IdRequest, res: crate::schema::base::OkResult;
     }
     // ---- 系统选择器（本机桌面）----
     "/api/dialog/pick" {
@@ -311,19 +318,24 @@ routes! {
             req: crate::api::sync_tasks::model::SyncTaskDef,
             res: crate::api::sync_tasks::handlers::SyncTaskViewResult;
     }
-    "/api/sync/tasks/{id}" {
-        PUT => sync_tasks::handlers::update, access: Owner,
-            req: crate::api::sync_tasks::model::SyncTaskDef,
+    "/api/sync/tasks/update" {
+        POST => sync_tasks::handlers::update, access: Owner,
+            req: crate::api::sync_tasks::handlers::SyncTaskUpdateRequest,
             res: crate::api::sync_tasks::handlers::SyncTaskViewResult;
-        DELETE => sync_tasks::handlers::remove, access: Owner, res: crate::schema::base::OkResult;
     }
-    "/api/sync/tasks/{id}/run" {
-        POST => sync_tasks::handlers::run_now, access: Owner, res: crate::schema::base::TaskIdResult;
+    "/api/sync/tasks/delete" {
+        POST => sync_tasks::handlers::remove, access: Owner,
+            req: crate::schema::base::IdRequest, res: crate::schema::base::OkResult;
     }
-    "/api/sync/tasks/{id}/preview" {
-        POST => sync_tasks::handlers::preview, access: Owner, res: crate::schema::sync::SyncPlan;
+    "/api/sync/tasks/run" {
+        POST => sync_tasks::handlers::run_now, access: Owner,
+            req: crate::schema::base::IdRequest, res: crate::schema::base::TaskIdResult;
     }
-    "/api/sync/tasks/{id}/execute" {
+    "/api/sync/tasks/preview" {
+        POST => sync_tasks::handlers::preview, access: Owner,
+            req: crate::schema::base::IdRequest, res: crate::schema::sync::SyncPlan;
+    }
+    "/api/sync/tasks/execute" {
         POST => sync_tasks::handlers::execute, access: Owner,
             req: crate::api::sync_tasks::handlers::ExecuteRequest, res: crate::schema::base::TaskIdResult;
     }

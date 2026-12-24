@@ -3,7 +3,7 @@
 //!
 //! - `POST /api/downloads` 登记待下发任务；
 //! - `GET /api/downloads/{id}` 流式下发（单文件透传 / 目录打包 zip）；
-//! - `DELETE /api/downloads/{id}` 取消并移除；
+//! - `POST /api/downloads/cancel`（body 带 `id`）取消并移除；
 //! - `POST /api/downloads/local` 下载到运行 Cirrus 的本机文件夹。
 
 use std::sync::Arc;
@@ -38,12 +38,12 @@ pub async fn serve(
     downloads_service::serve(&state, &id).await
 }
 
-/// `DELETE /api/downloads/{id}`：取消任务并从列表移除。
+/// `POST /api/downloads/cancel`（body 带 `id`）：取消任务并从列表移除。
 pub async fn remove(
     State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
+    Json(req): Json<dto::IdRequest>,
 ) -> ApiResult<Json<dto::OkResult>> {
-    downloads_service::remove(&state, &id).await?;
+    downloads_service::remove(&state, &req.id).await?;
     Ok(Json(dto::OkResult { ok: true }))
 }
 

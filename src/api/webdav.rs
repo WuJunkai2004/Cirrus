@@ -15,7 +15,7 @@ pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<WebdavSta
     Ok(Json(webdav_service::get(&state).await?))
 }
 
-/// `PUT /api/system/webdav`：更新设置并立即生效。
+/// `POST /api/system/webdav`：更新设置并立即生效。
 pub async fn put(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<WebdavSettingsRequest>,

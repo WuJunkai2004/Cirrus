@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 
 use crate::error::ApiResult;
 use crate::remote::Session;
+use crate::schema::base as dto;
 use crate::schema::transfers::{CancelResult, TransferList};
 use crate::service::transfers as transfers_service;
 use crate::state::AppState;
@@ -20,14 +21,14 @@ pub async fn list(
     Json(transfers_service::list(&state, &session).await)
 }
 
-/// `DELETE /api/transfers/{id}`：运行中任务取消；已结束任务从列表移除。
+/// `POST /api/transfers/cancel`（body 带 `id`）：运行中任务取消；已结束任务从列表移除。
 pub async fn cancel(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,
-    Path(id): Path<String>,
+    Json(req): Json<dto::IdRequest>,
 ) -> ApiResult<Json<CancelResult>> {
     Ok(Json(
-        transfers_service::cancel(&state, &session, &id).await?,
+        transfers_service::cancel(&state, &session, &req.id).await?,
     ))
 }
 

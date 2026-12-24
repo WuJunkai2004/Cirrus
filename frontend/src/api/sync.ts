@@ -1,6 +1,7 @@
-import { http, enc } from './client'
+import { http } from './client'
 import type {
   ExecuteRequest,
+  IdRequest,
   OkResult,
   SyncExecuteRequest,
   SyncPlan,
@@ -8,6 +9,7 @@ import type {
   SyncTaskDef,
   SyncTaskDefInput,
   SyncTaskList,
+  SyncTaskUpdateRequest,
   SyncTaskViewResult,
   TaskIdResult,
 } from './types'
@@ -23,14 +25,13 @@ export const syncApi = {
   listTasks: () => http.get<SyncTaskList>('/api/sync/tasks'),
   /** 校验失败 400，原因在 message */
   createTask: (def: SyncTaskDefInput) => http.post<SyncTaskViewResult, SyncTaskDef>('/api/sync/tasks', def),
-  updateTask: (id: string, def: SyncTaskDefInput) =>
-    http.put<SyncTaskViewResult, SyncTaskDef>(`/api/sync/tasks/${enc(id)}`, def),
-  deleteTask: (id: string) => http.del<OkResult>(`/api/sync/tasks/${enc(id)}`),
+  updateTask: (body: SyncTaskUpdateRequest) =>
+    http.post<SyncTaskViewResult, SyncTaskUpdateRequest>('/api/sync/tasks/update', body),
+  deleteTask: (body: IdRequest) => http.post<OkResult, IdRequest>('/api/sync/tasks/delete', body),
   /** 立即同步（手动执行：任务开了镜像就会删除）；返回传输任务 id，进度走 SSE */
-  runTask: (id: string) => http.post<TaskIdResult>(`/api/sync/tasks/${enc(id)}/run`),
+  runTask: (body: IdRequest) => http.post<TaskIdResult, IdRequest>('/api/sync/tasks/run', body),
   /** 按任务配置生成计划（只读，不动两端） */
-  previewTask: (id: string) => http.post<SyncPlan>(`/api/sync/tasks/${enc(id)}/preview`),
+  previewTask: (body: IdRequest) => http.post<SyncPlan, IdRequest>('/api/sync/tasks/preview', body),
   /** 执行预览的计划，结果记入任务的上次运行 */
-  executeTaskPlan: (id: string, planId: string) =>
-    http.post<TaskIdResult, ExecuteRequest>(`/api/sync/tasks/${enc(id)}/execute`, { plan_id: planId }),
+  executeTaskPlan: (body: ExecuteRequest) => http.post<TaskIdResult, ExecuteRequest>('/api/sync/tasks/execute', body),
 }

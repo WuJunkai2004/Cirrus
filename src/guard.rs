@@ -1117,7 +1117,7 @@ mod tests {
             // 下载。
             (Method::POST, "/api/downloads", Web),
             (Method::GET, "/api/downloads/e7b8a1", Web),
-            (Method::DELETE, "/api/downloads/e7b8a1", Web),
+            (Method::POST, "/api/downloads/cancel", Web),
             (Method::POST, "/api/downloads/local", LocalOnly),
             // 上传。
             (Method::POST, "/api/upload", Upload),
@@ -1125,18 +1125,18 @@ mod tests {
             (Method::POST, "/api/upload/local", LocalOnly),
             // 传输任务与事件流。
             (Method::GET, "/api/transfers", Web),
-            (Method::DELETE, "/api/transfers/e7b8a1", Web),
+            (Method::POST, "/api/transfers/cancel", Web),
             (Method::GET, "/api/events", Web),
             // 同步：一次性执行与任务管理。
             (Method::POST, "/api/sync/plan", Owner),
             (Method::POST, "/api/sync/execute", Owner),
             (Method::GET, "/api/sync/tasks", Owner),
             (Method::POST, "/api/sync/tasks", Owner),
-            (Method::PUT, "/api/sync/tasks/e7b8a1", Owner),
-            (Method::DELETE, "/api/sync/tasks/e7b8a1", Owner),
-            (Method::POST, "/api/sync/tasks/e7b8a1/run", Owner),
-            (Method::POST, "/api/sync/tasks/e7b8a1/preview", Owner),
-            (Method::POST, "/api/sync/tasks/e7b8a1/execute", Owner),
+            (Method::POST, "/api/sync/tasks/update", Owner),
+            (Method::POST, "/api/sync/tasks/delete", Owner),
+            (Method::POST, "/api/sync/tasks/run", Owner),
+            (Method::POST, "/api/sync/tasks/preview", Owner),
+            (Method::POST, "/api/sync/tasks/execute", Owner),
             // 媒体。
             (Method::GET, "/api/preview", Web),
             (Method::GET, "/api/thumb", Web),
@@ -1144,19 +1144,19 @@ mod tests {
             // 系统。
             (Method::GET, "/api/system/info", Owner),
             (Method::GET, "/api/system/settings", Owner),
-            (Method::PUT, "/api/system/settings", Owner),
+            (Method::POST, "/api/system/settings", Owner),
             (Method::POST, "/api/system/open", LocalOnly),
             (Method::POST, "/api/system/quit", Owner),
             (Method::POST, "/api/system/clear-cache", Owner),
             (Method::GET, "/api/system/remote", Owner),
-            (Method::PUT, "/api/system/remote", Owner),
+            (Method::POST, "/api/system/remote", Owner),
             (Method::GET, "/api/system/webdav", Owner),
-            (Method::PUT, "/api/system/webdav", Owner),
+            (Method::POST, "/api/system/webdav", Owner),
             // 账号管理（路由由另一路变更加入，归类先行写死）。
             (Method::GET, "/api/system/accounts", Owner),
             (Method::POST, "/api/system/accounts", Owner),
-            (Method::PUT, "/api/system/accounts/e7b8a1", Owner),
-            (Method::DELETE, "/api/system/accounts/e7b8a1", Owner),
+            (Method::POST, "/api/system/accounts/update", Owner),
+            (Method::POST, "/api/system/accounts/delete", Owner),
             // 系统选择器。
             (Method::POST, "/api/dialog/pick", LocalOnly),
             // HEAD 与 GET 同类（axum 的 get 路由自动处理 HEAD）。

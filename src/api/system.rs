@@ -21,7 +21,7 @@ pub async fn settings(State(state): State<Arc<AppState>>) -> ApiResult<Json<Syst
     Ok(Json(system_service::settings(&state).await))
 }
 
-/// `PUT /api/system/settings`：保存应用设置（开机自启同步启动项）。
+/// `POST /api/system/settings`：保存应用设置（开机自启同步启动项）。
 pub async fn update_settings(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<SystemSettingsRequest>,

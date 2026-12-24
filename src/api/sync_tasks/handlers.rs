@@ -2,21 +2,21 @@
 //!
 //! - `GET /api/sync/tasks` → `{tasks}`
 //! - `POST /api/sync/tasks`（body = SyncTaskDef）→ `{task}`，校验失败 400
-//! - `PUT /api/sync/tasks/{id}` → `{task}`，目录 / 方向 / 计划 / 监控立即生效
-//! - `DELETE /api/sync/tasks/{id}` → `{ok: true}`，正在运行的那一次跑完不记结果
-//! - `POST /api/sync/tasks/{id}/run` → `{task_id}`，正在运行时 409
-//! - `POST /api/sync/tasks/{id}/preview` → `{plan_id, actions}`
-//! - `POST /api/sync/tasks/{id}/execute`（`{plan_id}`）→ `{task_id}`
+//! - `POST /api/sync/tasks/update`（body = `{id, ...SyncTaskDef}`）→ `{task}`，目录 / 方向 / 计划 / 监控立即生效
+//! - `POST /api/sync/tasks/delete`（body = `{id}`）→ `{ok: true}`，正在运行的那一次跑完不记结果
+//! - `POST /api/sync/tasks/run`（body = `{id}`）→ `{task_id}`，正在运行时 409
+//! - `POST /api/sync/tasks/preview`（body = `{id}`）→ `{plan_id, actions}`
+//! - `POST /api/sync/tasks/execute`（body = `{id, plan_id}`）→ `{task_id}`
 
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::State;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
-use crate::schema::base::{OkResult, TaskIdResult};
+use crate::schema::base::{IdRequest, OkResult, TaskIdResult};
 use crate::schema::sync::SyncPlan;
 use crate::state::AppState;
 use crate::util;
@@ -40,6 +40,15 @@ pub struct SyncTaskViewResult {
 
 fn runtime() -> ApiResult<&'static Runtime> {
     store::runtime().ok_or_else(|| ApiError::internal("同步任务模块未初始化"))
+}
+
+/// `POST /api/sync/tasks/update` 的请求体：`id` 定位任务，其余字段是整份新定义。
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct SyncTaskUpdateRequest {
+    /// 要更新的任务 id。
+    pub id: String,
+    #[serde(flatten)]
+    pub def: SyncTaskDef,
 }
 
 /// `GET /api/sync/tasks`：全部任务视图。
@@ -72,28 +81,27 @@ pub async fn create(
     Ok(Json(SyncTaskViewResult { task: view }))
 }
 
-/// `PUT /api/sync/tasks/{id}`：替换定义；正在运行的那一次用旧配置跑完。
+/// `POST /api/sync/tasks/update`：替换定义；正在运行的那一次用旧配置跑完。
 pub async fn update(
     State(_state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
-    Json(def): Json<SyncTaskDef>,
+    Json(req): Json<SyncTaskUpdateRequest>,
 ) -> ApiResult<Json<SyncTaskViewResult>> {
     let rt = runtime()?;
-    let id = util::parse_uuid(&id)?;
-    let def = model::validate_def(def).map_err(ApiError::bad_request)?;
+    let id = util::parse_uuid(&req.id)?;
+    let def = model::validate_def(req.def).map_err(ApiError::bad_request)?;
     let view = rt
         .update_task(id, def)
         .ok_or_else(|| ApiError::not_found("任务不存在"))?;
     Ok(Json(SyncTaskViewResult { task: view }))
 }
 
-/// `DELETE /api/sync/tasks/{id}`：删除任务（停监控与调度；运行中的那一次跑完不记结果）。
+/// `POST /api/sync/tasks/delete`：删除任务（停监控与调度；运行中的那一次跑完不记结果）。
 pub async fn remove(
     State(_state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
+    Json(req): Json<IdRequest>,
 ) -> ApiResult<Json<OkResult>> {
     let rt = runtime()?;
-    let id = util::parse_uuid(&id)?;
+    let id = util::parse_uuid(&req.id)?;
     // 监控句柄在锁外 drop（remove_entry 内部已把保存也放在锁外）。
     let watcher = rt
         .remove_entry(id)
@@ -102,12 +110,12 @@ pub async fn remove(
     Ok(Json(OkResult { ok: true }))
 }
 
-/// `POST /api/sync/tasks/{id}/run`：立即手动运行一次；正在运行时 409。
+/// `POST /api/sync/tasks/run`：立即手动运行一次；正在运行时 409。
 pub async fn run_now(
     State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
+    Json(req): Json<IdRequest>,
 ) -> ApiResult<Json<TaskIdResult>> {
-    let id = util::parse_uuid(&id)?;
+    let id = util::parse_uuid(&req.id)?;
     let transfer = run::trigger_run(state, id, model::RunTrigger::Manual)
         .await
         .map_err(|e| match e {
@@ -119,13 +127,13 @@ pub async fn run_now(
     }))
 }
 
-/// `POST /api/sync/tasks/{id}/preview`：只读扫描（不动两端），返回 plan_id 与动作列表。
+/// `POST /api/sync/tasks/preview`：只读扫描（不动两端），返回 plan_id 与动作列表。
 pub async fn preview(
     State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
+    Json(req): Json<IdRequest>,
 ) -> ApiResult<Json<SyncPlan>> {
     let rt = runtime()?;
-    let id = util::parse_uuid(&id)?;
+    let id = util::parse_uuid(&req.id)?;
     let task = rt
         .get_task(id)
         .ok_or_else(|| ApiError::not_found("任务不存在"))?;
@@ -138,16 +146,16 @@ pub async fn preview(
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct ExecuteRequest {
-    plan_id: String,
+    pub id: String,
+    pub plan_id: String,
 }
 
-/// `POST /api/sync/tasks/{id}/execute`：执行该任务此前预览的计划，结果记入 last_run。
+/// `POST /api/sync/tasks/execute`：执行该任务此前预览的计划，结果记入 last_run。
 pub async fn execute(
     State(state): State<Arc<AppState>>,
-    AxumPath(id): AxumPath<String>,
     Json(dto): Json<ExecuteRequest>,
 ) -> ApiResult<Json<TaskIdResult>> {
-    let id = util::parse_uuid(&id)?;
+    let id = util::parse_uuid(&dto.id)?;
     let plan_id =
         Uuid::parse_str(dto.plan_id.trim()).map_err(|_| ApiError::bad_request("无效的 plan_id"))?;
     let transfer = run::execute_preview(state, id, plan_id).await?;

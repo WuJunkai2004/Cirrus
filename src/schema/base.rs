@@ -2,7 +2,15 @@
 //!
 //! 这里的类型都进接口契约：汇总与生成见 `api::contract`（仅测试编译）。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// 以条目 id 定位的写操作（取消传输 / 取消下载 / 删除账号 / 运行同步任务等）的
+/// 统一请求体：全站 RPC 把 id 放进 body，不再走路径参数。
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct IdRequest {
+    /// 目标条目的 id（传输任务 id、账号 id、同步任务 id 等）。
+    pub id: String,
+}
 
 /// 所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]

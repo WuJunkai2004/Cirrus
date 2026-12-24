@@ -1,5 +1,13 @@
 import { http, enc, type HttpOpts } from './client'
-import type { CopyRequest, DeleteRequest, FileListResult, MoveRequest, OkResult, PathRequest, RenameRequest } from './types'
+import type {
+  CopyRequest,
+  DeleteRequest,
+  FileListResult,
+  MoveRequest,
+  OkResult,
+  PathRequest,
+  RenameRequest,
+} from './types'
 
 const PAGE_SIZE = 500
 

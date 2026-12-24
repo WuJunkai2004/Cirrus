@@ -282,7 +282,7 @@ export const useTransferStore = defineStore('transfer', {
         return
       }
       try {
-        await transfersApi.cancel(taskId)
+        await transfersApi.cancel({ id: taskId })
         const t = this.tasks.find((x) => x.id === taskId)
         if (t && !t.done) {
           t.cancelled = true

@@ -1155,7 +1155,7 @@ const server = createServer(async (req, res) => {
       })
       return res.end(`Cirrus mock download content for task ${id}\n`)
     }
-    if (p.startsWith('/api/downloads/') && req.method === 'DELETE') return ok(res)
+    if (p === '/api/downloads/cancel' && req.method === 'POST') return ok(res)
 
     // ---------- transfers ----------
     if (p === '/api/transfers') {
@@ -1163,9 +1163,10 @@ const server = createServer(async (req, res) => {
       const list = [...transfers.values()].filter((t) => !SESSION_MODE || t.owner === 'account')
       return ok(res, list.map(transferView))
     }
-    if (p.startsWith('/api/transfers/') && req.method === 'DELETE') {
+    if (p === '/api/transfers/cancel' && req.method === 'POST') {
       // 照 src/api/transfers.rs::cancel：运行中的任务取消、已结束的从列表移除
-      const id = decodeURIComponent(p.slice('/api/transfers/'.length))
+      const body = await readJson()
+      const id = String(body.id ?? '')
       const t = transfers.get(id)
       if (!t) return bad(res, 404, '任务不存在')
       if (t.status === 'pending' || t.status === 'running') {
@@ -1295,7 +1296,7 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/api/system/clear-cache' && req.method === 'POST') return ok(res)
     if (p === '/api/system/settings' && req.method === 'GET') return ok(res, appSettings)
-    if (p === '/api/system/settings' && req.method === 'PUT') {
+    if (p === '/api/system/settings' && req.method === 'POST') {
       const body = await readJson()
       appSettings.auto_open = Boolean(body.auto_open)
       appSettings.autostart = Boolean(body.autostart)
@@ -1359,43 +1360,52 @@ const server = createServer(async (req, res) => {
       syncTasks.push(task)
       return ok(res, { task: syncTaskView(task) })
     }
-    const taskMatch = p.match(/^\/api\/sync\/tasks\/([^/]+)(\/(run|preview|execute))?(?:\?.*)?$/)
-    if (taskMatch) {
-      const task = syncTasks.find((t) => t.id === taskMatch[1])
+    if (p === '/api/sync/tasks/update' && req.method === 'POST') {
+      const raw = await readJson()
+      const task = syncTasks.find((t) => t.id === String(raw.id ?? ''))
       if (!task) return bad(res, 404, '任务不存在')
-      const action = taskMatch[3]
-      if (!action && req.method === 'PUT') {
-        const body = normalizeTask(await readJson())
-        if (body.error) return bad(res, 400, body.error)
-        Object.assign(task, body)
-        return ok(res, { task: syncTaskView(task) })
-      }
-      if (!action && req.method === 'DELETE') {
-        syncTasks.splice(syncTasks.indexOf(task), 1)
-        return ok(res)
-      }
-      if (action === 'run' && req.method === 'POST') {
-        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync', syncTargetText(task))
-        return ok(res, { task_id: t.id })
-      }
-      if (action === 'preview' && req.method === 'POST') {
-        const actionName = task.direction === 'upload' ? 'upload' : 'download'
-        return ok(res, {
-          plan_id: `plan-${++taskSeq}`,
-          actions: [
-            { action: actionName, path: '相册/风景.jpg', size: 4 * 1024 * 1024, change: 'new' },
-            { action: actionName, path: '文档/计划.txt', size: 18 * 1024, change: 'changed' },
-            { action: 'skip', path: '音乐/无损.flac' },
-            ...(task.delete
-              ? [{ action: 'delete', path: '过期/', target: task.direction === 'upload' ? 'cloud' : 'local' }]
-              : []),
-          ],
-        })
-      }
-      if (action === 'execute' && req.method === 'POST') {
-        const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync', syncTargetText(task))
-        return ok(res, { task_id: t.id })
-      }
+      const body = normalizeTask(raw)
+      if (body.error) return bad(res, 400, body.error)
+      Object.assign(task, body)
+      return ok(res, { task: syncTaskView(task) })
+    }
+    if (p === '/api/sync/tasks/delete' && req.method === 'POST') {
+      const raw = await readJson()
+      const task = syncTasks.find((t) => t.id === String(raw.id ?? ''))
+      if (!task) return bad(res, 404, '任务不存在')
+      syncTasks.splice(syncTasks.indexOf(task), 1)
+      return ok(res)
+    }
+    if (p === '/api/sync/tasks/run' && req.method === 'POST') {
+      const raw = await readJson()
+      const task = syncTasks.find((t) => t.id === String(raw.id ?? ''))
+      if (!task) return bad(res, 404, '任务不存在')
+      const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync', syncTargetText(task))
+      return ok(res, { task_id: t.id })
+    }
+    if (p === '/api/sync/tasks/preview' && req.method === 'POST') {
+      const raw = await readJson()
+      const task = syncTasks.find((t) => t.id === String(raw.id ?? ''))
+      if (!task) return bad(res, 404, '任务不存在')
+      const actionName = task.direction === 'upload' ? 'upload' : 'download'
+      return ok(res, {
+        plan_id: `plan-${++taskSeq}`,
+        actions: [
+          { action: actionName, path: '相册/风景.jpg', size: 4 * 1024 * 1024, change: 'new' },
+          { action: actionName, path: '文档/计划.txt', size: 18 * 1024, change: 'changed' },
+          { action: 'skip', path: '音乐/无损.flac' },
+          ...(task.delete
+            ? [{ action: 'delete', path: '过期/', target: task.direction === 'upload' ? 'cloud' : 'local' }]
+            : []),
+        ],
+      })
+    }
+    if (p === '/api/sync/tasks/execute' && req.method === 'POST') {
+      const raw = await readJson()
+      const task = syncTasks.find((t) => t.id === String(raw.id ?? ''))
+      if (!task) return bad(res, 404, '任务不存在')
+      const t = makeTask(task.name || '同步', 6 * 1024 * 1024, 'sync', syncTargetText(task))
+      return ok(res, { task_id: t.id })
     }
 
     // ---------- 回收站 ----------
@@ -1425,7 +1435,7 @@ const server = createServer(async (req, res) => {
     // ---------- webdav ----------
     // 设置接口只剩 enabled；开启的前提是至少一个账号带 WebDAV 权限（dav-read）
     if (p === '/api/system/webdav' && req.method === 'GET') return ok(res, webdavStatus())
-    if (p === '/api/system/webdav' && req.method === 'PUT') {
+    if (p === '/api/system/webdav' && req.method === 'POST') {
       const body = await readJson()
       const enabled = Boolean(body.enabled)
       if (enabled && !hasDavAccount()) return bad(res, 400, '开启服务需要先添加 WebDAV 账号')
@@ -1456,61 +1466,61 @@ const server = createServer(async (req, res) => {
       accounts.push(made)
       return ok(res, accountView(made))
     }
-    const accountMatch = p.match(/^\/api\/system\/accounts\/([^/]+)$/)
-    if (accountMatch) {
-      const made = accounts.find((a) => a.id === accountMatch[1])
+    if (p === '/api/system/accounts/update' && req.method === 'POST') {
+      const body = await readJson()
+      const made = accounts.find((a) => a.id === String(body.id ?? ''))
       if (!made) return bad(res, 404, '账号不存在')
-      if (req.method === 'PUT') {
-        const body = await readJson()
-        let name = made.name
-        if (body.name !== undefined && body.name !== null) {
-          const v = validateUserName(body.name, made.id)
-          if (v.error) return bad(res, 400, v.error)
-          name = v.name
-        }
-        let root = made.root
-        if (body.root !== undefined && body.root !== null) {
-          const r = normalizeRoot(body.root)
-          if (r.error) return bad(res, 400, r.error)
-          root = r.root
-        }
-        let permissions = made.permissions
-        if (body.permissions !== undefined && body.permissions !== null) {
-          const perms = normalizePermissions(body.permissions)
-          if (perms.error) return bad(res, 400, perms.error)
-          // 服务开启时，改完之后仍要至少一个 WebDAV 账号
-          if (
-            webdav.enabled &&
-            !perms.permissions.includes('dav-read') &&
-            !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
-          ) {
-            return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
-          }
-          permissions = perms.permissions
-        }
-        made.name = name
-        made.root = root
-        made.permissions = permissions
-        // 省略 / 空串 = 不改密码
-        if (typeof body.password === 'string' && body.password) made.password_set = true
-        return ok(res, accountView(made))
+      let name = made.name
+      if (body.name !== undefined && body.name !== null) {
+        const v = validateUserName(body.name, made.id)
+        if (v.error) return bad(res, 400, v.error)
+        name = v.name
       }
-      if (req.method === 'DELETE') {
-        // 服务开启时至少保留一个 WebDAV 账号；没开时允许删到 0 个
+      let root = made.root
+      if (body.root !== undefined && body.root !== null) {
+        const r = normalizeRoot(body.root)
+        if (r.error) return bad(res, 400, r.error)
+        root = r.root
+      }
+      let permissions = made.permissions
+      if (body.permissions !== undefined && body.permissions !== null) {
+        const perms = normalizePermissions(body.permissions)
+        if (perms.error) return bad(res, 400, perms.error)
+        // 服务开启时，改完之后仍要至少一个 WebDAV 账号
         if (
           webdav.enabled &&
-          made.permissions.includes('dav-read') &&
+          !perms.permissions.includes('dav-read') &&
           !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
         ) {
           return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
         }
-        accounts.splice(accounts.indexOf(made), 1)
-        return ok(res, { ok: true })
+        permissions = perms.permissions
       }
+      made.name = name
+      made.root = root
+      made.permissions = permissions
+      // 省略 / 空串 = 不改密码
+      if (typeof body.password === 'string' && body.password) made.password_set = true
+      return ok(res, accountView(made))
+    }
+    if (p === '/api/system/accounts/delete' && req.method === 'POST') {
+      const body = await readJson()
+      const made = accounts.find((a) => a.id === String(body.id ?? ''))
+      if (!made) return bad(res, 404, '账号不存在')
+      // 服务开启时至少保留一个 WebDAV 账号；没开时允许删到 0 个
+      if (
+        webdav.enabled &&
+        made.permissions.includes('dav-read') &&
+        !accounts.some((a) => a.id !== made.id && a.permissions.includes('dav-read'))
+      ) {
+        return bad(res, 400, 'WebDAV 开启时至少保留一个 WebDAV 账号')
+      }
+      accounts.splice(accounts.indexOf(made), 1)
+      return ok(res, { ok: true })
     }
     // ---------- 远程访问（校验失败时不改动内存状态） ----------
     if (p === '/api/system/remote' && req.method === 'GET') return ok(res, remoteStatus())
-    if (p === '/api/system/remote' && req.method === 'PUT') {
+    if (p === '/api/system/remote' && req.method === 'POST') {
       const body = await readJson()
       if (!Array.isArray(body.allowed_ips)) return bad(res, 400, '白名单 IP 无效')
       if (body.allowed_ips.length > 64) return bad(res, 400, '白名单 IP 最多 64 项')

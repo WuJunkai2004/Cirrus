@@ -96,15 +96,4 @@ export const http = {
       },
       opts
     ),
-  put: <T, B = never>(path: string, body?: B, opts?: HttpOpts) =>
-    request<T>(
-      path,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      },
-      opts
-    ),
-  del: <T>(path: string, opts?: HttpOpts) => request<T>(path, { method: 'DELETE' }, opts),
 }

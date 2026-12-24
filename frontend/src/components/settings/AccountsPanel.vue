@@ -54,7 +54,7 @@ async function togglePermissions(a: AccountView, permissions: Permission[]) {
   a.permissions = permissions
   pendingId.value = a.id
   try {
-    replaceAccount(await accountsApi.update(a.id, { permissions }))
+    replaceAccount(await accountsApi.update({ id: a.id, permissions }))
   } catch {
     a.permissions = before
   } finally {
@@ -70,7 +70,7 @@ function deleteAccount(a: AccountView) {
     confirmText: '删除',
     danger: true,
     submit: async () => {
-      await accountsApi.remove(a.id)
+      await accountsApi.remove({ id: a.id })
       await load()
     },
   })

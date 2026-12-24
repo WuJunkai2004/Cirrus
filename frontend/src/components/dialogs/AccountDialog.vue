@@ -44,7 +44,7 @@ async function save() {
         permissions: [...permissions.value],
       }
       if (password.value) body.password = password.value
-      await accountsApi.update(props.req.account.id, body)
+      await accountsApi.update({ id: props.req.account.id, ...body })
     } else {
       const body: AccountCreateRequest = {
         name: name.value.trim(),
