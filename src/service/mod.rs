@@ -9,3 +9,4 @@
 
 pub mod files;
 pub mod recycle;
+pub mod transfers;
