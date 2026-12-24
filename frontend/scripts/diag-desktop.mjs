@@ -77,18 +77,18 @@ check(
   JSON.stringify(before)
 )
 try {
-  const on = await api('PUT', '/api/system/settings', { auto_open: before.auto_open, autostart: true })
+  const on = await api('POST', '/api/system/settings', { auto_open: before.auto_open, autostart: true })
   const lnk = readLnk(startupLnk)
   check(
     '开启开机自启 → 启动文件夹里出现快捷方式（目标 = cirrus.exe，参数 --hidden）',
     on.status === 200 && lnk.exists && /cirrus\.exe$/i.test(lnk.target ?? '') && /--hidden/.test(lnk.args ?? ''),
     `${on.status} ${JSON.stringify(lnk)}`
   )
-  const off = await api('PUT', '/api/system/settings', { auto_open: before.auto_open, autostart: false })
+  const off = await api('POST', '/api/system/settings', { auto_open: before.auto_open, autostart: false })
   check('关闭开机自启 → 快捷方式消失', off.status === 200 && !readLnk(startupLnk).exists)
 } finally {
   // 无论成败都恢复原设置
-  await api('PUT', '/api/system/settings', { auto_open: before.auto_open, autostart: before.autostart })
+  await api('POST', '/api/system/settings', { auto_open: before.auto_open, autostart: before.autostart })
   if (before?.autostart !== true && readLnk(startupLnk).exists) check('清理：启动项已移除', false)
 }
 

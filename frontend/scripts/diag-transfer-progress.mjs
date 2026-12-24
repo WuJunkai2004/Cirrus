@@ -1049,7 +1049,7 @@ try {
       const halfAt = Date.now()
       while (up7.sentSoFar() < 100 * MIB && Date.now() - halfAt < 120_000) await sleep(500)
       const sentAtCancel = up7.sentSoFar()
-      const del7 = await api('DELETE', `/api/transfers/${taskId7}`)
+      const del7 = await api('POST', '/api/transfers/cancel', { id: taskId7 })
       check(
         '⑤7 取消：DELETE → 200',
         del7.status === 200 && del7.json?.status === 'cancelled',

@@ -298,7 +298,7 @@ async function apiChecks() {
     ],
   ]
   for (const [name, value, wantStatus, wantMessage] of cases) {
-    r = await json('PUT', '/api/system/remote', value)
+    r = await json('POST', '/api/system/remote', value)
     check(
       name,
       !r.reset && r.status === wantStatus && (wantMessage === undefined || r.text.includes(wantMessage)),
@@ -307,7 +307,7 @@ async function apiChecks() {
   }
   // 两道开关合成一道后，请求体里多出来的旧字段 `listen` 由 serde 忽略：
   // 关闭态下带任何取值都照常保存成功，响应里不再出现这个字段。
-  r = await json('PUT', '/api/system/remote', { enabled: false, listen: 'all', allowed_ips: [], allowed_hosts: [] })
+  r = await json('POST', '/api/system/remote', { enabled: false, listen: 'all', allowed_ips: [], allowed_hosts: [] })
   check(
     '请求体多带 listen 字段被忽略 → 200，响应里没有 listen',
     !r.reset && r.status === 200 && r.text.includes('"enabled":false') && !r.text.includes('"listen"'),
@@ -321,7 +321,7 @@ async function apiChecks() {
   )
 
   console.log('—— 开启：域名 + 网段 + 密码（钩子强制实例仍只绑回环）——')
-  r = await json('PUT', '/api/system/remote', {
+  r = await json('POST', '/api/system/remote', {
     enabled: true,
     allowed_ips: ['203.0.113.0/24', '2001:db8::/32'],
     allowed_hosts: ['Cirrus.Example.com'],
@@ -401,7 +401,7 @@ async function apiChecks() {
   r = await raw10('/api/system/info')
   check('HTTP/1.0 + 本机 Host（开启后也不算本机）→ 连接重置', r.reset, r.reset ? '' : `拿到 ${r.got}`)
   r = await json(
-    'PUT',
+    'POST',
     '/api/system/remote',
     { enabled: false },
     { ...withHost, ...asBasic(PASSWORD, 'admin'), origin: 'https://evil.example' }
@@ -525,7 +525,7 @@ async function davChecks() {
     name: DAV_USER,
     password: DAV_PASS,
     root: '/',
-    permissions: ['dav-read', 'dav-write'],
+    permissions: ['read', 'write', 'overwrite', 'delete'],
   })
   let davUserId = null
   try {
@@ -534,7 +534,7 @@ async function davChecks() {
     /* 形态问题由下一行断言报告 */
   }
   check('/dav：临时账号创建成功', !r.reset && r.status === 200 && !!davUserId, `${r.status} ${r.text.slice(0, 80)}`)
-  r = await json('PUT', '/api/system/webdav', { enabled: true })
+  r = await json('POST', '/api/system/webdav', { enabled: true })
   check(
     '/dav：服务开启，响应只有 enabled',
     !r.reset &&
@@ -551,7 +551,7 @@ async function davChecks() {
   )
 
   console.log('—— /dav：远程访问未开启时，到不了 /dav ——')
-  r = await json('PUT', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
+  r = await json('POST', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
   check('/dav 前置：关闭远程访问 → 200', !r.reset && r.status === 200, String(r.status))
   r = await raw('GET', '/dav/', { headers: { host: 'evil.example' } })
   check(
@@ -561,7 +561,7 @@ async function davChecks() {
   )
 
   console.log('—— /dav：开启后经穿透代理（Host 原样透传）——')
-  r = await json('PUT', '/api/system/remote', {
+  r = await json('POST', '/api/system/remote', {
     enabled: true,
     allowed_ips: ['203.0.113.0/24', '2001:db8::/32'],
     allowed_hosts: ['Cirrus.Example.com'],
@@ -636,7 +636,7 @@ async function davChecks() {
   }
 
   console.log('—— /dav：服务关闭 ——')
-  r = await json('PUT', '/api/system/webdav', { enabled: false })
+  r = await json('POST', '/api/system/webdav', { enabled: false })
   let offEnabled = null
   try {
     offEnabled = JSON.parse(r.text)?.enabled
@@ -660,7 +660,7 @@ async function davChecks() {
     !r.reset && r.status === 404 && r.text === '',
     `${r.status} ${JSON.stringify(r.text.slice(0, 40))}`
   )
-  r = await json('DELETE', `/api/system/accounts/${davUserId}`)
+  r = await json('POST', '/api/system/accounts/delete', { id: davUserId })
   check(
     '/dav：临时账号已删除（服务关闭时允许删到 0 个）',
     !r.reset && r.status === 200,
@@ -681,9 +681,14 @@ async function accountChecks() {
   const ACC_ROOT = `/cirrus-test/diag-acc-${Date.now().toString(36)}`
   const accUsers = [
     { name: 'diag-acc-web', password: 'diag-acc-web-pass', root: ACC_ROOT, permissions: ['web'] },
-    { name: 'diag-acc-davonly', password: 'diag-acc-dav-pass', root: ACC_ROOT, permissions: ['dav-read'] },
-    { name: 'diag-acc-upload', password: 'diag-acc-up-pass', root: ACC_ROOT, permissions: ['web', 'web-upload'] },
-    { name: 'diag-acc-delete', password: 'diag-acc-del-pass', root: ACC_ROOT, permissions: ['web', 'web-delete'] },
+    { name: 'diag-acc-davonly', password: 'diag-acc-dav-pass', root: ACC_ROOT, permissions: ['read'] },
+    { name: 'diag-acc-upload', password: 'diag-acc-up-pass', root: ACC_ROOT, permissions: ['read', 'write'] },
+    {
+      name: 'diag-acc-delete',
+      password: 'diag-acc-del-pass',
+      root: ACC_ROOT,
+      permissions: ['read', 'write', 'overwrite', 'delete'],
+    },
   ]
   const created = []
   for (const u of accUsers) {
@@ -720,7 +725,8 @@ async function accountChecks() {
     return
   }
   {
-    const renamed = await json('PUT', `/api/system/accounts/${webAcc.id}`, {
+    const renamed = await json('POST', '/api/system/accounts/update', {
+      id: webAcc.id,
       name: 'Admin',
       permissions: ['web'],
     })
@@ -802,8 +808,7 @@ async function accountChecks() {
       r.status === 200 &&
       ownerSession?.kind === 'owner' &&
       ownerSession?.root === '/' &&
-      JSON.stringify(ownerSession?.permissions) ===
-        JSON.stringify(['dav-read', 'dav-write', 'web', 'web-upload', 'web-delete', 'web-manage']),
+      JSON.stringify(ownerSession?.permissions) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
     `${r.status} ${r.text.slice(0, 120)}`
   )
   // 主人只认固定用户名 admin：拿账号的用户名 + 访问密码 → 401（先账号后主人，
@@ -892,7 +897,7 @@ async function accountChecks() {
     const { res, session } = await sessionOf(uploadAcc)
     check(
       '只上传账号的会话权限 = web, web-upload',
-      res.status === 200 && JSON.stringify(session?.permissions) === JSON.stringify(['web', 'web-upload']),
+      res.status === 200 && JSON.stringify(session?.permissions) === JSON.stringify(['read', 'write']),
       `${res.status} ${res.text.slice(0, 100)}`
     )
     const mk = await accJson(uploadAcc, 'POST', '/api/files/mkdir', { path: `${ACC_ROOT}/u-dir` })
@@ -947,7 +952,7 @@ async function accountChecks() {
     check(
       '删除账号的会话权限补齐为 web, web-upload, web-delete',
       res.status === 200 &&
-        JSON.stringify(session?.permissions) === JSON.stringify(['web', 'web-upload', 'web-delete']),
+        JSON.stringify(session?.permissions) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
       `${res.status} ${res.text.slice(0, 100)}`
     )
     const mk = await accJson(deleteAcc, 'POST', '/api/files/mkdir', { path: `${ACC_ROOT}/d-dir` })
@@ -971,7 +976,7 @@ async function accountChecks() {
   // ⑦ 账号会话访问管理 / 同步 / 登出接口一律 403 forbidden
   for (const [label, method, path, body] of [
     ['GET /api/system/remote', 'GET', '/api/system/remote', undefined],
-    ['PUT /api/system/webdav', 'PUT', '/api/system/webdav', { enabled: false }],
+    ['PUT /api/system/webdav', 'POST', '/api/system/webdav', { enabled: false }],
     ['GET /api/system/accounts', 'GET', '/api/system/accounts', undefined],
     ['GET /api/sync-tasks', 'GET', '/api/sync-tasks', undefined],
     ['POST /api/auth/logout', 'POST', '/api/auth/logout', '{}'],
@@ -1060,7 +1065,7 @@ async function accountChecks() {
 
   // 收尾：删临时账号（账号不占云端空间，直接删即可）
   for (const a of created) {
-    const d = await json('DELETE', `/api/system/accounts/${a.id}`)
+    const d = await json('POST', '/api/system/accounts/delete', { id: a.id })
     check(`临时账号 ${a.name} 已删除`, !d.reset && d.status === 200, String(d.status))
   }
 }
@@ -1083,7 +1088,7 @@ async function lockoutAndDisable() {
   check('封禁期间正确密码也 → 429', !r.reset && r.status === 429, String(r.status))
   r = await raw('GET', '/api/system/info')
   check('封禁不影响本机直连 → 200', !r.reset && r.status === 200, String(r.status))
-  r = await json('PUT', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
+  r = await json('POST', '/api/system/remote', { enabled: false, allowed_ips: [], allowed_hosts: [] })
   check('本机关闭远程访问 → 200', !r.reset && r.status === 200, String(r.status))
   r = await raw('GET', '/api/system/info', { headers: { ...withHost, ...asBasic(PASSWORD, 'admin') } })
   check('关闭后白名单域名 + 正确密码 → 连接重置', r.reset, r.reset ? '' : `状态 ${r.status}`)
@@ -1158,7 +1163,7 @@ try {
   await accountChecks()
   await lockoutAndDisable()
   // 重启后设置仍在：开启（已有密码）→ 重启 → 回读一致
-  let r = await json('PUT', '/api/system/remote', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] })
+  let r = await json('POST', '/api/system/remote', { enabled: true, allowed_ips: [], allowed_hosts: [HOST] })
   check('再次开启（已有密码，不再提供）→ 200', !r.reset && r.status === 200, String(r.status))
   stopInstance(instance)
   await sleep(800)

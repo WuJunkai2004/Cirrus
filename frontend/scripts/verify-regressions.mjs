@@ -622,7 +622,7 @@ async function transfersSection(browser, check, errors) {
         if (url.pathname === '/api/transfers' && req.method() === 'GET')
           return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(TASKS()) })
         // 取消任务的 DELETE：应答成功，让 store 把任务置为已取消（真实后端同语义）
-        if (url.pathname.startsWith('/api/transfers/') && req.method() === 'DELETE')
+        if (url.pathname === '/api/transfers/cancel' && req.method() === 'POST')
           return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
         // 事件通道给空流：不让 mock 的 SSE 事件混进来（EventSource 会照常自动重连）
         if (url.pathname === '/api/events')
@@ -911,7 +911,7 @@ async function transfersSection(browser, check, errors) {
       try {
         if (url.pathname === '/api/transfers' && req.method() === 'GET')
           return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(TASKS2) })
-        if (url.pathname.startsWith('/api/transfers/') && req.method() === 'DELETE')
+        if (url.pathname === '/api/transfers/cancel' && req.method() === 'POST')
           return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
         if (url.pathname === '/api/events')
           return req.respond({ status: 200, contentType: 'text/event-stream', body: '' })
@@ -3854,8 +3854,8 @@ function validHostText(raw) {
   return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(s)
 }
 
-// 假远程后端：GET / PUT /api/system/remote，校验不通过 400 且状态不变（照契约，开启时
-// 先查密码、再查白名单至少一项）。返回 puts（每次 PUT 的请求体）供断言。
+// 假远程后端：GET / POST /api/system/remote，校验不通过 400 且状态不变（照契约，开启时
+// 先查密码、再查白名单至少一项）。返回 puts（每次 POST 的请求体）供断言。
 function installFakeRemote(page) {
   const state = { enabled: false, allowed_ips: [], allowed_hosts: [], password_set: false }
   const puts = []
@@ -3865,7 +3865,7 @@ function installFakeRemote(page) {
     if (url.pathname !== '/api/system/remote') return req.continue()
     const reply = (status, body) => req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (req.method() === 'GET') return setTimeout(() => reply(200, state), 60)
-    if (req.method() !== 'PUT') return reply(405, { code: 405, message: '方法不允许' })
+    if (req.method() !== 'POST') return reply(405, { code: 405, message: '方法不允许' })
     let body
     try {
       body = JSON.parse(req.postData() ?? '{}')

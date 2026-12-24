@@ -323,7 +323,7 @@ try {
   check('实例已登录 139（凭据副本生效）', loggedIn, String(r.status))
   if (!loggedIn) throw new Error('未登录 139，后面的用例没法跑')
 
-  r = await json('PUT', '/api/system/remote', {
+  r = await json('POST', '/api/system/remote', {
     enabled: true,
     allowed_ips: [],
     allowed_hosts: [HOST],
@@ -333,15 +333,25 @@ try {
   via = await proxy(PROXY_PORT)
 
   const accounts = {
-    up: { name: 'diag-del-up', password: 'diag-del-up-pass', root: TMP, permissions: ['web', 'web-upload'] },
-    full: { name: 'diag-del-full', password: 'diag-del-full-pass', root: TMP, permissions: ['web', 'web-delete'] },
+    up: { name: 'diag-del-up', password: 'diag-del-up-pass', root: TMP, permissions: ['read', 'write'] },
+    full: {
+      name: 'diag-del-full',
+      password: 'diag-del-full-pass',
+      root: TMP,
+      permissions: ['read', 'write', 'overwrite', 'delete'],
+    },
     legacy: {
       name: 'diag-del-legacy',
       password: 'diag-del-legacy-pass',
       root: TMP,
-      permissions: ['web', 'web-manage'],
+      permissions: ['read', 'write', 'overwrite', 'delete'],
     },
-    root: { name: 'diag-del-root', password: 'diag-del-root-pass', root: '/', permissions: ['web', 'web-delete'] },
+    root: {
+      name: 'diag-del-root',
+      password: 'diag-del-root-pass',
+      root: '/',
+      permissions: ['read', 'write', 'overwrite', 'delete'],
+    },
   }
   const ids = {}
   for (const [key, a] of Object.entries(accounts)) {
@@ -369,12 +379,12 @@ try {
   }
   check(
     '账号接口：只有 web-manage 的老账号返回补齐后的整条链',
-    JSON.stringify(views['diag-del-legacy']) === JSON.stringify(['web', 'web-upload', 'web-delete', 'web-manage']),
+    JSON.stringify(views['diag-del-legacy']) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
     JSON.stringify(views['diag-del-legacy'])
   )
   check(
     '账号接口：web-delete 账号返回 web, web-upload, web-delete',
-    JSON.stringify(views['diag-del-full']) === JSON.stringify(['web', 'web-upload', 'web-delete']),
+    JSON.stringify(views['diag-del-full']) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
     JSON.stringify(views['diag-del-full'])
   )
   // 账号名 admin 保留
@@ -421,7 +431,7 @@ try {
     // ---------- A. 只上传账号（web + web-upload，没有 web-delete）----------
     console.log('—— A 只上传账号：覆盖闸 ——')
     const A = accounts.up
-    check('会话权限 = web, web-upload', (await permsOf(A)) === JSON.stringify(['web', 'web-upload']), await permsOf(A))
+    check('会话权限 = web, web-upload', (await permsOf(A)) === JSON.stringify(['read', 'write']), await permsOf(A))
     r = await json('POST', '/api/files/mkdir', { path: `${TMP}/${P}u-dir` }, true, asBasic(A.name, A.password))
     check('新建文件夹 → 200（mkdir 归上传权限）', !r.reset && r.status === 200, `${r.status} ${r.text.slice(0, 60)}`)
 
@@ -611,7 +621,7 @@ try {
     const B = accounts.full
     check(
       '会话权限 = web, web-upload, web-delete',
-      (await permsOf(B)) === JSON.stringify(['web', 'web-upload', 'web-delete']),
+      (await permsOf(B)) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
       await permsOf(B)
     )
     r = await json(
@@ -663,7 +673,7 @@ try {
     console.log('—— C 老账号（web-manage 兼容）——')
     const C = accounts.legacy
     const cPerms = await permsOf(C)
-    check('会话权限含 web-delete 与 web-upload', /"web-delete"/.test(cPerms) && /"web-upload"/.test(cPerms), cPerms)
+    check('会话权限含 web-delete 与 web-upload', /"delete"/.test(cPerms) && /"write"/.test(cPerms), cPerms)
     r = await json(
       'POST',
       '/api/files/delete',

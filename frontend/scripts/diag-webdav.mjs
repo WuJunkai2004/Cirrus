@@ -114,11 +114,11 @@ const api = async (method, path, body) => {
 const listCloud = async (dirPath) =>
   (await api('GET', `/api/files/list?path=${encodeURIComponent(dirPath)}&page=1&page_size=500`)).json?.items ?? []
 const getWebdav = () => api('GET', '/api/system/webdav')
-const setWebdav = (body) => api('PUT', '/api/system/webdav', body)
+const setWebdav = (body) => api('POST', '/api/system/webdav', body)
 const getAccounts = () => api('GET', '/api/system/accounts')
 const postAccount = (body) => api('POST', '/api/system/accounts', body)
-const patchAccount = (id, body) => api('PUT', `/api/system/accounts/${id}`, body)
-const deleteAccount = (id) => api('DELETE', `/api/system/accounts/${id}`)
+const patchAccount = (id, body) => api('POST', '/api/system/accounts/update', { id, ...body })
+const deleteAccount = (id) => api('POST', '/api/system/accounts/delete', { id })
 /**
  * 裸 socket 原样发一段 HTTP/1.1 请求文本，读回全部字节。HTTP 客户端（fetch）会把
  * `/dav/..` 这样的路径先规范化掉，「爬出前缀」「非回环闸门」这两类检查必须原样发出。
@@ -177,7 +177,12 @@ try {
   check('云端临时目录已创建（账号根目录）', mk.status === 200, `${mk.status} ${mk.json?.message ?? mk.json?.raw ?? ''}`)
   if (mk.status !== 200) throw new Error('云端临时目录创建失败，无法继续')
 
-  const created = await postAccount({ name: USER, password: PASS, root: TMP, permissions: ['dav-read', 'dav-write'] })
+  const created = await postAccount({
+    name: USER,
+    password: PASS,
+    root: TMP,
+    permissions: ['read', 'write', 'overwrite', 'delete'],
+  })
   userId = created.json?.id ?? null
   check('临时账号创建成功', created.status === 200 && !!userId, `${created.status} ${JSON.stringify(created.json)}`)
   if (created.status !== 200 || !userId) throw new Error('临时账号创建失败，无法继续')
@@ -189,8 +194,8 @@ try {
   )
   check('账号根目录已记录为临时目录', created.json.root === TMP, created.json.root)
   check(
-    '临时账号带读写权限（dav-write 隐含 dav-read，已由后端补齐）',
-    JSON.stringify(created.json.permissions) === JSON.stringify(['dav-read', 'dav-write']),
+    '临时账号带读写权限（四级完整）',
+    JSON.stringify(created.json.permissions) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
     JSON.stringify(created.json.permissions)
   )
 
@@ -214,7 +219,7 @@ try {
 
   // 「预期被拒」的请求只带无害载荷：就算校验回归、账号真被建出来，也只是一个根在临时目录里、
   // 只读、强密码的账号，并且当场删掉
-  const r1 = await postAccount({ name: 'a:b', password: PASS, root: TMP, permissions: ['dav-read'] })
+  const r1 = await postAccount({ name: 'a:b', password: PASS, root: TMP, permissions: ['read'] })
   check('账号含冒号被拒绝', r1.status === 400, `${r1.status} ${r1.json.message ?? ''}`)
   if (r1.status !== 400 && r1.json?.id) await deleteAccount(r1.json.id)
   // 设置接口只认 enabled：请求里多出来的旧字段（独立监听时代的 public / port、
@@ -236,7 +241,7 @@ try {
       ),
     JSON.stringify(rExtra.json)
   )
-  if ((accs0.accounts ?? []).filter((a) => a.permissions.includes('dav-read')).length === 0) {
+  if ((accs0.accounts ?? []).filter((a) => a.permissions.includes('read')).length === 0) {
     const r0 = await setWebdav({ enabled: true })
     check(
       '没有 WebDAV 账号时开启被拒绝',
@@ -462,18 +467,16 @@ try {
 
   // ---------- E. 只读（经账号接口切换） ----------
   console.log('\n[E 只读]')
-  const ro = await patchAccount(userId, { permissions: ['dav-read'] })
+  const ro = await patchAccount(userId, { permissions: ['read'] })
   check(
-    '账号切成只读（permissions 只剩 dav-read）',
-    ro.status === 200 && JSON.stringify(ro.json.permissions) === JSON.stringify(['dav-read']),
+    '账号切成只读（只剩 read）',
+    ro.status === 200 && JSON.stringify(ro.json.permissions) === JSON.stringify(['read']),
     `${ro.status} ${JSON.stringify(ro.json)}`
   )
   const roSt = (await getAccounts()).json
   check(
     'GET /api/system/accounts 里的账号权限同步',
-    (roSt.accounts ?? []).some(
-      (a) => a.id === userId && JSON.stringify(a.permissions) === JSON.stringify(['dav-read'])
-    ),
+    (roSt.accounts ?? []).some((a) => a.id === userId && JSON.stringify(a.permissions) === JSON.stringify(['read'])),
     JSON.stringify((roSt.accounts ?? []).find((a) => a.id === userId) ?? null)
   )
   const roPut = await dav('PUT', `/${IN}ro.txt`, { body: 'x' })
@@ -483,10 +486,11 @@ try {
   check('只读时 GET 正常', (await dav('GET', f)).status === 200)
   const roLeak = (await listCloud(TMP)).some((i) => i.name === `${IN}ro.txt`)
   check('只读没有在云端留下文件', !roLeak)
-  const roBack = await patchAccount(userId, { permissions: ['dav-read', 'dav-write'] })
+  const roBack = await patchAccount(userId, { permissions: ['read', 'write', 'overwrite', 'delete'] })
   check(
-    '切回可写（permissions 补回 dav-write）',
-    roBack.status === 200 && JSON.stringify(roBack.json.permissions) === JSON.stringify(['dav-read', 'dav-write']),
+    '切回可写（补回完整四级）',
+    roBack.status === 200 &&
+      JSON.stringify(roBack.json.permissions) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
     `${roBack.status}`
   )
   if (roLeak) await dav('DELETE', `/${IN}ro.txt`)

@@ -122,7 +122,7 @@ const createTask = async (name, def) => {
   return r.json.task
 }
 const runTask = async (id) => {
-  const r = await api('POST', `/api/sync/tasks/${id}/run`)
+  const r = await api('POST', '/api/sync/tasks/run', { id })
   if (r.status !== 200 || !r.json?.task_id) return { http: r.status, body: r.json, wait: null }
   return { http: r.status, body: r.json, wait: await waitTransfer(r.json.task_id) }
 }
@@ -172,7 +172,7 @@ try {
   )
 
   write('src/a.txt', 'alpha-changed\n')
-  const pv = await api('POST', `/api/sync/tasks/${up.id}/preview`)
+  const pv = await api('POST', '/api/sync/tasks/preview', { id: up.id })
   const acts = (pv.json?.actions ?? []).filter((a) => a.action !== 'skip')
   check(
     '预览只列出变化的那一个文件',
@@ -238,7 +238,7 @@ try {
   )
 
   rmSync(join(mir, 'q.txt'))
-  const pv2 = await api('POST', `/api/sync/tasks/${mt.id}/preview`)
+  const pv2 = await api('POST', '/api/sync/tasks/preview', { id: mt.id })
   const dels = (pv2.json?.actions ?? []).filter((a) => a.action === 'delete')
   check(
     '预览列出 1 个删除（目标云端），没有上传',
@@ -251,7 +251,8 @@ try {
   )
 
   // 开启文件夹监控：本地变化触发自动运行，自动运行不得删除
-  const upd = await api('PUT', `/api/sync/tasks/${mt.id}`, {
+  const upd = await api('POST', '/api/sync/tasks/update', {
+    id: mt.id,
     ...base,
     name: 'diag-mirror',
     direction: 'upload',
@@ -317,7 +318,8 @@ try {
 
   // ---------- F 定时 ----------
   console.log('\n[F 定时]')
-  const every5 = await api('PUT', `/api/sync/tasks/${up.id}`, {
+  const every5 = await api('POST', '/api/sync/tasks/update', {
+    id: up.id,
     ...base,
     name: 'diag-upload',
     direction: 'upload',
@@ -333,7 +335,8 @@ try {
     `${v?.next_run}（${Math.round(delta / 1000)}s 后）`
   )
 
-  const daily = await api('PUT', `/api/sync/tasks/${up.id}`, {
+  const daily = await api('POST', '/api/sync/tasks/update', {
+    id: up.id,
     ...base,
     name: 'diag-upload',
     direction: 'upload',
@@ -352,7 +355,8 @@ try {
       Date.parse(v.next_run) > Date.now(),
     v?.next_run ?? ''
   )
-  const bad5 = await api('PUT', `/api/sync/tasks/${up.id}`, {
+  const bad5 = await api('POST', '/api/sync/tasks/update', {
+    id: up.id,
     ...base,
     name: 'diag-upload',
     direction: 'upload',
@@ -361,7 +365,8 @@ try {
     schedule: { type: 'daily', time: '25:00' },
   })
   check('非法时间被拒绝', bad5.status === 400, `${bad5.status}`)
-  const back = await api('PUT', `/api/sync/tasks/${up.id}`, {
+  const back = await api('POST', '/api/sync/tasks/update', {
+    id: up.id,
     ...base,
     name: 'diag-upload',
     direction: 'upload',
@@ -377,7 +382,7 @@ try {
   // ---------- G 清理 ----------
   console.log('\n[G 清理]')
   for (const id of created) {
-    await api('DELETE', `/api/sync/tasks/${id}`)
+    await api('POST', '/api/sync/tasks/delete', { id })
   }
   const left = ((await api('GET', '/api/sync/tasks')).json?.tasks ?? []).filter((t) => created.includes(t.id))
   check('测试任务已删除', left.length === 0, `残留 ${left.length}`)
