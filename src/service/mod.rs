@@ -17,6 +17,7 @@ pub mod gallery;
 pub mod media;
 pub mod recycle;
 pub mod remote;
+pub mod sync;
 pub mod system;
 pub mod transfers;
 pub mod webdav;

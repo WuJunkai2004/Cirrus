@@ -13,9 +13,9 @@ use std::sync::Arc;
 use cloud139::sync::{SyncAction, SyncEndpoint, SyncOptions, SyncOutcome, SyncPlan, SyncRequest};
 use uuid::Uuid;
 
-use crate::api::sync::StoredSyncPlan;
 use crate::error::{ApiError, ApiResult};
 use crate::schema::sync::SyncPlanAction;
+use crate::service::sync::StoredSyncPlan;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::util;
