@@ -11,6 +11,7 @@
 pub mod accounts;
 pub mod auth;
 pub mod dialog;
+pub mod downloads;
 pub mod events;
 pub mod files;
 pub mod gallery;
