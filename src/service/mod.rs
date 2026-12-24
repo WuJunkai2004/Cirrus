@@ -8,3 +8,4 @@
 //! 依赖方向：`api` → `service` → `repository` → `state` / cloud139。
 
 pub mod files;
+pub mod recycle;
