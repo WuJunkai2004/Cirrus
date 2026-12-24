@@ -168,6 +168,7 @@ impl Transfer {
     }
 
     /// 饱和累加计数（重试回退时 delta 可为负）。
+    #[allow(deprecated)] // fetch_update 在新 rustc 已改名 try_update，但后者要求 MSRV 1.95；这里保持 1.88
     fn bump(counter: &AtomicI64, delta: i64) {
         counter
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
@@ -203,6 +204,7 @@ impl Transfer {
 
     /// 进度工厂为一个 `size` 字节的文件建对象：先从预登记额度里核销，返回仍要计入
     /// 总量的字节数（额度不够或没有预登记时就是 `size` 的一部分或全部）。
+    #[allow(deprecated)] // fetch_update 在新 rustc 已改名 try_update，但后者要求 MSRV 1.95；这里保持 1.88
     pub fn claim_planned(&self, size: i64) -> i64 {
         let size = size.max(0);
         let covered = self
@@ -223,6 +225,7 @@ impl Transfer {
     /// 退回至多 `bytes` 的预登记额度（连同总量）：预登记了却不会被传的部分
     /// （条目被跳过、计划后内容变少），立即从总量里扣掉，进度条不用等到收尾才追上现实。
     /// 返回实际退掉的字节数。
+    #[allow(deprecated)] // fetch_update 在新 rustc 已改名 try_update，但后者要求 MSRV 1.95；这里保持 1.88
     pub fn release_planned(&self, bytes: i64) -> i64 {
         let bytes = bytes.max(0);
         let dropped = self
