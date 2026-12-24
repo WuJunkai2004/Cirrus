@@ -5,35 +5,14 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::Json;
 use axum::extract::{Path, State};
-use serde::Serialize;
 use tracing::warn;
 
 use crate::error::{ApiError, ApiResult};
 use crate::remote::Session;
+use crate::schema::transfers::*;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferDto};
 use crate::util;
-
-/// `GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct TransferList(pub Vec<TransferDto>);
-
-/// `DELETE /api/transfers/{id}` 对任务做了什么。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CancelStatus {
-    /// 运行中的任务被取消。
-    Cancelled,
-    /// 已结束的任务从列表移除。
-    Removed,
-}
-
-/// `DELETE /api/transfers/{id}` 的响应。
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-pub struct CancelResult {
-    pub ok: bool,
-    pub status: CancelStatus,
-}
 
 /// 任务对该会话是否可见（纯逻辑）：账号会话只看得到自己发起的任务；
 /// 本机 / 主人全量可见。

@@ -7,4 +7,7 @@
 //! / `SessionKind`、`transfer::TransferDto` / `TransferKind` / `TransferStatus`）
 //! 留在各自领域模块，契约直接引用它们——避免领域反向依赖 schema。
 
+pub mod dialog;
 pub mod files;
+pub mod transfers;
+pub mod webdav;

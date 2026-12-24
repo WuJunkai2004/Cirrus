@@ -9,10 +9,10 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{ApiError, ApiResult};
+use crate::schema::dialog::{PickDto, PickResult};
 use crate::state::AppState;
 
 /// 对话框互斥锁：不排队，第二个请求 `try_lock` 失败立即返回冲突。
@@ -20,27 +20,6 @@ static DIALOG_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new().route("/api/dialog/pick", post(pick))
-}
-
-/// `POST /api/dialog/pick` 的请求体。
-#[derive(Deserialize, schemars::JsonSchema)]
-struct PickDto {
-    /// `"files"`（选文件）或 `"folder"`（选文件夹）。
-    kind: String,
-    /// 仅 `kind == "files"` 时有意义：允许一次选多个文件；缺省 false。
-    #[serde(default)]
-    multiple: bool,
-    /// 对话框初始目录（本机路径）。
-    dir: Option<String>,
-    /// 对话框标题。
-    title: Option<String>,
-}
-
-/// `POST /api/dialog/pick` 的响应：所选的本机路径。
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-struct PickResult {
-    /// 选中的路径（原样的本机路径）；用户取消时为空数组。
-    paths: Vec<String>,
 }
 
 /// `POST /api/dialog/pick`：`{kind: "files"|"folder", multiple?, dir?, title?}`
