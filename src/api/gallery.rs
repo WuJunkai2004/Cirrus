@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::Json;
 use axum::extract::{Query, State};
-use cloud139::{EntryKind, FileItem as CloudItem};
+use cloud139::{Entry as CloudItem, EntryKind};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
@@ -236,15 +236,12 @@ mod tests {
 
     use super::*;
 
-    /// 测试用最小条目：`CloudItem` 是 non_exhaustive，走库的 `for_test` 构造。
+    /// 测试用最小条目：`CloudItem` 是 non_exhaustive，走库的 `Entry::new` 构造。
     fn item(name: &str, kind: EntryKind, modified: &str) -> CloudItem {
-        CloudItem::for_test(
-            name,
-            kind,
-            Some(123),
-            crate::util::parse_cloud_time_for_test(modified),
-            None,
-        )
+        let mut item = CloudItem::new("t", name, kind);
+        item.size = Some(123);
+        item.modified = crate::util::parse_cloud_time_for_test(modified);
+        item
     }
 
     /// 测试用汇总条目：排序只看路径与修改时间。

@@ -13,7 +13,7 @@ mod meta;
 
 use std::sync::Arc;
 
-use cloud139::{ClientError, Cloud139, ConflictOptions, RemoveOptions};
+use cloud139::{ClientError, Cloud139, ConflictPolicy, remove::RemoveOptions};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{
     DavDirEntry, DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsStream,
@@ -146,7 +146,7 @@ impl CloudFs {
             tokio::runtime::Handle::current().block_on(client.personal().rename_with_options(
                 &src,
                 &new_name,
-                ConflictOptions::allow_file_conflict(),
+                ConflictPolicy::AllowFileConflict,
             ))
         })
         .await?;
@@ -155,10 +155,10 @@ impl CloudFs {
         let moved_src = util::join_remote(from_parent, &plan.first_name);
         let dest = to_parent.to_string();
         if let Err(e) = cloud_call(&self.state, move |client| {
-            tokio::runtime::Handle::current().block_on(client.personal().move_entries_with_options(
-                &[moved_src],
+            tokio::runtime::Handle::current().block_on(client.personal().mv_with_options(
+                &[(&moved_src).into()],
                 &dest,
-                ConflictOptions::allow_file_conflict(),
+                ConflictPolicy::AllowFileConflict,
             ))
         })
         .await
@@ -174,7 +174,7 @@ impl CloudFs {
                         client.personal().rename_with_options(
                             &back,
                             &original_name,
-                            ConflictOptions::allow_file_conflict(),
+                            ConflictPolicy::AllowFileConflict,
                         ),
                     )
                 })
@@ -211,13 +211,13 @@ impl CloudFs {
                         client.personal().rename_with_options(
                             &path,
                             &name,
-                            ConflictOptions::allow_file_conflict(),
+                            ConflictPolicy::AllowFileConflict,
                         ),
                     )
                 })
                 .await
                 {
-                    Ok(()) => {
+                    Ok(_) => {
                         last_err = None;
                         break;
                     }
@@ -416,7 +416,7 @@ impl DavFileSystem for CloudFs {
                         client.personal().rename_with_options(
                             &src,
                             &name,
-                            ConflictOptions::allow_file_conflict(),
+                            ConflictPolicy::AllowFileConflict,
                         ),
                     )
                 })
@@ -437,10 +437,10 @@ impl DavFileSystem for CloudFs {
                     let src = source.clone();
                     cloud_call(&self.state, move |client| {
                         tokio::runtime::Handle::current().block_on(
-                            client.personal().move_entries_with_options(
-                                &[src],
+                            client.personal().mv_with_options(
+                                &[(&src).into()],
                                 &dest,
-                                ConflictOptions::allow_file_conflict(),
+                                ConflictPolicy::AllowFileConflict,
                             ),
                         )
                     })
@@ -481,10 +481,10 @@ impl DavFileSystem for CloudFs {
                 let dest = to_parent.clone();
                 let src = source.clone();
                 cloud_call(&self.state, move |client| {
-                    tokio::runtime::Handle::current().block_on(client.personal().copy_with_options(
-                        &[src],
+                    tokio::runtime::Handle::current().block_on(client.personal().cp_with_options(
+                        &[(&src).into()],
                         &dest,
-                        ConflictOptions::allow_file_conflict(),
+                        ConflictPolicy::AllowFileConflict,
                     ))
                 })
                 .await?;

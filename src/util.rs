@@ -201,7 +201,7 @@ pub async fn ensure_remote_dir(
     if d.is_empty() || d == "/" {
         return Ok(());
     }
-    client.personal().mkdir_all(&d).await
+    client.personal().mkdir_all(&d).await.map(|_| ())
 }
 
 /// 把库解析出的云端时间格式化为对外契约的 `YYYY-MM-DD HH:MM:SS` 字符串，
@@ -221,7 +221,7 @@ pub fn format_cloud_time(modified: Option<chrono::DateTime<chrono::Utc>>) -> Str
 }
 
 /// 仅测试用：把 `YYYY-MM-DD HH:MM:SS` 的东八区墙钟解析为 UTC 时刻
-/// （`FileItem::for_test` 的 `modified` 入参是 `DateTime<Utc>`）。
+/// （`Entry::modified` 字段是 `DateTime<Utc>`）。
 #[cfg(test)]
 pub(crate) fn parse_cloud_time_for_test(wall_clock: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let naive = chrono::NaiveDateTime::parse_from_str(wall_clock, "%Y-%m-%d %H:%M:%S").ok()?;

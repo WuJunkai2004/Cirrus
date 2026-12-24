@@ -11,7 +11,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use bytes::{Buf, Bytes};
-use cloud139::{ClientError, OpenFileOptions, OpenedFile, RemoveOptions, UploadOptions};
+use cloud139::{
+    ClientError,
+    download::{OpenFileOptions, OpenedFile},
+    remove::RemoveOptions,
+    upload::UploadOptions,
+};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavFile, DavMetaData, FsError, FsFuture, OpenOptions};
 use futures::{Stream, StreamExt};

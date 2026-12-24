@@ -33,7 +33,7 @@ use axum::Json;
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{Multipart, RawQuery, State};
 use axum::http::StatusCode;
-use cloud139::{ConflictOptions, EntryKind, FileItem, UploadOptions};
+use cloud139::{ConflictPolicy, Entry, EntryKind, upload::UploadOptions};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::DuplexStream;
@@ -339,7 +339,7 @@ impl PreFlight {
 fn classify(
     files: &[PlannedFile],
     remote_dir: &str,
-    existing: &HashMap<String, Vec<FileItem>>,
+    existing: &HashMap<String, Vec<Entry>>,
     force: bool,
 ) -> PreFlight {
     let mut pre = PreFlight {
@@ -385,7 +385,7 @@ async fn preflight(
         .collect();
     parents.sort_unstable();
     parents.dedup();
-    let existing: HashMap<String, Vec<FileItem>> = stream::iter(parents)
+    let existing: HashMap<String, Vec<Entry>> = stream::iter(parents)
         .map(|dir| {
             let state = Arc::clone(state);
             async move { state.fresh_dir_items(&dir).await.map(|items| (dir, items)) }
@@ -1140,11 +1140,14 @@ async fn run_streamed(
     let config = state.fresh_config().await?;
     // 专属客户端：绑定进度桥接。
     let client = state.progress_client(config, Arc::clone(&transfer))?;
-    let mut options = UploadOptions::default();
-    options.force = plan.force;
     // 流式直传的同名口径与落盘路径一致：force 让云端给新文件另分配名字。
-    let mut conflict = ConflictOptions::default();
-    conflict.allow_file_conflict = plan.force;
+    let conflict = if plan.force {
+        ConflictPolicy::AllowFileConflict
+    } else {
+        ConflictPolicy::Reject
+    };
+    let mut options = UploadOptions::default();
+    options.conflict = conflict;
     let mut ensured: HashSet<String> = HashSet::new();
     let mut uploaded: Vec<String> = Vec::new();
     let (mut failed, mut streak, mut first_error) = (0usize, 0usize, None);
@@ -1705,7 +1708,11 @@ async fn run_upload(
     let config = state.fresh_config().await?;
     let client = state.progress_client(config, Arc::clone(&transfer))?;
     let mut options = UploadOptions::default();
-    options.force = force;
+    options.conflict = if force {
+        ConflictPolicy::AllowFileConflict
+    } else {
+        ConflictPolicy::Reject
+    };
     for item in items.iter() {
         // 每个文件传进它自己的落点目录。库上传单个文件只会「传进给定目录」，
         // 全传进 remote_dir 会让目录拖拽上传的文件平铺、子目录建出来是空的。
@@ -1780,7 +1787,11 @@ async fn run_local_upload(
     let config = state.fresh_config().await?;
     let client = state.progress_client(config, Arc::clone(&transfer))?;
     let mut options = UploadOptions::default();
-    options.force = force;
+    options.conflict = if force {
+        ConflictPolicy::AllowFileConflict
+    } else {
+        ConflictPolicy::Reject
+    };
     client
         .personal()
         .upload_with_options(&local, &remote_dir, options)
@@ -2203,12 +2214,14 @@ mod tests {
 
     // ---- begin：预检 ----
 
-    fn cloud(name: &str, size: Option<u64>) -> FileItem {
-        FileItem::for_test(name, EntryKind::File, size, None, None)
+    fn cloud(name: &str, size: Option<u64>) -> Entry {
+        let mut item = Entry::new("t", name, EntryKind::File);
+        item.size = size;
+        item
     }
 
-    fn cloud_dir(name: &str) -> FileItem {
-        FileItem::for_test(name, EntryKind::Folder, None, None, None)
+    fn cloud_dir(name: &str) -> Entry {
+        Entry::new("t", name, EntryKind::Folder)
     }
 
     /// 预检的三种判定：没有同名 → 传；同名同大小 → 跳过（上次传上去的）；

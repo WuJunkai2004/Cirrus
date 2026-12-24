@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::Json;
 use axum::extract::{Query, State};
-use cloud139::{ConflictOptions, EntryKind, RemoveOptions};
+use cloud139::{ConflictPolicy, EntryKind, EntryRef, remove::RemoveOptions};
 use serde::{Deserialize, Serialize};
 
 use super::dto;
@@ -157,24 +157,13 @@ pub async fn download(
         return Err(ApiError::bad_request("目录请用 /api/downloads 打包下载"));
     }
     let client = state.client().await?;
-    let url: String = match item.id.clone() {
-        Some(id) => {
-            state
-                .blocking(move || {
-                    tokio::runtime::Handle::current()
-                        .block_on(client.personal().download_url_by_id(&id))
-                })
-                .await??
-        }
-        None => {
-            state
-                .blocking(move || {
-                    tokio::runtime::Handle::current()
-                        .block_on(client.personal().download_url(&path))
-                })
-                .await??
-        }
-    };
+    let id = item.id.clone();
+    let url: String = state
+        .blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(client.personal().download_url(EntryRef::Id(&id)))
+        })
+        .await??;
     Ok(Json(DownloadLink { url }))
 }
 
@@ -230,9 +219,9 @@ pub async fn rename(
     session.check_path(&source)?;
     let client = state.client().await?;
     let conflict = if dto.force {
-        ConflictOptions::allow_file_conflict()
+        ConflictPolicy::AllowFileConflict
     } else {
-        ConflictOptions::default()
+        ConflictPolicy::Reject
     };
     let parent = crate::util::parent_of(&source).unwrap_or_else(|| "/".to_string());
     // 旧名与新名先算好（闭包会移走 source / target_name）。
@@ -295,10 +284,11 @@ pub async fn move_entries(
     let sources = dto.sources;
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.personal().move_entries_with_options(
-                &sources,
+            let refs: Vec<EntryRef> = sources.iter().map(|s| EntryRef::from(s.as_str())).collect();
+            tokio::runtime::Handle::current().block_on(client.personal().mv_with_options(
+                &refs,
                 &target_dir,
-                ConflictOptions::default(),
+                ConflictPolicy::Reject,
             ))
         })
         .await??;
@@ -348,15 +338,16 @@ pub async fn copy(
         .collect();
     let sources = dto.sources;
     let conflict = if dto.allow_file_conflict {
-        ConflictOptions::allow_file_conflict()
+        ConflictPolicy::AllowFileConflict
     } else {
-        ConflictOptions::default()
+        ConflictPolicy::Reject
     };
     let affected = target_dir.clone();
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.personal().copy_with_options(
-                &sources,
+            let refs: Vec<EntryRef> = sources.iter().map(|s| EntryRef::from(s.as_str())).collect();
+            tokio::runtime::Handle::current().block_on(client.personal().cp_with_options(
+                &refs,
                 &target_dir,
                 conflict,
             ))

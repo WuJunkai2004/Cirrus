@@ -26,8 +26,8 @@ use axum::response::Response;
 use axum::{Extension, Json};
 use bytes::Bytes;
 use cloud139::{
-    ClientError, Cloud139, DownloadOptions, EntryKind, FileId, FileItem, OpenFileOptions,
-    OpenedFile,
+    ClientError, Cloud139, Entry, EntryKind, EntryRef,
+    download::{DownloadOptions, OpenFileOptions, OpenedFile},
 };
 use futures::StreamExt;
 use serde::Deserialize;
@@ -90,10 +90,8 @@ pub async fn create(
 
 /// 一个待下发的云端条目。
 struct PlanEntry {
-    /// 列表给的文件 ID；没有就按路径打开。
-    id: Option<FileId>,
-    /// 云端完整路径。
-    path: String,
+    /// 列表给的文件 ID；直链与打开流都按 ID 走，跳过路径解析。
+    id: String,
     /// zip 里的相对路径（目录以 `/` 结尾）。
     rel: String,
     size: u64,
@@ -135,7 +133,6 @@ async fn collect_plan(state: &Arc<AppState>, path: &str) -> ApiResult<Plan> {
             zip_name: None,
             entries: vec![PlanEntry {
                 id: top.id.clone(),
-                path: path.to_string(),
                 rel: name.clone(),
                 size: top.size.unwrap_or(0),
                 modified: top.modified,
@@ -182,8 +179,8 @@ fn walk<'a>(
 }
 
 /// 把一个目录的直属条目追加进计划：按名字排序；名字不能安全地当路径段的跳过。
-fn append_children(items: &[FileItem], dir: &str, rel_prefix: &str, entries: &mut Vec<PlanEntry>) {
-    let mut sorted: Vec<&FileItem> = items.iter().collect();
+fn append_children(items: &[Entry], dir: &str, rel_prefix: &str, entries: &mut Vec<PlanEntry>) {
+    let mut sorted: Vec<&Entry> = items.iter().collect();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     for item in sorted {
         let name = &item.name;
@@ -194,7 +191,6 @@ fn append_children(items: &[FileItem], dir: &str, rel_prefix: &str, entries: &mu
         let dir_entry = matches!(item.kind, EntryKind::Folder);
         entries.push(PlanEntry {
             id: item.id.clone(),
-            path: format!("{}/{}", dir.trim_end_matches('/'), name),
             rel: if dir_entry {
                 format!("{rel_prefix}{name}/")
             } else {
@@ -393,14 +389,11 @@ fn open(
     entry: &PlanEntry,
 ) -> Result<Pin<Box<OpenedFile>>, Stop> {
     let personal = client.personal();
-    let opened: OpenedFile = match &entry.id {
-        Some(id) => handle.block_on(personal.open_file_by_id(id, OpenFileOptions::default())),
-        None => {
-            let path = entry.path.clone();
-            handle.block_on(personal.open_file_with_options(&path, OpenFileOptions::default()))
-        }
-    }
-    .map_err(cloud_stop(entry))?;
+    let opened: OpenedFile = handle
+        .block_on(
+            personal.open_file_with_options(EntryRef::Id(&entry.id), OpenFileOptions::default()),
+        )
+        .map_err(cloud_stop(entry))?;
     Ok(Box::pin(opened))
 }
 
@@ -732,7 +725,7 @@ async fn download_one(
         .download_with_options(remote, options)
         .await
     {
-        Ok(()) => {
+        Ok(_) => {
             replace.commit().await;
             Ok(true)
         }
@@ -770,7 +763,7 @@ async fn download_directory(
         .download_with_options(remote, options)
         .await
     {
-        Ok(()) => {
+        Ok(_) => {
             // 目标位已被旧目标挪开（或本就空闲）；改名失败按该项失败处理。
             if let Err(e) = tokio::fs::rename(&staging, &replace.target).await {
                 let _ = tokio::fs::remove_dir_all(&staging).await;
@@ -1032,19 +1025,20 @@ mod tests {
         assert!(msg.contains("云端不存在"), "{msg}");
     }
 
-    fn item(name: &str, folder: bool, size: u64) -> FileItem {
+    fn item(name: &str, folder: bool, size: u64) -> Entry {
         let at = chrono::Utc.with_ymd_and_hms(2024, 5, 6, 7, 8, 9).unwrap();
-        FileItem::for_test(
+        let mut item = Entry::new(
+            "t",
             name,
             if folder {
                 EntryKind::Folder
             } else {
                 EntryKind::File
             },
-            Some(size),
-            Some(at),
-            None,
-        )
+        );
+        item.size = Some(size);
+        item.modified = Some(at);
+        item
     }
 
     /// 计划按名字排序；目录条目以 `/` 结尾、大小为 0；相对路径逐级拼接；
@@ -1061,16 +1055,16 @@ mod tests {
         ];
         let mut entries = Vec::new();
         append_children(&items, "/相册/", "甲/", &mut entries);
-        let seen: Vec<(&str, &str, u64, bool, Option<FileId>)> = entries
+        let seen: Vec<(&str, u64, bool, &str)> = entries
             .iter()
-            .map(|e| (e.rel.as_str(), e.path.as_str(), e.size, e.dir, e.id.clone()))
+            .map(|e| (e.rel.as_str(), e.size, e.dir, e.id.as_str()))
             .collect();
         assert_eq!(
             seen,
             vec![
-                ("甲/a.txt", "/相册/a.txt", 2, false, None),
-                ("甲/b.txt", "/相册/b.txt", 3, false, None),
-                ("甲/甲/", "/相册/甲", 0, true, None),
+                ("甲/a.txt", 2, false, "t"),
+                ("甲/b.txt", 3, false, "t"),
+                ("甲/甲/", 0, true, "t"),
             ]
         );
         // zip 条目与计划一一对应，名字就是相对路径。

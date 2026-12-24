@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cloud139::FileItem;
+use cloud139::Entry;
 
 /// 单目录缓存寿命。
 const TTL: Duration = Duration::from_secs(5 * 60);
@@ -27,7 +27,7 @@ const TOMBSTONE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct CachedDir {
-    items: Arc<Vec<FileItem>>,
+    items: Arc<Vec<Entry>>,
     stored_at: Instant,
 }
 
@@ -55,7 +55,7 @@ impl ListCache {
     }
 
     /// 命中且未过期才返回。
-    pub fn get(&self, dir: &str) -> Option<Arc<Vec<FileItem>>> {
+    pub fn get(&self, dir: &str) -> Option<Arc<Vec<Entry>>> {
         let key = cache_key(dir);
         let map = self.map.lock().unwrap();
         match map.get(&key) {
@@ -64,7 +64,7 @@ impl ListCache {
         }
     }
 
-    pub fn insert(&self, dir: &str, items: Vec<FileItem>) {
+    pub fn insert(&self, dir: &str, items: Vec<Entry>) {
         let key = cache_key(dir);
         let mut map = self.map.lock().unwrap();
         if map.len() >= MAX_ENTRIES {
@@ -145,13 +145,13 @@ impl ListCache {
 
     /// 读取时应用墓碑过滤：滤掉该目录未过期墓碑覆盖的名字。
     /// 没有生效墓碑时原样返回（零克隆）；缓存命中与新拉取两条路径都要过这里。
-    pub fn filter_tombstones(&self, dir: &str, items: Arc<Vec<FileItem>>) -> Arc<Vec<FileItem>> {
+    pub fn filter_tombstones(&self, dir: &str, items: Arc<Vec<Entry>>) -> Arc<Vec<Entry>> {
         self.filter_at(dir, items, Instant::now())
     }
 
     /// [`ListCache::filter_tombstones`] 的可注入时刻版本（测试过期行为用）。
     /// 顺带清掉该目录已过期的墓碑，避免只增不减。
-    fn filter_at(&self, dir: &str, items: Arc<Vec<FileItem>>, now: Instant) -> Arc<Vec<FileItem>> {
+    fn filter_at(&self, dir: &str, items: Arc<Vec<Entry>>, now: Instant) -> Arc<Vec<Entry>> {
         let key = cache_key(dir);
         let mut tombs = self.tombstones.lock().unwrap();
         let Some(entry) = tombs.get_mut(&key) else {
@@ -178,11 +178,11 @@ mod tests {
     use super::*;
     use cloud139::EntryKind;
 
-    fn item(name: &str) -> FileItem {
-        FileItem::for_test(name, EntryKind::File, Some(0), None, None)
+    fn item(name: &str) -> Entry {
+        Entry::new("t", name, EntryKind::File)
     }
 
-    fn names_of(items: &[FileItem]) -> Vec<&str> {
+    fn names_of(items: &[Entry]) -> Vec<&str> {
         items.iter().map(|item| item.name.as_str()).collect()
     }
 

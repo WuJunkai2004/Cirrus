@@ -12,7 +12,10 @@ use uuid::Uuid;
 use axum::http::StatusCode;
 use cloud139::auth::{RefreshOptions, refresh_token_if_due};
 use cloud139::progress::Progress;
-use cloud139::{Cloud139, Config as CloudConfig, FileItem, ListOptions};
+use cloud139::{
+    Cloud139, Config as CloudConfig, Entry,
+    list::{ListOptions, ThumbnailMode},
+};
 
 use crate::config::{self, AppSettings, WebdavSettings};
 use crate::error::{ApiError, ApiResult};
@@ -241,7 +244,7 @@ impl AppState {
 
     /// 目录全量条目：优先 TTL 缓存；未命中时自动翻页拉全后写入缓存。
     /// 返回 (库归一化路径, 全量条目)。
-    pub async fn dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<(String, Arc<Vec<FileItem>>)> {
+    pub async fn dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<(String, Arc<Vec<Entry>>)> {
         if let Some(items) = self.list_cache.get(dir) {
             // 命中路径同样要过墓碑：刚删除 / 移走的条目可能还在缓存列表里。
             let items = self.list_cache.filter_tombstones(dir, items);
@@ -276,7 +279,7 @@ impl AppState {
 
     /// [`Self::fresh_dir_names`] 的完整条目版（带大小与类型，上传登记时判
     /// 「同名条目是不是上次传上去的」要用）。
-    pub async fn fresh_dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<Vec<FileItem>> {
+    pub async fn fresh_dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<Vec<Entry>> {
         let items = match self.fetch_dir_items(dir).await {
             Ok((_, items)) => items,
             // 库解析不到这个路径时抛 FileNotFound（→ 404 not_found）。
@@ -288,14 +291,14 @@ impl AppState {
     }
 
     /// 向云端翻页拉全一个目录的条目（不经缓存）。返回 (库归一化路径, 全量条目)。
-    async fn fetch_dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<(String, Vec<FileItem>)> {
+    async fn fetch_dir_items(self: &Arc<Self>, dir: &str) -> ApiResult<(String, Vec<Entry>)> {
         let client = Arc::clone(&self.client().await?);
         let dir_owned = dir.to_string();
         Ok(self
             .blocking(move || {
                 tokio::runtime::Handle::current().block_on(async move {
                     let mut page = 1i32;
-                    let mut items: Vec<FileItem> = Vec::new();
+                    let mut items: Vec<Entry> = Vec::new();
                     loop {
                         // 缩略图直链只有列表响应能提供：4.x 的列表请求总是带
                         // Small/Large，5.0 改为按需（默认 None），这里显式
@@ -303,7 +306,7 @@ impl AppState {
                         let options = ListOptions::default()
                             .with_page(page)
                             .with_page_size(500)
-                            .with_thumbnails(cloud139::ThumbnailMode::Standard);
+                            .with_thumbnails(ThumbnailMode::Standard);
                         let result = client
                             .personal()
                             .list_with_options(&dir_owned, options)
@@ -317,7 +320,10 @@ impl AppState {
                             || fetched == 0
                             || page >= 200
                         {
-                            break Ok::<_, cloud139::error::ClientError>((path, items));
+                            break Ok::<_, cloud139::ClientError>((
+                                path.unwrap_or_else(|| crate::list_cache::cache_key(&dir_owned)),
+                                items,
+                            ));
                         }
                         page += 1;
                     }

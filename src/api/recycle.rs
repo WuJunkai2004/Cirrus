@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use cloud139::{EntryKind, TrashItem, TrashListOptions, TrashPage};
+use cloud139::{
+    EntryKind,
+    trash::{TrashEntry, TrashListOptions, TrashPage},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult};
@@ -48,8 +51,8 @@ pub struct RecycleItem {
     pub remaining_days: Option<u64>,
 }
 
-impl From<&TrashItem> for RecycleItem {
-    fn from(item: &TrashItem) -> Self {
+impl From<&TrashEntry> for RecycleItem {
+    fn from(item: &TrashEntry) -> Self {
         Self {
             id: item.id.clone(),
             name: item.name.clone(),

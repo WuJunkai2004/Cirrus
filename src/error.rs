@@ -85,7 +85,7 @@ fn classify(err: &ClientError) -> (StatusCode, &'static str) {
     use ClientError as E;
     match err {
         E::NotLoggedIn | E::TokenExpired => (StatusCode::UNAUTHORIZED, "unauthorized"),
-        E::ForceRequired => (StatusCode::CONFLICT, "conflict"),
+        E::ForceRequired | E::DirectoryConflict { .. } => (StatusCode::CONFLICT, "conflict"),
         E::FileNotFound => (StatusCode::NOT_FOUND, "not_found"),
         E::TransferStalled(_) => (StatusCode::GATEWAY_TIMEOUT, "stalled"),
         E::UploadIncomplete(_) => (StatusCode::INTERNAL_SERVER_ERROR, "partial"),

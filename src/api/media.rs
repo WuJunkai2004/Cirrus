@@ -9,7 +9,7 @@ use axum::Extension;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use cloud139::{Cloud139, DownloadOptions, EntryKind, FileItem};
+use cloud139::{Cloud139, Entry, EntryKind, download::DownloadOptions};
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
@@ -187,7 +187,7 @@ async fn ensure_cached(
 }
 
 /// 查询云端文件元数据（经目录列表缓存定位），目录返回 400。
-async fn stat_remote(state: &Arc<AppState>, path: &str) -> ApiResult<FileItem> {
+async fn stat_remote(state: &Arc<AppState>, path: &str) -> ApiResult<Entry> {
     let parent = util::parent_of(path).ok_or_else(|| ApiError::bad_request("无效的云端路径"))?;
     let name = util::basename_of(path);
     let (_, items) = state.dir_items(&parent).await?;
@@ -206,7 +206,7 @@ async fn stat_remote(state: &Arc<AppState>, path: &str) -> ApiResult<FileItem> {
 ///
 /// modified 按对外契约格式化成 `YYYY-MM-DD HH:MM:SS` 墙钟、size 按 `u64`
 /// 参与哈希——两者与 4.x 库字段的哈希输入一致，升级后已有磁盘缓存仍然命中。
-fn cache_key(path: &str, item: &FileItem) -> String {
+fn cache_key(path: &str, item: &Entry) -> String {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     crate::util::format_cloud_time(item.modified).hash(&mut hasher);

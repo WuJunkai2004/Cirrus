@@ -3,7 +3,7 @@
 use std::io::SeekFrom;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cloud139::{EntryKind, FileItem};
+use cloud139::{Entry, EntryKind};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavDirEntry, DavMetaData, FsFuture};
 
@@ -61,7 +61,7 @@ impl ItemMeta {
         }
     }
 
-    pub(super) fn of(item: &FileItem) -> Self {
+    pub(super) fn of(item: &Entry) -> Self {
         Self {
             name: item.name.clone(),
             is_dir: matches!(item.kind, EntryKind::Folder),
@@ -116,7 +116,7 @@ pub(super) struct CloudDirEntry {
 }
 
 impl CloudDirEntry {
-    pub(super) fn of(item: &FileItem) -> Self {
+    pub(super) fn of(item: &Entry) -> Self {
         Self {
             meta: ItemMeta::of(item),
         }
@@ -167,13 +167,10 @@ mod tests {
 
     #[test]
     fn item_meta_uses_content_hash_as_etag() {
-        let item = FileItem::for_test(
-            "a.txt",
-            EntryKind::File,
-            Some(5),
-            parse_wall("2026-12-14 23:15:22"),
-            Some("abc123"),
-        );
+        let mut item = Entry::new("t", "a.txt", EntryKind::File);
+        item.size = Some(5);
+        item.modified = parse_wall("2026-12-14 23:15:22");
+        item.content_hash = Some("abc123".into());
         let meta = ItemMeta::of(&item);
         assert_eq!(meta.len(), 5);
         assert!(!meta.is_dir());
@@ -182,13 +179,9 @@ mod tests {
 
     #[test]
     fn item_meta_falls_back_to_default_etag_format() {
-        let item = FileItem::for_test(
-            "d",
-            EntryKind::Folder,
-            Some(0),
-            parse_wall("2026-12-14 23:15:22"),
-            None,
-        );
+        let mut item = Entry::new("t", "d", EntryKind::Folder);
+        item.size = Some(0);
+        item.modified = parse_wall("2026-12-14 23:15:22");
         let meta = ItemMeta::of(&item);
         assert!(meta.is_dir());
         let etag = meta.etag().unwrap();
@@ -206,11 +199,12 @@ mod tests {
     #[test]
     fn item_meta_defaults_missing_size_and_time() {
         // 云端缺 size / 时间时按 0 / Unix 纪元兜底（5.0 的 Option 字段）。
-        let item = FileItem::for_test("x", EntryKind::File, None, None, None);
+        let item = Entry::new("t", "x", EntryKind::File);
         let meta = ItemMeta::of(&item);
         assert_eq!(meta.len(), 0);
         assert_eq!(meta.modified().unwrap(), SystemTime::UNIX_EPOCH);
-        let item = FileItem::for_test("x", EntryKind::File, Some(7), None, None);
-        assert_eq!(ItemMeta::of(&item).len(), 7);
+        let mut sized = Entry::new("t", "x", EntryKind::File);
+        sized.size = Some(7);
+        assert_eq!(ItemMeta::of(&sized).len(), 7);
     }
 }
