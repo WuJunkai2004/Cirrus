@@ -196,8 +196,19 @@ pub async fn delete(state: &Arc<AppState>, session: &Session, dto: DeleteRequest
     let parent = utils::parent_of(&path).unwrap_or_else(|| "/".to_string());
     let own = path.clone();
     let name = utils::basename_of(&own);
-    repo::remove(state, &path, dto.recursive).await?;
+    let removed = repo::remove(state, &path, dto.recursive).await;
+    // 「移入回收站」是异步批量任务（提交 → 轮询任务状态 → 逐个核对失败条目）。轮询阶段遇到
+    // 瞬时网络错误会让整次调用报错（映射成 502），但云端任务往往仍在继续、最终把条目移入
+    // 回收站。因此：① 无论成败都失效缓存，避免把已删除的条目当缓存继续返回最多 5 分钟
+    // （幽灵条目）；② 报错时实时查一次父目录，条目已不在 = 实际已删除，按成功收场，别把
+    // 成功报成 502；判不了（列目录也失败）才原样上抛。
     state.invalidate_dirs(&[&parent, &own]);
+    if let Err(err) = removed {
+        match state.fresh_dir_names(&parent).await {
+            Ok(names) if !names.contains(&name) => {}
+            _ => return Err(err),
+        }
+    }
     // 删除走「移入回收站」：登记墓碑压制父目录云端滞后的旧列表。
     state.list_cache.hide(&parent, &[&name]);
     Ok(())
