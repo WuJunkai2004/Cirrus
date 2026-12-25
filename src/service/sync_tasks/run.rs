@@ -578,17 +578,24 @@ pub async fn build_preview(
 ) -> ApiResult<(Uuid, Vec<SyncPlanAction>)> {
     // 预览按任务定义展示 delete 动作（手动语义）；执行前会复查来源非空（护栏 2）。
     let request = build_request(&task.def, task.def.delete)?;
-    ensure_cloud_target(&state, &task.def).await?;
+    ensure_cloud_target(&state, &task.def)
+        .await
+        .map_err(|e| e.context("准备云端目标目录"))?;
     let client = state.client().await?;
     let client = Arc::clone(&client);
     let cloud_dir = task.def.cloud_dir.clone();
     let plan: SyncPlan = state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.personal().plan_sync(request))
+            tokio::runtime::Handle::current().block_on(
+                client
+                    .personal()
+                    .plan_sync_with_options(request, SyncPlanOptions::with_path_details()),
+            )
         })
         .await?
         .map_err(ApiError::from)
-        .map_err(|e| missing_cloud_dir(e, &cloud_dir))?;
+        .map_err(|e| missing_cloud_dir(e, &cloud_dir))
+        .map_err(|e| e.context("生成同步计划"))?;
     let actions: Vec<SyncPlanAction> = plan.actions().iter().map(SyncPlanAction::from).collect();
     let plan_id = Uuid::new_v4();
     state.sync_plans.lock().unwrap().insert(
