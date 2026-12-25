@@ -33,21 +33,22 @@
 ### 构建与运行
 
 ```bash
-# 克隆要带 submodule：git clone --recurse-submodules <仓库地址>（已克隆的：git submodule update --init）
-# 前置：rustc ≥ 1.88（edition 2024）、Node ≥ 20.19（Vite 8 要求）
-npm --prefix frontend install
-npm --prefix frontend run build     # 产物 frontend/dist
-cargo build --release               # 单 exe：target/release/cirrus.exe
+# 克隆要带 submodule：git clone --recurse-submodules <仓库地址>（已克隆的：make init）
+# 前置：rustc ≥ 1.88（edition 2024）、Node ≥ 20.19（Vite 8 要求）、GNU make
+make init                           # 拉 submodule + 安装前端依赖
+make webui                          # 产物 frontend/dist（release 会嵌进二进制）
+make release                        # 单 exe：target/release/cirrus.exe
 ./target/release/cirrus.exe         # 默认 http://127.0.0.1:13900（占用自动 +1）
 ./target/release/cirrus.exe --open  # 启动后自动打开浏览器
+# 日常开发用 debug：make webui && make build && ./target/debug/cirrus.exe
 ```
 
 ### 开发模式
 
 ```bash
-cargo run -p cirrus                 # 后端（debug 构建运行时读磁盘上的 frontend/dist）
-npm --prefix frontend run dev       # Vite dev server，/api 代理到 13900
-# 无后端联调：npm --prefix frontend run mock && CIRRUS_API_TARGET=http://127.0.0.1:13901 npm --prefix frontend run dev
+make run                            # 后端（debug 构建运行时读磁盘上的 frontend/dist）
+make dev                            # Vite dev server，/api 代理到 13900
+# 无后端联调：make mock（13901）+ make dev-mock（5173 → 13901）
 ```
 
 ### 发布新版本
