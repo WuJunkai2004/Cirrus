@@ -379,10 +379,10 @@ await page.evaluate(() => {
 })
 await new Promise((r) => setTimeout(r, 600))
 
-// 9–19. 回归十一节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
+// 9–19. 回归十二节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
 // 叠放弹窗的 Esc + 上传后自动刷新 + 排序菜单（两级 + 类型）+ 图片页与回收站页 +
-// 账号管理 + 远程访问设置 + 远程会话隐藏本机入口 + 账号会话受限形态（未设
-// CIRRUS_VERIFY_REMOTE_BASE / CIRRUS_VERIFY_ACCOUNT_BASE 时对应节跳过、零计数）
+// 账号管理 + 远程访问设置 + 远程会话隐藏本机入口 + 账号会话受限形态 + 同步任务运行历史
+// （未设 CIRRUS_VERIFY_REMOTE_BASE / CIRRUS_VERIFY_ACCOUNT_BASE 时对应节跳过、零计数）
 // （实现在 verify-regressions.mjs / verify-regressions-remote.mjs）。各节跑在独立的隐身上下文里：
 // 预置的 localStorage 与请求拦截都随上下文一起销毁，不影响上面各节、也不会漏到下一遍运行。
 const regression = await runRegressionChecks({ browser, check, errors })
@@ -398,6 +398,7 @@ results.remoteChecks = regression.remote
 results.remoteEntryChecks = regression.remoteEntries
 results.accountSessionChecks = regression.accountSessions
 results.progressChecks = regression.progress
+results.syncHistoryChecks = regression.syncHistory
 
 await browser.close()
 
@@ -542,5 +543,6 @@ const failed =
   results.remoteEntryChecks.failed > 0 ||
   results.accountSessionChecks.failed > 0 ||
   results.progressChecks.failed > 0 ||
+  results.syncHistoryChecks.failed > 0 ||
   contractFailures > 0
 process.exit(failed ? 1 : 0)

@@ -1,4 +1,4 @@
-// 无头回归十一节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
+// 无头回归十三节：「选择云端文件夹」对话框 + 侧栏固定项高亮 + 传输进度显示 +
 // 叠放弹窗的 Esc + 上传后自动刷新 + 排序菜单（两级 + 类型）+ 图片页与回收站页 +
 // 账号管理 + 远程访问设置 + 远程会话隐藏本机入口（末两节在 verify-regressions-remote.mjs，
 // 分别设了 CIRRUS_VERIFY_REMOTE_BASE / CIRRUS_VERIFY_ACCOUNT_BASE 才跑）。
@@ -4643,6 +4643,75 @@ export async function sortSection(browser, check, errors) {
   return { total, failed }
 }
 
+// ---------- 第十三节：同步任务运行历史 ----------
+// 卡片上的「运行历史」弹窗：mock 返回一条失败运行，检查阶段上下文与逐文件失败明细都在弹窗里。
+async function syncHistorySection(browser, check, errors) {
+  console.log('—— 回归：同步任务运行历史 ——')
+  let total = 0
+  let failed = 0
+  const hit = (name, ok, detail = '') => {
+    total += 1
+    if (!ok) failed += 1
+    check(name, ok, detail)
+  }
+  await withFreshContext(browser, async (ctx) => {
+    const page = await ctx.newPage()
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 })
+    wireErrors(page, '同步历史', hit, errors)
+    await page.goto(BASE + '/', { waitUntil: 'networkidle2', timeout: 90000 })
+    const created = await page.evaluate(async () => {
+      const r = await fetch('/api/sync/tasks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: '历史回归',
+          direction: 'upload',
+          local_dir: 'C:/probe',
+          cloud_dir: '/probe',
+          recursive: true,
+          schedule: { type: 'manual' },
+        }),
+      })
+      return r.ok
+    })
+    hit('创建同步任务（mock）', created)
+    await page.evaluate(() => document.querySelector('aside nav button[title="同步"]')?.click())
+    await page.waitForFunction(() => document.querySelectorAll('[data-sync-card]').length > 0, { timeout: 10000 })
+    await page.evaluate(() => {
+      const card =
+        [...document.querySelectorAll('[data-sync-card]')].find((el) => el.textContent.includes('历史回归')) ??
+        document.querySelector('[data-sync-card]')
+      card?.querySelector('button[title="运行历史"]')?.click()
+    })
+    await page.waitForFunction(() => !!document.querySelector('[data-sync-run]'), { timeout: 10000 })
+    const snap = await page.evaluate(() => ({
+      title:
+        [...document.querySelectorAll('h2')].map((x) => x.textContent.trim()).find((t) => t.includes('运行历史')) ?? '',
+      text: document.querySelector('.sync-run-history')?.textContent ?? '',
+    }))
+    hit('打开运行历史弹窗', snap.title.includes('运行历史'), snap.title)
+    hit(
+      '失败记录显示阶段上下文',
+      snap.text.includes('准备云端目标目录') && snap.text.includes('error sending request'),
+      snap.text
+    )
+    hit('失败明细显示文件与重试次数', snap.text.includes('a.jpg') && snap.text.includes('重试 2 次'), snap.text)
+    await page.evaluate(async () => {
+      const list = await (await fetch('/api/sync/tasks')).json()
+      const task = (list.tasks ?? []).find((t) => t.name === '历史回归')
+      if (task) {
+        await fetch('/api/sync/tasks/delete', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: task.id }),
+        })
+      }
+    })
+  })
+  console.log(`小计 ${total} 项，失败 ${failed} 项`)
+  return { total, failed }
+}
+
 // 入口：依次跑各节，返回各自的 { total, failed } 给 verify.mjs 计入汇总与退出码
 export async function runRegressionChecks({ browser, check, errors }) {
   const picker = await pickerSection(browser, check, errors)
@@ -4657,6 +4726,7 @@ export async function runRegressionChecks({ browser, check, errors }) {
   const remoteEntries = await remoteEntriesSection({ browser, check, errors })
   const accountSessions = await accountSessionSection({ browser, check, errors })
   const progress = await progressSection(browser, check, errors)
+  const syncHistory = await syncHistorySection(browser, check, errors)
   return {
     picker,
     pins,
@@ -4670,6 +4740,7 @@ export async function runRegressionChecks({ browser, check, errors }) {
     remoteEntries,
     accountSessions,
     progress,
+    syncHistory,
   }
 }
 

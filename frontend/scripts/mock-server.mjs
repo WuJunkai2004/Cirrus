@@ -608,6 +608,7 @@ function syncRunsFor(task) {
         duration_ms: 3120,
         message: '准备云端目标目录：HTTP 错误: error sending request',
         failed: 0,
+        failures: [{ path: 'a.jpg', error: '网络断开', retries: 2 }],
       },
       {
         ...base,
