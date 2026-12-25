@@ -138,7 +138,7 @@ impl DavDirEntry for CloudDirEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::parse_cloud_time_for_test as parse_wall;
+    use crate::utils::parse_cloud_time_for_test as parse_wall;
 
     #[test]
     fn resolve_seek_clamps_into_file() {

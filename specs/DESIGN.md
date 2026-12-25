@@ -21,7 +21,7 @@ Cirrus/
 │   ├── guard.rs            # 来源校验 + 路由访问级别（由 api/routes.rs 同源生成）
 │   ├── remote.rs           # 主服务远程访问闸门（白名单 / 连接重置 / Basic 认证出会话）
 │   ├── webdav/             # WebDAV 服务（挂在主服务 /dav + 账号 Basic 认证 + 云盘适配）
-│   └── zip_stream.rs       # 流式 zip 打包
+│   └── utils/              # 通用工具：mod.rs（路径 / HTTP 响应 / 缩略图）、progress、list_cache、zip_stream
 ├── vendor/cloud139/        # 139 客户端库（submodule → fork 的 cirrus 分支，path 依赖）
 ├── specs/                  # DESIGN.md 设计与 API 契约、NEXT.md 下一轮计划、todo.md 未来计划
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
@@ -91,7 +91,7 @@ Cirrus/
 
 ## API 契约（REST，/api 前缀，JSON；已按 cloud139 实际能力修订）
 
-vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个人云**；列表（分页，响应原生带官方缩略图直链 `FileItem.thumbnails`）/ 元数据、目录操作（mkdir / rename / move / copy / remove，删除进回收站）、上传（本地路径；或「已知长度 + SHA-256」的字节流直传 `upload_stream`，不落盘、秒传时云端不读输入）、下载（库侧：落盘任务，或 `open_file_with_options` → `OpenedFile` 流式读——可 Range、不落盘，另可取对象存储直链 `download_url[_by_id]`）、回收站（列出 / 还原 / 彻底删除，上游 5.1 起有）、单向同步；部分能力有按文件 ID 的变体（`open_file_by_id` / `download_url_by_id`），回收站条目按 id 操作；**无** 搜索 / 分享 / 相册 / 最近 / 家庭云 / 配额（对照 `PersonalDrive` 全部公开方法核实）。Cirrus 自己实现的、库没有的：浏览器保存目录的流式 zip（`zip_stream.rs`）、`/api/thumb` 的磁盘缓存代理、图片页聚合（`service/gallery.rs`）、目录列表 TTL 缓存与墓碑。Cirrus 的浏览器保存不落服务器的盘：单文件把直链交给浏览器直连（`GET /api/files/download`），目录 `POST /api/downloads` 流式 zip 下发；「下载到…」的本机落盘是另一条任务式接口（`POST /api/downloads/local`）。凭据 = 浏览器 Cookie `authorization` 值 + refresh_token 自动续期（调用方负责持久化）。
+vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个人云**；列表（分页，响应原生带官方缩略图直链 `FileItem.thumbnails`）/ 元数据、目录操作（mkdir / rename / move / copy / remove，删除进回收站）、上传（本地路径；或「已知长度 + SHA-256」的字节流直传 `upload_stream`，不落盘、秒传时云端不读输入）、下载（库侧：落盘任务，或 `open_file_with_options` → `OpenedFile` 流式读——可 Range、不落盘，另可取对象存储直链 `download_url[_by_id]`）、回收站（列出 / 还原 / 彻底删除，上游 5.1 起有）、单向同步；部分能力有按文件 ID 的变体（`open_file_by_id` / `download_url_by_id`），回收站条目按 id 操作；**无** 搜索 / 分享 / 相册 / 最近 / 家庭云 / 配额（对照 `PersonalDrive` 全部公开方法核实）。Cirrus 自己实现的、库没有的：浏览器保存目录的流式 zip（`utils/zip_stream.rs`）、`/api/thumb` 的磁盘缓存代理、图片页聚合（`service/gallery.rs`）、目录列表 TTL 缓存与墓碑。Cirrus 的浏览器保存不落服务器的盘：单文件把直链交给浏览器直连（`GET /api/files/download`），目录 `POST /api/downloads` 流式 zip 下发；「下载到…」的本机落盘是另一条任务式接口（`POST /api/downloads/local`）。凭据 = 浏览器 Cookie `authorization` 值 + refresh_token 自动续期（调用方负责持久化）。
 
 **字段的形态不在本文档里维护。** 单一来源是 Rust：各域的响应结构体与请求 DTO 在 `src/schema/`（路由 → 类型的登记在 `src/api/routes.rs` 的 `routes!` 声明，`api/contract.rs` 汇总），`npm --prefix frontend run gen:api` 据此生成前端的 `src/api/contract.generated.ts`（TS 类型，每个字段的注释随行——单位、取值、何时为 null）与 `contract.schema.json`（另带「路由 → 类型」表）。下表只写路由与语义；要看一个接口收什么、回什么，读生成物。错误一律 `{code, message}` 加状态码。
 
@@ -145,7 +145,7 @@ vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个
 
 后端细节要求：
 - `cloud139` 以 submodule 引入：`vendor/cloud139` 指向 fork `WuJunkai2004/cloud139` 的 `cirrus` 分支 = 上游最新 + 我们的功能提交（维护机制见 `AGENTS.md`）。`cirrus` 上现有三处功能提交：① `FileItem::for_test`（`FileItem` 是 `#[non_exhaustive]`，宿主脱网单测的构造入口）；② 目录下载的进度对象按整份计划一次性登记（`plan_progress`——上游每开始一个文件才登记，进度条会反复跳 100% 再回落）；③ `PersonalDrive::download_url_by_id`（按 ID 取下载直链；上游 5.4 起有按路径的 `download_url`）。取直链是对象存储预签名 URL，不绑定 IP / UA，2026-12-20 真机验证。流式读是上游的 `open_file_with_options` → `OpenedFile`（可 Range、不落盘，WebDAV 边下边传用）；回收站用上游的 `list_trash_with_options` / `restore_from_trash` / `purge_from_trash`。
-- **目录列表 TTL 缓存**（`list_cache.rs`）：每目录全量条目缓存 5 分钟，写操作（mkdir/rename/move/copy/delete/upload）精准失效目标目录及后代，同步执行后整体清空；`/api/files/list` 的分页只是缓存切片，`stat_remote`（预览定位）同样吃缓存。实测冷 922ms → 热 7ms。
+- **目录列表 TTL 缓存**（`utils/list_cache.rs`）：每目录全量条目缓存 5 分钟，写操作（mkdir/rename/move/copy/delete/upload）精准失效目标目录及后代，同步执行后整体清空；`/api/files/list` 的分页只是缓存切片，`stat_remote`（预览定位）同样吃缓存。实测冷 922ms → 热 7ms。
 - 每次操作前检查 `is_token_refresh_due()` → `refresh_token_if_due()` → 原子持久化（tokio Mutex 单飞防并发续期）。
 - 进度桥接：`Cloud139::with_progress` 工厂 → 每任务独立 `TransferProgress` 实现 → 更新任务注册表 + tokio broadcast → SSE。
 - `ClientError` → JSON `{code, message}` + 正确 HTTP 状态码；凭据 token 绝不进日志/响应。

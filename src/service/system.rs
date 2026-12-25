@@ -11,7 +11,7 @@ use crate::schema::system::{
     OpenMode, OpenResult, SystemInfo, SystemSettings, SystemSettingsRequest,
 };
 use crate::state::AppState;
-use crate::util::display_path;
+use crate::utils::display_path;
 
 /// `GET /api/system/info`：版本 / 端口 / 目录 / 凭据状态 / 桌面集成状态。
 pub async fn info(state: &Arc<AppState>) -> SystemInfo {

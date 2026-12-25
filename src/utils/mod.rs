@@ -1,4 +1,9 @@
-//! 通用工具：Range 文件响应、缩略图、路径与文件名处理。
+//! 通用工具合集：路径 / 文件名与 HTTP 响应（本文件）、传输进度桥接、
+//! 目录列表缓存、不可 seek 流的 zip 打包。
+
+pub mod list_cache;
+pub mod progress;
+pub mod zip_stream;
 
 use std::io;
 use std::path::Path;

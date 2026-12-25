@@ -10,12 +10,12 @@ use cloud139::{Cloud139, Entry, EntryKind, download::DownloadOptions};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
 /// 查询云端文件元数据（经目录列表缓存定位），目录返回 400。
 pub async fn stat_remote(state: &Arc<AppState>, path: &str) -> ApiResult<Entry> {
-    let parent = util::parent_of(path).ok_or_else(|| ApiError::bad_request("无效的云端路径"))?;
-    let name = util::basename_of(path);
+    let parent = utils::parent_of(path).ok_or_else(|| ApiError::bad_request("无效的云端路径"))?;
+    let name = utils::basename_of(path);
     let (_, items) = state.dir_items(&parent).await?;
     let item = items
         .iter()
@@ -35,7 +35,7 @@ pub async fn ensure_cached(
     remote: &str,
     target: &Path,
 ) -> ApiResult<()> {
-    if crate::util::exists(target).await {
+    if crate::utils::exists(target).await {
         return Ok(());
     }
     let client = Arc::clone(client);

@@ -5,7 +5,7 @@
 //!   直链交给前端，浏览器直接连对象存储取字节（直链不绑定 IP，见 vendor 补丁清单）。
 //! - `POST /api/downloads` 登记一个待下发任务，`GET /api/downloads/{id}` 流式下发：
 //!   浏览器一连上就开始收字节——文件原样透传；目录边从云端拉边打包成 zip
-//!   （[`crate::zip_stream`]，不压缩，响应长度可以预先算出）。任务的进度 =
+//!   （[`crate::utils::zip_stream`]，不压缩，响应长度可以预先算出）。任务的进度 =
 //!   已推给浏览器的文件字节。
 //! - 中途出错（云端读失败、浏览器断开、用户取消）就掐断连接：带 `Content-Length`
 //!   的响应少发了字节，浏览器才会把下载标成失败，不会把半个文件当完整的存下来。
@@ -39,8 +39,8 @@ use crate::state::AppState;
 
 use crate::schema::base as dto;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
-use crate::util;
-use crate::zip_stream::{ZipEntry, ZipStream};
+use crate::utils;
+use crate::utils::zip_stream::{ZipEntry, ZipStream};
 
 /// 生产者与响应体之间的管道容量。
 const PIPE_BYTES: usize = 256 * 1024;
@@ -60,7 +60,7 @@ pub async fn create(
         return Err(ApiError::bad_request("remote_path 不能为空或根目录"));
     }
     session.check_path(&path)?;
-    let name = util::basename_of(&path);
+    let name = utils::basename_of(&path);
     let transfer = state.register_transfer(TransferKind::Download, name, path);
     // 登记发起的账号（本机 / 主人是 None）：任务列表与事件按发起者隔离。
     transfer.set_owner(session.account_name().map(str::to_string));
@@ -115,8 +115,8 @@ fn zip_entries_of(plan: &Plan) -> Vec<ZipEntry> {
 
 /// 顶层条目：列父目录找它（走目录缓存，写操作会失效它）。找不到 → 404。
 async fn collect_plan(state: &Arc<AppState>, path: &str) -> ApiResult<Plan> {
-    let name = util::basename_of(path);
-    let parent = util::parent_of(path).unwrap_or_else(|| "/".to_string());
+    let name = utils::basename_of(path);
+    let parent = utils::parent_of(path).unwrap_or_else(|| "/".to_string());
     let (_, items) = state.dir_items(&parent).await?;
     let Some(top) = items.iter().find(|item| item.name == name) else {
         return Err(ApiError::not_found("云端条目不存在"));
@@ -204,7 +204,7 @@ fn append_children(items: &[Entry], dir: &str, rel_prefix: &str, entries: &mut V
 /// 得 409。文件原样透传，目录边拉边打包成 zip。
 pub async fn serve(state: &Arc<AppState>, id: &str) -> ApiResult<Response> {
     let state = Arc::clone(state);
-    let id = util::parse_uuid(id)?;
+    let id = utils::parse_uuid(id)?;
     let transfer = state
         .transfers
         .lock()
@@ -239,15 +239,15 @@ pub async fn serve(state: &Arc<AppState>, id: &str) -> ApiResult<Response> {
 
     let (disposition, mime, length) = match &plan.zip_name {
         Some(zip_name) => (
-            util::attachment_disposition(zip_name),
+            utils::attachment_disposition(zip_name),
             "application/zip".to_string(),
-            crate::zip_stream::archive_len(&zip_entries_of(&plan)),
+            crate::utils::zip_stream::archive_len(&zip_entries_of(&plan)),
         ),
         None => {
             let entry = &plan.entries[0];
             (
-                util::attachment_disposition(&entry.rel),
-                util::mime_of(&entry.rel),
+                utils::attachment_disposition(&entry.rel),
+                utils::mime_of(&entry.rel),
                 entry.size,
             )
         }
@@ -469,7 +469,7 @@ fn copy_raw(
 /// `DELETE /api/downloads/{id}`：取消任务并从列表移除。
 pub async fn remove(state: &Arc<AppState>, id: &str) -> ApiResult<()> {
     let state = Arc::clone(state);
-    let id = util::parse_uuid(id)?;
+    let id = utils::parse_uuid(id)?;
     let transfer = state
         .transfers
         .lock()
@@ -495,7 +495,7 @@ fn validate_remote_paths(raw: &[String]) -> ApiResult<Vec<String>> {
     let mut paths = Vec::with_capacity(raw.len());
     for item in raw {
         let path = item.trim().to_string();
-        if util::basename_of(&path).is_empty() {
+        if utils::basename_of(&path).is_empty() {
             return Err(ApiError::bad_request("paths 不能包含根目录或空路径"));
         }
         paths.push(path);
@@ -521,7 +521,7 @@ pub async fn local(
         return Err(ApiError::bad_request("本地目录不存在"));
     }
     let name = if paths.len() == 1 {
-        util::basename_of(&paths[0])
+        utils::basename_of(&paths[0])
     } else {
         format!("下载 {} 项", paths.len())
     };
@@ -585,7 +585,7 @@ async fn planned_sizes(
     let mut sizes = Vec::with_capacity(paths.len());
     for remote in paths {
         let skipped = !overwrite
-            && tokio::fs::symlink_metadata(local_dir.join(util::basename_of(remote)))
+            && tokio::fs::symlink_metadata(local_dir.join(utils::basename_of(remote)))
                 .await
                 .is_ok();
         let size = if skipped {
@@ -596,7 +596,7 @@ async fn planned_sizes(
                 Err(e) => {
                     tracing::warn!(
                         "「{}」没能预先统计大小：{}",
-                        util::basename_of(remote),
+                        utils::basename_of(remote),
                         e.message
                     );
                     0
@@ -649,7 +649,7 @@ async fn run_local_download(
             Ok(true) => downloaded += 1,
             Ok(false) => skipped += 1,
             Err(e) => {
-                tracing::warn!("「{}」下载失败：{}", util::basename_of(remote), e.message);
+                tracing::warn!("「{}」下载失败：{}", utils::basename_of(remote), e.message);
                 failed += 1;
                 if first_error.is_none() {
                     first_error = Some(e.message);
@@ -680,7 +680,7 @@ async fn download_one(
     local_dir: &Path,
     overwrite: bool,
 ) -> Result<bool, ApiError> {
-    let name = util::basename_of(remote);
+    let name = utils::basename_of(remote);
     let target = local_dir.join(&name);
     // 未开覆盖且目标已存在 → 跳过该项。
     let target_exists = tokio::fs::symlink_metadata(&target).await.is_ok();
@@ -733,7 +733,7 @@ async fn download_directory(
     let staging = local_dir.join(format!(
         ".cirrus-dl-{}-{}",
         Uuid::new_v4().simple(),
-        util::sanitize_filename(name)
+        utils::sanitize_filename(name)
     ));
     transfer.register_cleanup(staging.clone());
     let options = DownloadOptions::to_path(&staging).with_recursive();
@@ -860,7 +860,7 @@ impl Replacement {
         let aside = parent.join(format!(
             ".cirrus-old-{}-{}",
             Uuid::new_v4().simple(),
-            util::sanitize_filename(&name)
+            utils::sanitize_filename(&name)
         ));
         match tokio::fs::rename(&self.target, &aside).await {
             Ok(()) => {}

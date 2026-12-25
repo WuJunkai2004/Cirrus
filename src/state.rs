@@ -19,8 +19,8 @@ use cloud139::{
 
 use crate::config::{self, AppSettings, WebdavSettings};
 use crate::error::{ApiError, ApiResult};
-use crate::progress::FileProgress;
 use crate::transfer::{Transfer, TransferKind};
+use crate::utils::progress::FileProgress;
 
 /// SSE 事件通道容量（慢消费者由 broadcast 丢弃并提示 lagged）。
 const EVENT_CHANNEL: usize = 256;
@@ -69,7 +69,7 @@ pub struct AppState {
     /// 浏览器上传登记时定下的计划（`POST /api/upload/begin`），数据请求认领任务时取走。
     pub upload_plans: Mutex<HashMap<Uuid, crate::service::upload::UploadPlan>>,
     /// 云端目录列表 TTL 缓存（进目录零等待的关键）。
-    pub list_cache: crate::list_cache::ListCache,
+    pub list_cache: crate::utils::list_cache::ListCache,
     /// SSE 广播。
     pub events_tx: broadcast::Sender<TransferEvent>,
     /// 上次触发缓存清理的时刻（节流用）。
@@ -130,7 +130,7 @@ impl AppState {
             transfers: Mutex::new(HashMap::new()),
             sync_plans: Mutex::new(HashMap::new()),
             upload_plans: Mutex::new(HashMap::new()),
-            list_cache: crate::list_cache::ListCache::new(),
+            list_cache: crate::utils::list_cache::ListCache::new(),
             events_tx,
             last_cache_trim: Mutex::new(None),
             webdav_settings,
@@ -248,7 +248,7 @@ impl AppState {
         if let Some(items) = self.list_cache.get(dir) {
             // 命中路径同样要过墓碑：刚删除 / 移走的条目可能还在缓存列表里。
             let items = self.list_cache.filter_tombstones(dir, items);
-            return Ok((crate::list_cache::cache_key(dir), items));
+            return Ok((crate::utils::list_cache::cache_key(dir), items));
         }
         let (normalized, items) = self.fetch_dir_items(dir).await?;
         self.list_cache.insert(dir, items.clone());
@@ -321,7 +321,9 @@ impl AppState {
                             || page >= 200
                         {
                             break Ok::<_, cloud139::ClientError>((
-                                path.unwrap_or_else(|| crate::list_cache::cache_key(&dir_owned)),
+                                path.unwrap_or_else(|| {
+                                    crate::utils::list_cache::cache_key(&dir_owned)
+                                }),
                                 items,
                             ));
                         }

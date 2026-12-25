@@ -15,7 +15,7 @@ use crate::schema::files::{
     ListQuery, MoveRequest, PathRequest, RenameRequest,
 };
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
 /// `GET /api/files/list`：校验分页参数、读目录缓存、切片成页、映射成条目。
 pub async fn list(
@@ -44,7 +44,7 @@ pub async fn list(
             name: item.name.clone(),
             kind: ItemKind::from(&item.kind),
             size: item.size.unwrap_or(0),
-            modified: util::format_cloud_time(item.modified),
+            modified: utils::format_cloud_time(item.modified),
             content_hash: item.content_hash.clone(),
             content_hash_algorithm: item.content_hash_algorithm.clone(),
             // 官方 CDN 缩略图直链（预签名有时效，每次列目录刷新）
@@ -70,8 +70,8 @@ pub async fn download(
     }
     session.check_path(&path)?;
     // 列父目录找条目：走目录缓存（写操作已失效它）；有 ID 就按 ID 取直链，省掉路径解析。
-    let name = util::basename_of(&path);
-    let parent = util::parent_of(&path).unwrap_or_else(|| "/".to_string());
+    let name = utils::basename_of(&path);
+    let parent = utils::parent_of(&path).unwrap_or_else(|| "/".to_string());
     let (_, items) = repo::list_dir(state, &parent).await?;
     let Some(item) = items.iter().find(|item| item.name == name) else {
         return Err(ApiError::not_found("云端条目不存在"));
@@ -90,8 +90,8 @@ pub async fn mkdir(state: &Arc<AppState>, session: &Session, dto: PathRequest) -
         return Err(ApiError::bad_request("path 不能为空"));
     }
     session.check_path(&path)?;
-    let parent = util::parent_of(&path).unwrap_or_else(|| "/".to_string());
-    let name = util::basename_of(&path);
+    let parent = utils::parent_of(&path).unwrap_or_else(|| "/".to_string());
+    let name = utils::basename_of(&path);
     repo::mkdir_all(state, &path).await?;
     state.invalidate_dirs(&[&parent]);
     state.list_cache.unhide(&parent, &[&name]);
@@ -110,9 +110,9 @@ pub async fn rename(state: &Arc<AppState>, session: &Session, dto: RenameRequest
     }
     // 只检查来源路径：新名落在同一父目录下，出不了来源的根。
     session.check_path(&source)?;
-    let parent = util::parent_of(&source).unwrap_or_else(|| "/".to_string());
+    let parent = utils::parent_of(&source).unwrap_or_else(|| "/".to_string());
     // 旧名与新名先算好（下面要登记墓碑）。
-    let old = util::basename_of(&source);
+    let old = utils::basename_of(&source);
     let new = target_name.clone();
     repo::rename(state, &source, &target_name, dto.force).await?;
     state.invalidate_dirs(&[&parent]);
@@ -145,8 +145,8 @@ pub async fn move_entries(
     // 墓碑清单同理：（来源父目录， 来源名）。
     let mut moved: Vec<(String, String)> = Vec::new();
     for s in &dto.sources {
-        if let Some(p) = util::parent_of(s) {
-            let name = util::basename_of(s);
+        if let Some(p) = utils::parent_of(s) {
+            let name = utils::basename_of(s);
             moved.push((p.clone(), name));
             inv.push(p);
         }
@@ -178,7 +178,7 @@ pub async fn copy(state: &Arc<AppState>, session: &Session, dto: CopyRequest) ->
     }
     session.check_path(&target_dir)?;
     // 目标目录的墓碑解除清单先算好：复制的落地名即来源名。
-    let created: Vec<String> = dto.sources.iter().map(|s| util::basename_of(s)).collect();
+    let created: Vec<String> = dto.sources.iter().map(|s| utils::basename_of(s)).collect();
     repo::cp(state, &dto.sources, &target_dir, dto.allow_file_conflict).await?;
     state.invalidate_dirs(&[&target_dir]);
     let created_refs: Vec<&str> = created.iter().map(String::as_str).collect();
@@ -193,9 +193,9 @@ pub async fn delete(state: &Arc<AppState>, session: &Session, dto: DeleteRequest
         return Err(ApiError::bad_request("不能删除根目录"));
     }
     session.check_path(&path)?;
-    let parent = util::parent_of(&path).unwrap_or_else(|| "/".to_string());
+    let parent = utils::parent_of(&path).unwrap_or_else(|| "/".to_string());
     let own = path.clone();
-    let name = util::basename_of(&own);
+    let name = utils::basename_of(&own);
     repo::remove(state, &path, dto.recursive).await?;
     state.invalidate_dirs(&[&parent, &own]);
     // 删除走「移入回收站」：登记墓碑压制父目录云端滞后的旧列表。

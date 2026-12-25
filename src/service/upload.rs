@@ -45,7 +45,7 @@ use crate::schema::base as dto;
 use crate::schema::upload::*;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
-use crate::util;
+use crate::utils;
 
 /// 登记后浏览器一直没来传数据：到点作废，不留永远的 pending（与浏览器保存的待取任务同口径）。
 const PENDING_TTL: Duration = Duration::from_secs(60);
@@ -90,7 +90,7 @@ pub async fn multipart(
     multipart: Multipart,
 ) -> ApiResult<dto::TaskIdResult> {
     match task_of_query(query.as_deref()) {
-        Some(id) => stream(state, session, util::parse_uuid(id)?, multipart).await,
+        Some(id) => stream(state, session, utils::parse_uuid(id)?, multipart).await,
         None => legacy_multipart(state, session, multipart).await,
     }
 }
@@ -297,18 +297,18 @@ fn classify(
     };
     for file in files {
         let dir = target_dir_of(remote_dir, &file.name);
-        let name = util::basename_of(&file.name);
+        let name = utils::basename_of(&file.name);
         let hit = existing
             .get(&dir)
             .and_then(|items| items.iter().find(|item| item.name == name));
         match hit {
             None => pre.upload.push(file.clone()),
             Some(item) if matches!(item.kind, EntryKind::Folder) => {
-                pre.conflicts.push((util::join_remote(&dir, &name), true));
+                pre.conflicts.push((utils::join_remote(&dir, &name), true));
             }
             Some(item) if item.size == Some(file.size) => pre.skip.push(file.name.clone()),
             Some(_) => {
-                pre.conflicts.push((util::join_remote(&dir, &name), false));
+                pre.conflicts.push((utils::join_remote(&dir, &name), false));
                 if force {
                     pre.upload.push(file.clone());
                 }
@@ -347,7 +347,7 @@ async fn preflight(
 /// 任务行的名字：单个文件用它的文件名，多个是「上传 N 个文件」。
 fn task_name(files: &[PlannedFile]) -> String {
     if files.len() == 1 {
-        util::basename_of(&files[0].name)
+        utils::basename_of(&files[0].name)
     } else {
         format!("上传 {} 个文件", files.len())
     }
@@ -907,7 +907,7 @@ async fn pump_stream(
             // 按超长中断，不无限排空；库对正常上传也会以「超过声明的大小」失败它。
             return Err(ApiError::bad_request(format!(
                 "「{}」的大小与清单不符：超过声明的 {} 字节",
-                util::basename_of(sub_path),
+                utils::basename_of(sub_path),
                 size
             )));
         }
@@ -954,7 +954,7 @@ async fn pump_write_failed(
                     if remaining > STAGING_BUDGET {
                         Err(ApiError::partial(format!(
                             "「{}」上传失败，还有约 {} MB 没收到，已中止本次上传",
-                            util::basename_of(sub_path),
+                            utils::basename_of(sub_path),
                             remaining / (1024 * 1024),
                         )))
                     } else {
@@ -1082,7 +1082,7 @@ async fn run_streamed(
     let base = state.client().await?;
     // 目标目录本身也要在：库上传单个文件时要求它已存在（界面里的目标永远是正在浏览的
     // 目录，但接口不能假设这一点）；建不出来就整批失败，不必让每个文件各撞一次。
-    util::ensure_remote_dir(Arc::clone(&base), plan.remote_dir.clone()).await?;
+    utils::ensure_remote_dir(Arc::clone(&base), plan.remote_dir.clone()).await?;
     let config = state.fresh_config().await?;
     // 专属客户端：绑定进度桥接。
     let client = state.progress_client(config, Arc::clone(&transfer))?;
@@ -1115,7 +1115,7 @@ async fn run_streamed(
             if dir != plan.remote_dir && !ensured.contains(&dir) {
                 ensured.insert(dir.clone());
                 // 瞬时失败时摘掉记号，同一个目录的下一个文件还会重试建。
-                if let Err(e) = util::ensure_remote_dir(Arc::clone(&base), dir.clone()).await {
+                if let Err(e) = utils::ensure_remote_dir(Arc::clone(&base), dir.clone()).await {
                     ensured.remove(&dir);
                     return Err(e.into());
                 }
@@ -1135,7 +1135,7 @@ async fn run_streamed(
                     ..
                 } => {
                     // 直传的云端路径带文件名：库按最后一段作云端名、按它的父目录查同名冲突。
-                    let remote = util::join_remote(&dir, &util::basename_of(&sub_path));
+                    let remote = utils::join_remote(&dir, &utils::basename_of(&sub_path));
                     let consumed = Arc::new(AtomicU64::new(0));
                     let reader = CountingReader {
                         inner: reader,
@@ -1340,7 +1340,7 @@ async fn legacy_multipart(
         }
     }
     let name = if items.len() == 1 {
-        util::basename_of(&items[0].sub_path)
+        utils::basename_of(&items[0].sub_path)
     } else {
         format!("上传 {} 个文件", items.len())
     };
@@ -1502,7 +1502,7 @@ type UploadTarget = (String, String);
 /// 落点目录由这里决定。
 fn target_dir_of(remote_dir: &str, sub_path: &str) -> String {
     match sub_path.rsplit_once('/') {
-        Some((parent, _)) if !parent.is_empty() => util::join_remote(remote_dir, parent),
+        Some((parent, _)) if !parent.is_empty() => utils::join_remote(remote_dir, parent),
         _ => remote_dir.to_string(),
     }
 }
@@ -1537,7 +1537,7 @@ fn first_conflict(
         existing
             .get(dir)
             .is_some_and(|names| names.contains(name))
-            .then(|| util::join_remote(dir, name))
+            .then(|| utils::join_remote(dir, name))
     })
 }
 
@@ -1567,7 +1567,7 @@ async fn overwrite_conflict(
 /// `a/图.jpg` 与 `b/图.jpg` 的 basename 相同，后写的字段会覆盖先写的临时文件，
 /// 两个云端文件都拿到后一份的内容（出过）。
 fn temp_path_for(dir: &Path, slot: &str, filename: &str) -> PathBuf {
-    let base = util::sanitize_filename(&util::basename_of(filename));
+    let base = utils::sanitize_filename(&utils::basename_of(filename));
     let name = if base.is_empty() {
         format!("{}.bin", Uuid::new_v4())
     } else {
@@ -1610,7 +1610,7 @@ async fn store_field(
     {
         return Err(ApiError::bad_request(format!(
             "「{}」的大小与清单不符：声明 {size} 字节，收到 {written} 字节",
-            util::basename_of(filename)
+            utils::basename_of(filename)
         )));
     }
     Ok(UploadItem {
@@ -1644,7 +1644,7 @@ async fn run_upload(
     for item in items.iter() {
         let dir = target_dir_of(&remote_dir, &item.sub_path);
         if dir != remote_dir {
-            util::ensure_remote_dir(Arc::clone(&base), dir).await?;
+            utils::ensure_remote_dir(Arc::clone(&base), dir).await?;
         }
     }
     // 专属客户端：绑定进度桥接。
@@ -1672,7 +1672,7 @@ async fn run_upload(
     } else {
         let names: Vec<String> = items
             .iter()
-            .map(|item| util::basename_of(&item.sub_path))
+            .map(|item| utils::basename_of(&item.sub_path))
             .collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         state.list_cache.unhide(&remote_dir, &refs);
@@ -1726,7 +1726,7 @@ async fn run_local_upload(
     // 文件才向进度工厂要对象，总量那时才累计的话进度条会逐个文件反复跳到 100% 再回落。
     transfer.plan_bytes(local_upload_plan(&local).min(i64::MAX as u64) as i64);
     let base = state.client().await?;
-    util::ensure_remote_dir(Arc::clone(&base), remote_dir.clone()).await?;
+    utils::ensure_remote_dir(Arc::clone(&base), remote_dir.clone()).await?;
     let config = state.fresh_config().await?;
     let client = state.progress_client(config, Arc::clone(&transfer))?;
     let mut options = UploadOptions::default();

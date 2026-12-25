@@ -12,7 +12,7 @@ use crate::remote::Session;
 use crate::schema::transfers::{CancelResult, CancelStatus, TransferList};
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferView};
-use crate::util;
+use crate::utils;
 
 /// 任务对该会话是否可见（纯逻辑）：账号会话只看得到自己发起的任务；
 /// 本机 / 主人全量可见。
@@ -42,7 +42,7 @@ pub async fn list(state: &Arc<AppState>, session: &Session) -> TransferList {
 /// `DELETE /api/transfers/{id}`：运行中任务取消；已结束任务从列表移除。
 /// 账号会话对不是自己发起的任务按「不存在」回（不泄露存在与否）。
 pub async fn cancel(state: &Arc<AppState>, session: &Session, id: &str) -> ApiResult<CancelResult> {
-    let id = util::parse_uuid(id)?;
+    let id = utils::parse_uuid(id)?;
     let account = session.account_name().map(str::to_string);
     let transfer = state
         .transfers

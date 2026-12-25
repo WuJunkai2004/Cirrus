@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::config::Permission;
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
 use file::{Staging, download_to_staging, upload_staged};
 use meta::{ItemMeta, remote_path_of};
@@ -107,8 +107,8 @@ impl CloudFs {
         if remote == "/" {
             return Ok(ItemMeta::root());
         }
-        let parent = util::parent_of(remote).unwrap_or_else(|| "/".to_string());
-        let name = util::basename_of(remote);
+        let parent = utils::parent_of(remote).unwrap_or_else(|| "/".to_string());
+        let name = utils::basename_of(remote);
         let (_, items) = self.state.dir_items(&parent).await.map_err(fs_err_of_api)?;
         items
             .iter()
@@ -128,7 +128,7 @@ impl CloudFs {
         if !self.levels.delete {
             return Err(FsError::Forbidden);
         }
-        let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
+        let parent = utils::parent_of(&remote).unwrap_or_else(|| "/".to_string());
         let own = remote.clone();
         let path_arg = remote;
         // 删除留痕：出了事能从日志查出 WebDAV 什么时候删了什么。
@@ -144,7 +144,7 @@ impl CloudFs {
         // 照 api/files.rs::delete：父目录与条目自身都要失效。
         self.state.invalidate_dirs(&[&parent, &own]);
         // 删除走「移入回收站」：登记墓碑压制父目录云端滞后的旧列表。
-        let name = util::basename_of(&own);
+        let name = utils::basename_of(&own);
         self.state.list_cache.hide(&parent, &[&name]);
         Ok(())
     }
@@ -183,7 +183,7 @@ impl CloudFs {
         .await?;
 
         // 第二步：移动（来源此时已叫 first_name）。失败则回滚第一步的改名。
-        let moved_src = util::join_remote(from_parent, &plan.first_name);
+        let moved_src = utils::join_remote(from_parent, &plan.first_name);
         let dest = to_parent.to_string();
         if let Err(e) = cloud_call(&self.state, move |client| {
             tokio::runtime::Handle::current().block_on(client.personal().mv_with_options(
@@ -195,9 +195,9 @@ impl CloudFs {
         .await
         {
             self.state.invalidate_dirs(&[from_parent, to_parent]);
-            let original_name = util::basename_of(source);
+            let original_name = utils::basename_of(source);
             if plan.first_name != original_name {
-                let back = util::join_remote(from_parent, &plan.first_name);
+                let back = utils::join_remote(from_parent, &plan.first_name);
                 tracing::warn!("WebDAV 移动失败，回滚改名：{back} → {original_name}");
                 let rollback_name = original_name.clone();
                 if let Err(re) = cloud_call(&self.state, move |client| {
@@ -227,7 +227,7 @@ impl CloudFs {
         // 第三步：临时名 → 正式名。移动是云端异步任务，条目可能晚一两拍才落到目标目录，
         // 失败就稍等重试。移动已经成功，这里最终仍失败只记日志，不谎报整体失败。
         if plan.needs_final_rename {
-            let in_target = util::join_remote(to_parent, &plan.first_name);
+            let in_target = utils::join_remote(to_parent, &plan.first_name);
             let final_owned = final_name.to_string();
             let mut last_err: Option<FsError> = None;
             for attempt in 0..3 {
@@ -267,7 +267,7 @@ impl CloudFs {
         }
         // 终点墓碑：原名与中间名都已离开来源目录；目标目录按落地名解除墓碑
         // （dav-server 覆盖前删过的目标，同名墓碑要撤销）。
-        let original = util::basename_of(source);
+        let original = utils::basename_of(source);
         self.state
             .list_cache
             .hide(from_parent, &[&original, &plan.first_name]);
@@ -287,7 +287,7 @@ impl CloudFs {
         target: &str,
         to_parent: &str,
     ) -> Result<(), FsError> {
-        let staging = Staging::create(&self.state.uploads_dir, &util::basename_of(target))
+        let staging = Staging::create(&self.state.uploads_dir, &utils::basename_of(target))
             .await
             .map_err(local_io_err)?;
         if let Err(e) = download_to_staging(&self.state, source, &staging).await {
@@ -405,9 +405,9 @@ impl DavFileSystem for CloudFs {
                 Err(e) => return Err(e),
                 Ok(_) => return Err(FsError::Exists),
             }
-            let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
+            let parent = utils::parent_of(&remote).unwrap_or_else(|| "/".to_string());
             // mkdir_all 只确定最后一段：解除该名的墓碑（删除后重建同名可见）。
-            let name = util::basename_of(&remote);
+            let name = utils::basename_of(&remote);
             let path = remote;
             cloud_call(&self.state, move |client| {
                 tokio::runtime::Handle::current().block_on(client.personal().mkdir_all(&path))
@@ -438,13 +438,13 @@ impl DavFileSystem for CloudFs {
             if !self.levels.overwrite {
                 return Err(FsError::Forbidden);
             }
-            let from_parent = util::parent_of(&source).unwrap_or_else(|| "/".to_string());
-            let to_parent = util::parent_of(&target).unwrap_or_else(|| "/".to_string());
+            let from_parent = utils::parent_of(&source).unwrap_or_else(|| "/".to_string());
+            let to_parent = utils::parent_of(&target).unwrap_or_else(|| "/".to_string());
             // dav-server 在 Overwrite: T 时已先删目标，这里不会遇到同名目录冲突；
             // 同名文件冲突交给云端裁决（允许文件同名提交）。
             if from_parent == to_parent {
                 // 同目录：库的重命名只接受单个目标名称。
-                let name = util::basename_of(&target);
+                let name = utils::basename_of(&target);
                 let src = source.clone();
                 cloud_call(&self.state, move |client| {
                     tokio::runtime::Handle::current().block_on(
@@ -459,13 +459,13 @@ impl DavFileSystem for CloudFs {
                 self.state.invalidate_dirs(&[&from_parent]);
                 // 同目录改名：旧名登记墓碑，新名解除墓碑。先 hide 后 unhide，
                 // 新旧同名时以 unhide 为准。
-                let old = util::basename_of(&source);
-                let new = util::basename_of(&target);
+                let old = utils::basename_of(&source);
+                let new = utils::basename_of(&target);
                 self.state.list_cache.hide(&from_parent, &[&old]);
                 self.state.list_cache.unhide(&from_parent, &[&new]);
             } else {
-                let final_name = util::basename_of(&target);
-                if final_name == util::basename_of(&source) {
+                let final_name = utils::basename_of(&target);
+                if final_name == utils::basename_of(&source) {
                     // 跨目录同名：一次移动即可（落地名就是目标名）。失效集合照
                     // api/files.rs::move_entries：目标目录 + 来源父目录 + 来源自身。
                     let dest = to_parent.clone();
@@ -490,7 +490,7 @@ impl DavFileSystem for CloudFs {
                     .invalidate_dirs(&[&to_parent, &from_parent, &source]);
                 // 同名移动：原名已离开来源目录，登记墓碑；目标目录解除同名墓碑
                 // （dav-server 覆盖前删过的目标）。
-                let name = util::basename_of(&source);
+                let name = utils::basename_of(&source);
                 self.state.list_cache.hide(&from_parent, &[&name]);
                 self.state.list_cache.unhide(&to_parent, &[&name]);
             }
@@ -511,8 +511,8 @@ impl DavFileSystem for CloudFs {
             }
             // dav-server 对目录 COPY 自己递归（create_dir + 逐个文件 copy），
             // 到达这里的 source 恒为文件；目标已存在时 dav-server 已先行删除。
-            let to_parent = util::parent_of(&target).unwrap_or_else(|| "/".to_string());
-            if needs_staged_copy(&util::basename_of(&source), &util::basename_of(&target)) {
+            let to_parent = utils::parent_of(&target).unwrap_or_else(|| "/".to_string());
+            if needs_staged_copy(&utils::basename_of(&source), &utils::basename_of(&target)) {
                 // 改名复制：云端任务按条目 ID 搬进目标目录、名字不变，经本机中转。
                 self.copy_via_staging(&source, &target, &to_parent).await?;
             } else {
@@ -531,7 +531,7 @@ impl DavFileSystem for CloudFs {
             self.state.invalidate_dirs(&[&to_parent]);
             // 目标目录按落地名解除墓碑（改名复制经中转时 upload_staged 已处理，
             // 重复解除无害）。
-            let name = util::basename_of(&target);
+            let name = utils::basename_of(&target);
             self.state.list_cache.unhide(&to_parent, &[&name]);
             Ok(())
         })

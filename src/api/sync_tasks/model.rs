@@ -11,7 +11,7 @@ use chrono::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::util;
+use crate::utils;
 
 /// 同步方向：`upload` = 本地 → 云端；`download` = 云端 → 本地。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -304,7 +304,7 @@ pub fn default_name(direction: SyncDirection, local_dir: &str, cloud_dir: &str) 
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string(),
-        SyncDirection::Download => util::basename_of(cloud_dir),
+        SyncDirection::Download => utils::basename_of(cloud_dir),
     };
     if source.is_empty() {
         "同步任务".into()

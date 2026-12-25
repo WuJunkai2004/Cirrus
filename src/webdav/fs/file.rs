@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
 use super::meta::{ItemMeta, resolve_seek};
 use super::{CloudFs, cloud_call, fs_err_of, local_io_err};
@@ -67,7 +67,7 @@ impl Staging {
     pub(super) async fn create(uploads_dir: &Path, target_name: &str) -> std::io::Result<Self> {
         let dir = uploads_dir.join(Uuid::new_v4().to_string());
         tokio::fs::create_dir_all(&dir).await?;
-        let base = util::sanitize_filename(target_name);
+        let base = utils::sanitize_filename(target_name);
         let temp = dir.join(if base.is_empty() {
             format!("{}.bin", Uuid::new_v4())
         } else {
@@ -111,7 +111,7 @@ impl CloudFs {
         options: OpenOptions,
     ) -> Result<CloudFile, FsError> {
         let remote = self.remote_of(path);
-        let parent = util::parent_of(&remote).unwrap_or_else(|| "/".to_string());
+        let parent = utils::parent_of(&remote).unwrap_or_else(|| "/".to_string());
         let existing = match self.lookup_str(&remote).await {
             Ok(meta) => Some(meta),
             Err(FsError::NotFound) => None,
@@ -182,7 +182,7 @@ impl CloudFs {
             }
         }
         // cloud139 以本地文件名作为云端文件名，暂存文件名用目标名（经清理）。
-        let staging = Staging::create(&self.state.uploads_dir, &util::basename_of(remote))
+        let staging = Staging::create(&self.state.uploads_dir, &utils::basename_of(remote))
             .await
             .map_err(local_io_err)?;
         let file = tokio::fs::File::create(&staging.temp)
@@ -192,7 +192,7 @@ impl CloudFs {
             fs: self.clone(),
             remote: remote.to_string(),
             parent: parent.to_string(),
-            meta: existing.unwrap_or_else(|| ItemMeta::staging(&util::basename_of(remote))),
+            meta: existing.unwrap_or_else(|| ItemMeta::staging(&utils::basename_of(remote))),
             write: Some(WriteState { staging, file }),
             written: 0,
             read: tokio::sync::Mutex::new(ReadState {
@@ -284,7 +284,7 @@ pub(super) async fn upload_staged(
     let affected = parent.to_string();
     if result.is_ok() {
         // 上传成功：目标名已真实存在，解除墓碑（覆盖前删过的同名旧文件）。
-        let name = util::basename_of(remote);
+        let name = utils::basename_of(remote);
         fs.state.list_cache.unhide(&affected, &[&name]);
     }
     fs.state.invalidate_dirs(&[&affected]);

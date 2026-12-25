@@ -19,7 +19,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::schema::base::{IdRequest, OkResult, TaskIdResult};
 use crate::schema::sync::SyncPlan;
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
 use super::model::{self, SyncTask, SyncTaskDef, SyncTaskView};
 use super::run;
@@ -87,7 +87,7 @@ pub async fn update(
     Json(req): Json<SyncTaskUpdateRequest>,
 ) -> ApiResult<Json<SyncTaskViewResult>> {
     let rt = runtime()?;
-    let id = util::parse_uuid(&req.id)?;
+    let id = utils::parse_uuid(&req.id)?;
     let def = model::validate_def(req.def).map_err(ApiError::bad_request)?;
     let view = rt
         .update_task(id, def)
@@ -101,7 +101,7 @@ pub async fn remove(
     Json(req): Json<IdRequest>,
 ) -> ApiResult<Json<OkResult>> {
     let rt = runtime()?;
-    let id = util::parse_uuid(&req.id)?;
+    let id = utils::parse_uuid(&req.id)?;
     // 监控句柄在锁外 drop（remove_entry 内部已把保存也放在锁外）。
     let watcher = rt
         .remove_entry(id)
@@ -115,7 +115,7 @@ pub async fn run_now(
     State(state): State<Arc<AppState>>,
     Json(req): Json<IdRequest>,
 ) -> ApiResult<Json<TaskIdResult>> {
-    let id = util::parse_uuid(&req.id)?;
+    let id = utils::parse_uuid(&req.id)?;
     let transfer = run::trigger_run(state, id, model::RunTrigger::Manual)
         .await
         .map_err(|e| match e {
@@ -133,7 +133,7 @@ pub async fn preview(
     Json(req): Json<IdRequest>,
 ) -> ApiResult<Json<SyncPlan>> {
     let rt = runtime()?;
-    let id = util::parse_uuid(&req.id)?;
+    let id = utils::parse_uuid(&req.id)?;
     let task = rt
         .get_task(id)
         .ok_or_else(|| ApiError::not_found("任务不存在"))?;
@@ -155,7 +155,7 @@ pub async fn execute(
     State(state): State<Arc<AppState>>,
     Json(dto): Json<ExecuteRequest>,
 ) -> ApiResult<Json<TaskIdResult>> {
-    let id = util::parse_uuid(&dto.id)?;
+    let id = utils::parse_uuid(&dto.id)?;
     let plan_id =
         Uuid::parse_str(dto.plan_id.trim()).map_err(|_| ApiError::bad_request("无效的 plan_id"))?;
     let transfer = run::execute_preview(state, id, plan_id).await?;

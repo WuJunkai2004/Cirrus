@@ -16,17 +16,14 @@ mod config;
 mod desktop;
 mod error;
 mod guard;
-mod list_cache;
-mod progress;
 mod remote;
 mod repository;
 mod schema;
 mod service;
 mod state;
 mod transfer;
-mod util;
+mod utils;
 mod webdav;
-mod zip_stream;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};

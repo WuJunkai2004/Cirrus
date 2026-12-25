@@ -24,7 +24,7 @@ const CONCURRENCY: usize = 4;
 
 /// 按扩展名分类媒体文件（纯函数）；非媒体返回 `None`。
 fn media_of(name: &str) -> Option<Media> {
-    match crate::util::ext_of(name).as_str() {
+    match crate::utils::ext_of(name).as_str() {
         ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".heic" | ".bmp" | ".avif" => {
             Some(Media::Image)
         }
@@ -42,11 +42,11 @@ fn collect_media(dir: &str, items: &[CloudItem]) -> Vec<GalleryItem> {
         .filter_map(|item| {
             let media = media_of(&item.name)?;
             Some(GalleryItem {
-                path: crate::util::join_remote(dir, &item.name),
+                path: crate::utils::join_remote(dir, &item.name),
                 parent: dir.to_string(),
                 name: item.name.clone(),
                 size: item.size.unwrap_or(0),
-                modified: crate::util::format_cloud_time(item.modified),
+                modified: crate::utils::format_cloud_time(item.modified),
                 media,
             })
         })
@@ -125,7 +125,7 @@ where
                 items
                     .iter()
                     .filter(|item| item.kind == EntryKind::Folder)
-                    .map(|item| crate::util::join_remote(&normalized, &item.name)),
+                    .map(|item| crate::utils::join_remote(&normalized, &item.name)),
             );
         }
         queue.extend(children);
@@ -185,7 +185,7 @@ mod tests {
     fn item(name: &str, kind: EntryKind, modified: &str) -> CloudItem {
         let mut item = CloudItem::new("t", name, kind);
         item.size = Some(123);
-        item.modified = crate::util::parse_cloud_time_for_test(modified);
+        item.modified = crate::utils::parse_cloud_time_for_test(modified);
         item
     }
 

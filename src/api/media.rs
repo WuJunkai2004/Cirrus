@@ -12,7 +12,7 @@ use crate::remote::Session;
 use crate::schema::media::MediaQuery;
 use crate::service::media as media_service;
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
 /// `GET /api/preview?path=`：原文件缓存后以 Range 方式流式服务（视频 seek）。
 pub async fn preview(
@@ -23,9 +23,9 @@ pub async fn preview(
 ) -> ApiResult<Response> {
     let range = range_header(&headers).map(str::to_string);
     let file = media_service::preview(&state, &session, q, range).await?;
-    util::file_response(
+    utils::file_response(
         &file.path,
-        util::inline_disposition(&file.name),
+        utils::inline_disposition(&file.name),
         file.mime,
         file.cache_control,
         file.range.as_deref(),
@@ -42,9 +42,9 @@ pub async fn thumb(
 ) -> ApiResult<Response> {
     let range = range_header(&headers).map(str::to_string);
     let file = media_service::thumb(&state, &session, q, range).await?;
-    util::file_response(
+    utils::file_response(
         &file.path,
-        util::inline_disposition(&file.name),
+        utils::inline_disposition(&file.name),
         file.mime,
         file.cache_control,
         file.range.as_deref(),

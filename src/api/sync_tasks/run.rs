@@ -18,7 +18,7 @@ use crate::schema::sync::SyncPlanAction;
 use crate::service::sync::StoredSyncPlan;
 use crate::state::AppState;
 use crate::transfer::{Transfer, TransferKind, TransferStatus};
-use crate::util;
+use crate::utils;
 
 use super::model::{self, RunStatus, RunTrigger, SyncDirection, SyncRunSummary, SyncTaskDef};
 use super::store;
@@ -449,7 +449,7 @@ async fn ensure_cloud_target(state: &Arc<AppState>, def: &SyncTaskDef) -> ApiRes
     let dir = def.cloud_dir.clone();
     state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(util::ensure_remote_dir(client, dir))
+            tokio::runtime::Handle::current().block_on(utils::ensure_remote_dir(client, dir))
         })
         .await?
         .map_err(ApiError::from)

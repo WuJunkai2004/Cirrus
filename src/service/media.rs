@@ -1,7 +1,7 @@
 //! `media` 域业务逻辑：缓存键计算、缩略图生成决策、原图 / 缩略图落盘。
 //!
 //! 不依赖 axum：返回 [`ServeFile`] 描述（缓存文件路径 + 响应元信息），由
-//! [`crate::api::media`] 用 `util::file_response` 构建实际响应。
+//! [`crate::api::media`] 用 `utils::file_response` 构建实际响应。
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -15,9 +15,9 @@ use crate::remote::Session;
 use crate::repository::media as repo;
 use crate::schema::media::MediaQuery;
 use crate::state::AppState;
-use crate::util;
+use crate::utils;
 
-/// 要服务的文件：controller 据此构建 HTTP 响应（`util::file_response`）。
+/// 要服务的文件：controller 据此构建 HTTP 响应（`utils::file_response`）。
 pub struct ServeFile {
     pub path: PathBuf,
     pub name: String,
@@ -40,12 +40,12 @@ pub async fn preview(
     let key = cache_key(&path, &item);
     let target = state
         .preview_dir
-        .join(format!("{}{}", key, util::ext_of(&path)));
+        .join(format!("{}{}", key, utils::ext_of(&path)));
     repo::ensure_cached(state, &client, &path, &target).await?;
     Ok(ServeFile {
         path: target,
-        name: util::basename_of(&path),
-        mime: util::mime_of(&path),
+        name: utils::basename_of(&path),
+        mime: utils::mime_of(&path),
         cache_control: "private, max-age=86400",
         range,
     })
@@ -75,20 +75,20 @@ pub async fn thumb(
     }
 
     let thumb_path = state.thumbs_dir.join(format!("{key}.jpg"));
-    if !util::exists(&thumb_path).await {
+    if !utils::exists(&thumb_path).await {
         // 优先官方缩略图直链（体积小）；失败且是图片才走下载原图缩放。
         let mut ok = match item.thumbnails.preferred() {
             Some(url) if !url.is_empty() => repo::download_to_file(url, &thumb_path).await.is_ok(),
             _ => false,
         };
-        if !ok && util::is_image_ext(&path) {
+        if !ok && utils::is_image_ext(&path) {
             let original = state
                 .preview_dir
-                .join(format!("{}{}", key, util::ext_of(&path)));
+                .join(format!("{}{}", key, utils::ext_of(&path)));
             repo::ensure_cached(state, &client, &path, &original).await?;
             let src = original.clone();
             let dst = thumb_path.clone();
-            ok = tokio::task::spawn_blocking(move || util::make_thumbnail(&src, &dst))
+            ok = tokio::task::spawn_blocking(move || utils::make_thumbnail(&src, &dst))
                 .await
                 .map_err(|e| ApiError::internal(format!("缩略图任务失败：{e}")))
                 .and_then(|inner| inner.map_err(ApiError::from))
@@ -104,7 +104,7 @@ pub async fn thumb(
     }
     Ok(ServeFile {
         path: thumb_path,
-        name: util::basename_of(&path),
+        name: utils::basename_of(&path),
         mime: "image/jpeg".to_string(),
         cache_control: "private, max-age=604800, immutable",
         range: None,
@@ -121,12 +121,12 @@ async fn serve_original(
 ) -> ApiResult<ServeFile> {
     let target = state
         .preview_dir
-        .join(format!("{}{}", key, util::ext_of(path)));
+        .join(format!("{}{}", key, utils::ext_of(path)));
     repo::ensure_cached(state, client, path, &target).await?;
     Ok(ServeFile {
         path: target,
-        name: util::basename_of(path),
-        mime: util::mime_of(path),
+        name: utils::basename_of(path),
+        mime: utils::mime_of(path),
         cache_control: "private, max-age=86400",
         range,
     })
@@ -139,7 +139,7 @@ async fn serve_original(
 fn cache_key(path: &str, item: &Entry) -> String {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
-    util::format_cloud_time(item.modified).hash(&mut hasher);
+    utils::format_cloud_time(item.modified).hash(&mut hasher);
     item.size.unwrap_or(0).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
