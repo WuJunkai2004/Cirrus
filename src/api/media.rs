@@ -7,11 +7,11 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 
-use crate::error::ApiResult;
-use crate::remote::Session;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::media::MediaQuery;
+use crate::security::remote::Session;
 use crate::service::media as media_service;
-use crate::state::AppState;
 use crate::utils;
 
 /// `GET /api/preview?path=`：原文件缓存后以 Range 方式流式服务（视频 seek）。

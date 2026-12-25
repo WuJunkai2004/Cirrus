@@ -35,10 +35,10 @@ use axum::http::{HeaderMap, Method, Version, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::config::{Permission, RemoteSettings};
-use crate::error::ApiError;
-use crate::remote::Session;
-use crate::state::AppState;
+use crate::core::config::{Permission, RemoteSettings};
+use crate::core::error::ApiError;
+use crate::core::state::AppState;
+use crate::security::remote::Session;
 
 /// 判定请求是否放行；拒绝时返回 `Err(原因描述)`（用于日志与响应消息）。
 ///
@@ -313,7 +313,7 @@ pub fn classify(
         return Source::Reject;
     }
     // IP 白名单：回环豁免（它没过本机判定，必然是伪装 Host / 转发头 / HTTP/1.0）。
-    if !peer.is_loopback() && !crate::remote::ip_allowed(remote, peer) {
+    if !peer.is_loopback() && !crate::security::remote::ip_allowed(remote, peer) {
         return Source::Reject;
     }
     // Host 白名单（主机名部分，忽略端口与大小写）。
@@ -339,7 +339,7 @@ pub fn classify(
 /// 响应体一个字节都发不出去。
 pub async fn origin_guard(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(conn): ConnectInfo<crate::remote::ConnInfo>,
+    ConnectInfo(conn): ConnectInfo<crate::security::remote::ConnInfo>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -383,7 +383,7 @@ pub async fn origin_guard(
 /// 例外（见 [`is_public_static`]）：免密码，也不套跨站规则。
 async fn remote_request(
     state: &Arc<AppState>,
-    conn: &crate::remote::ConnInfo,
+    conn: &crate::security::remote::ConnInfo,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -463,13 +463,15 @@ pub(crate) async fn account_session_for_test(root: &str, permissions: &[Permissi
 
     fn test_hash() -> String {
         static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        HASH.get_or_init(|| crate::remote::hash_password("测试密码").expect("hash_password"))
-            .clone()
+        HASH.get_or_init(|| {
+            crate::security::remote::hash_password("测试密码").expect("hash_password")
+        })
+        .clone()
     }
 
-    let gate = crate::remote::RemoteGate::new(
-        &crate::config::RemoteSettings::default(),
-        &[crate::config::Account {
+    let gate = crate::security::remote::RemoteGate::new(
+        &crate::core::config::RemoteSettings::default(),
+        &[crate::core::config::Account {
             id: "t1".into(),
             name: "alice".into(),
             password_hash: test_hash(),
@@ -744,7 +746,7 @@ mod tests {
 
     // ---- classify（远程访问的请求分类） ----
 
-    use crate::config::RemoteSettings;
+    use crate::core::config::RemoteSettings;
 
     fn classify_req(
         peer: IpAddr,

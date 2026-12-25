@@ -13,8 +13,8 @@ use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::state::AppState;
-use crate::transfer::Transfer;
+use crate::core::state::AppState;
+use crate::core::transfer::Transfer;
 
 use super::model;
 use super::watcher::{self, WatchHandle};
@@ -401,7 +401,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::sync_tasks::model::{RunStatus, RunTrigger, SyncDirection, SyncRunSummary};
+    use crate::service::sync_tasks::model::{RunStatus, RunTrigger, SyncDirection, SyncRunSummary};
 
     /// `[[tasks]]` 记录落盘再读回，定义与运行结果保持一致（含 watch / delete 等）。
     #[test]

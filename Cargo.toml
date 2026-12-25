@@ -79,7 +79,7 @@ zip = { version = "2", default-features = false }
 # 仅 Windows：托盘、快捷方式、对话框挂到主窗口（用它们的模块也按 target_os 门控）。
 # tray-icon 在 Linux / macOS 上会拉 GTK / libappindicator / objc，而这些平台没有托盘
 [target.'cfg(windows)'.dependencies]
-tray-icon = "0.24.2"
+tray-icon = "0.29.0"
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
@@ -89,6 +89,14 @@ windows = { version = "0.101.0", features = [
     "Win32_Storage_FileSystem",
 ] }
 raw-window-handle = "0.6"
+
+# 仅 Linux：托盘用 tray-icon 的 ksni（纯 Rust D-Bus）后端，不依赖 GTK / libappindicator
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
+
+# 非 Windows：开机自启用 auto-launch（XDG autostart / LaunchAgent）
+[target.'cfg(not(windows))'.dependencies]
+auto-launch = "0.6.1"
 
 # 仅 Windows：build.rs 把 assets/cirrus.ico 与版本信息嵌进 exe
 [target.'cfg(windows)'.build-dependencies]

@@ -5,11 +5,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::base as dto;
 use crate::schema::system::{OpenResult, SystemInfo, SystemSettings, SystemSettingsRequest};
 use crate::service::system as system_service;
-use crate::state::AppState;
 
 /// `GET /api/system/info`。
 pub async fn info(State(state): State<Arc<AppState>>) -> Json<SystemInfo> {

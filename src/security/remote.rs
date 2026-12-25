@@ -39,8 +39,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::spawn_blocking;
 
-use crate::config::{Account, Permission, RemoteSettings};
-use crate::error::ApiError;
+use crate::core::config::{Account, Permission, RemoteSettings};
+use crate::core::error::ApiError;
 
 // ---------- 连接层闸门 ----------
 
@@ -599,13 +599,13 @@ impl Session {
                 },
                 name: None,
                 root: "/".to_string(),
-                permissions: crate::config::ALL_PERMISSIONS.to_vec(),
+                permissions: crate::core::config::ALL_PERMISSIONS.to_vec(),
             },
             Some(a) => SessionInfo {
                 kind: SessionKind::Account,
                 name: Some(a.name.clone()),
                 root: a.root.to_string(),
-                permissions: crate::config::normalize_permissions(&a.permissions),
+                permissions: crate::core::config::normalize_permissions(&a.permissions),
             },
         }
     }

@@ -12,12 +12,12 @@ use axum::extract::{Path as AxumPath, State};
 use axum::response::Response;
 use axum::{Extension, Json};
 
-use crate::error::ApiResult;
-use crate::remote::Session;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::base as dto;
 use crate::schema::downloads::{CreateDownloadRequest, LocalDownloadRequest};
+use crate::security::remote::Session;
 use crate::service::downloads as downloads_service;
-use crate::state::AppState;
 
 /// `POST /api/downloads`：登记一个待下发任务（`pending`）。
 pub async fn create(

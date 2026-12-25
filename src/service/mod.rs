@@ -6,19 +6,19 @@
 //! `Session` + `schema` 里的请求类型，返回 `schema` 里的响应类型（文件 / SSE
 //! 这类端点的产品本身就是响应，例外地返回响应描述或流）。
 //!
-//! 依赖方向：`api` → `service` → `repository` → `state` / cloud139。
+//! 依赖方向：`api` → `service` → `repository` → `core::state` / cloud139。
 
 pub mod accounts;
 pub mod auth;
 pub mod dialog;
 pub mod downloads;
-pub mod events;
 pub mod files;
 pub mod gallery;
 pub mod media;
 pub mod recycle;
 pub mod remote;
 pub mod sync;
+pub mod sync_tasks;
 pub mod system;
 pub mod transfers;
 pub mod upload;

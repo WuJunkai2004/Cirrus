@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::remote::SessionInfo;
+use crate::security::remote::SessionInfo;
 
 /// `GET /api/auth/status` 的响应（绝不回传 token 本体）。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]

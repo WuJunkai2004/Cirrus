@@ -1,7 +1,7 @@
 //! 路由单一来源：一处 [`routes!`] 声明同时生成三样东西，三者永远一致——
 //!
 //! 1. axum `Router` 的 `/api` 路由注册（[`build`]）；
-//! 2. [`crate::guard::required_access`] 的访问级别查表（[`lookup`]）；
+//! 2. [`crate::security::guard::required_access`] 的访问级别查表（[`lookup`]）；
 //! 3. 接口契约的路由 → 类型登记（`collect_contract`，仅测试编译）。
 //!
 //! 以前这三处各写一份，新增 / 改动路由时容易漏改其中一处（router 注册了、
@@ -34,11 +34,11 @@ use axum::Router;
 use axum::http::Method;
 
 use crate::api::{
-    accounts, auth, dialog, downloads, events, files, gallery, media, recycle, remote, sync,
-    sync_tasks, system, transfers, upload, webdav,
+    accounts, auth, dialog, downloads, files, gallery, media, recycle, remote, sync, sync_tasks,
+    system, transfers, upload, webdav,
 };
-use crate::guard::Access;
-use crate::state::AppState;
+use crate::core::state::AppState;
+use crate::security::guard::Access;
 
 /// 把「一个方法 + 处理器」展开成 `MethodRouter` 上的链式调用。
 macro_rules! method_apply {
@@ -86,7 +86,7 @@ macro_rules! routes {
 
         /// 按 (方法, 路径模板) 顺序匹配访问级别；未命中 fail closed → [`Access::Owner`]。
         ///
-        /// 调用方（[`crate::guard::required_access`]）已先行拦下非 `/api/` 路径。
+        /// 调用方（[`crate::security::guard::required_access`]）已先行拦下非 `/api/` 路径。
         pub(crate) fn lookup(method: &Method, path: &str) -> Access {
             $(
                 $(
@@ -243,7 +243,7 @@ routes! {
             req: crate::schema::base::IdRequest, res: crate::schema::transfers::CancelResult;
     }
     "/api/events" {
-        GET => events::sse, access: Read, res: crate::transfer::TransferView;
+        GET => transfers::sse, access: Read, res: crate::core::transfer::TransferView;
     }
     // ---- 同步（一次性预览 → 执行）----
     "/api/sync/plan" {
@@ -312,32 +312,32 @@ routes! {
     }
     // ---- 同步任务（持久化 / 定时 / 监控）----
     "/api/sync/tasks" {
-        GET => sync_tasks::handlers::list, access: Owner,
-            res: crate::api::sync_tasks::handlers::SyncTaskList;
-        POST => sync_tasks::handlers::create, access: Owner,
-            req: crate::api::sync_tasks::model::SyncTaskDef,
-            res: crate::api::sync_tasks::handlers::SyncTaskViewResult;
+        GET => sync_tasks::list, access: Owner,
+            res: crate::schema::sync_tasks::SyncTaskList;
+        POST => sync_tasks::create, access: Owner,
+            req: crate::schema::sync_tasks::SyncTaskDef,
+            res: crate::schema::sync_tasks::SyncTaskViewResult;
     }
     "/api/sync/tasks/update" {
-        POST => sync_tasks::handlers::update, access: Owner,
-            req: crate::api::sync_tasks::handlers::SyncTaskUpdateRequest,
-            res: crate::api::sync_tasks::handlers::SyncTaskViewResult;
+        POST => sync_tasks::update, access: Owner,
+            req: crate::schema::sync_tasks::SyncTaskUpdateRequest,
+            res: crate::schema::sync_tasks::SyncTaskViewResult;
     }
     "/api/sync/tasks/delete" {
-        POST => sync_tasks::handlers::remove, access: Owner,
+        POST => sync_tasks::remove, access: Owner,
             req: crate::schema::base::IdRequest, res: crate::schema::base::OkResult;
     }
     "/api/sync/tasks/run" {
-        POST => sync_tasks::handlers::run_now, access: Owner,
+        POST => sync_tasks::run_now, access: Owner,
             req: crate::schema::base::IdRequest, res: crate::schema::base::TaskIdResult;
     }
     "/api/sync/tasks/preview" {
-        POST => sync_tasks::handlers::preview, access: Owner,
+        POST => sync_tasks::preview, access: Owner,
             req: crate::schema::base::IdRequest, res: crate::schema::sync::SyncPlan;
     }
     "/api/sync/tasks/execute" {
-        POST => sync_tasks::handlers::execute, access: Owner,
-            req: crate::api::sync_tasks::handlers::ExecuteRequest, res: crate::schema::base::TaskIdResult;
+        POST => sync_tasks::execute, access: Owner,
+            req: crate::schema::sync_tasks::ExecuteRequest, res: crate::schema::base::TaskIdResult;
     }
 }
 

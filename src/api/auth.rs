@@ -6,12 +6,12 @@ use axum::Extension;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
-use crate::remote::Session;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::auth::{AuthStatus, LoginRequest, LoginResult};
 use crate::schema::base as dto;
+use crate::security::remote::Session;
 use crate::service::auth as auth_service;
-use crate::state::AppState;
 
 /// `GET /api/auth/status`。
 pub async fn status(
@@ -39,8 +39,8 @@ pub async fn logout(State(state): State<Arc<AppState>>) -> Json<dto::OkResult> {
 mod tests {
     use serde_json::{Value, json};
 
-    use crate::remote::Session;
     use crate::schema::auth::{AuthStatus, LoginRequest, LoginResult};
+    use crate::security::remote::Session;
 
     /// 响应的键名与可空性锁死（旧 `json!` 形态，各字段样本值互不相同；
     /// `session` 字段的形态在 `remote.rs` 里另有测试）。

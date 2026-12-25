@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use crate::config::{Account, AppSettings, WebdavSettings};
-use crate::error::{ApiError, ApiResult};
+use crate::core::config::{Account, AppSettings, WebdavSettings};
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
 use crate::schema::webdav::{WebdavSettingsRequest, WebdavStatus};
-use crate::state::AppState;
 use crate::webdav;
 
 /// `GET /api/system/webdav`：当前设置与运行状态。
@@ -99,7 +99,7 @@ fn status(state: &AppState) -> WebdavStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Permission;
+    use crate::core::config::Permission;
     use serde_json::json;
 
     fn dto(enabled: bool) -> WebdavSettingsRequest {

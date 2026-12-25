@@ -38,13 +38,13 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::config::Permission;
-use crate::error::{ApiError, ApiResult};
-use crate::remote::Session;
+use crate::core::config::Permission;
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
+use crate::core::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::schema::base as dto;
 use crate::schema::upload::*;
-use crate::state::AppState;
-use crate::transfer::{Transfer, TransferKind, TransferStatus};
+use crate::security::remote::Session;
 use crate::utils;
 
 /// 登记后浏览器一直没来传数据：到点作废，不留永远的 pending（与浏览器保存的待取任务同口径）。
@@ -2036,15 +2036,17 @@ mod tests {
     async fn no_overwrite_gate_applies_to_upload_only_accounts() {
         assert!(!needs_no_overwrite_gate(&Session::local()));
         assert!(!needs_no_overwrite_gate(&Session::owner_remote()));
-        let over = crate::guard::account_session_for_test(
+        let over = crate::security::guard::account_session_for_test(
             "/",
             &[Permission::Read, Permission::Write, Permission::Overwrite],
         )
         .await;
         assert!(!needs_no_overwrite_gate(&over));
-        let uploader =
-            crate::guard::account_session_for_test("/", &[Permission::Read, Permission::Write])
-                .await;
+        let uploader = crate::security::guard::account_session_for_test(
+            "/",
+            &[Permission::Read, Permission::Write],
+        )
+        .await;
         assert!(needs_no_overwrite_gate(&uploader));
     }
 
@@ -2111,9 +2113,11 @@ mod tests {
         assert!(validate_manifest(&mut [planned("../a.txt", 1)], &Session::local()).is_ok());
         assert!(validate_manifest(&mut [planned("../a.txt", 1)], &Session::owner_remote()).is_ok());
         // 账号会话：点段、绝对路径都是越界。
-        let account =
-            crate::guard::account_session_for_test("/相册", &[Permission::Read, Permission::Write])
-                .await;
+        let account = crate::security::guard::account_session_for_test(
+            "/相册",
+            &[Permission::Read, Permission::Write],
+        )
+        .await;
         let error = validate_manifest(&mut [planned("../a.txt", 1)], &account).unwrap_err();
         assert_eq!(
             (error.status, error.code),

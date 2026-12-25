@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 
-use crate::config::Account;
+use crate::core::config::Account;
 
 /// 凭据缓存的存活时间；命中即顺延（滑动过期）。
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -392,8 +392,8 @@ mod tests {
             password_hash: password_hash.into(),
             root: "/".into(),
             permissions: vec![
-                crate::config::Permission::Read,
-                crate::config::Permission::Write,
+                crate::core::config::Permission::Read,
+                crate::core::config::Permission::Write,
             ],
         }
     }

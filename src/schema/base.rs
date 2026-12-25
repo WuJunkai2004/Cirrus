@@ -12,7 +12,7 @@ pub struct IdRequest {
     pub id: String,
 }
 
-/// 所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。
+/// 所有错误响应的统一形态（`{code, message}`，见 `crate::core::error::ApiError`）。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ErrorBody {
     /// 业务错误码（如 `bad_request` / `forbidden` / `not_logged_in`）。

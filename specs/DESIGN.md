@@ -11,17 +11,15 @@ Cirrus/
 ├── assets/                 # 图标资源（cirrus.ico / tray-icon.png）
 ├── src/
 │   ├── main.rs             # 入口：CLI、单实例、日志、托盘
-│   ├── state.rs            # AppState（cloud139 client、列表缓存、SSE 广播、传输注册表）
+│   ├── core/               # 应用核心：state（AppState）/ config（设置与凭据）/ error / transfer（传输任务）
+│   ├── security/           # 安全边界：guard（来源校验 + 访问级别）/ remote（远程访问闸门与会话）
 │   ├── schema/             # HTTP 请求 / 响应 DTO（接口契约单一来源）
 │   ├── api/                # 薄 HTTP 入口（controller）；routes.rs = 路由单一来源；contract.rs = 契约汇总（仅测试）
 │   ├── service/            # 业务逻辑（不依赖 axum，经 AppState 访问云端）
 │   ├── repository/         # 数据访问（cloud139 调用 + state.blocking 桥接 + 本地 I/O）
-│   ├── config.rs           # 凭据与设置持久化
-│   ├── desktop.rs + desktop/  # 桌面集成：托盘 / 单实例 / 打开窗口 / 开机自启
-│   ├── guard.rs            # 来源校验 + 路由访问级别（由 api/routes.rs 同源生成）
-│   ├── remote.rs           # 主服务远程访问闸门（白名单 / 连接重置 / Basic 认证出会话）
-│   ├── webdav/             # WebDAV 服务（挂在主服务 /dav + 账号 Basic 认证 + 云盘适配）
-│   └── utils/              # 通用工具：mod.rs（路径 / HTTP 响应 / 缩略图）、progress、list_cache、zip_stream
+│   ├── desktop/            # 桌面集成：mod.rs（统一门面）+ instance / autostart / shortcut / tray/{windows,linux}（macOS 待主线程引导）
+│   ├── utils/              # 通用工具：mod.rs（路径 / HTTP 响应 / 缩略图）、progress、list_cache、zip_stream
+│   └── webdav/             # WebDAV 服务（挂在主服务 /dav + 账号 Basic 认证 + 云盘适配）
 ├── vendor/cloud139/        # 139 客户端库（submodule → fork 的 cirrus 分支，path 依赖）
 ├── specs/                  # DESIGN.md 设计与 API 契约、NEXT.md 下一轮计划、todo.md 未来计划
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
@@ -49,7 +47,7 @@ Cirrus/
 - 依赖 `cloud139`（**submodule** `vendor/cloud139`，fork 的 `cirrus` 分支 = 上游 + 我们的功能提交）作为库调用，封装为**安全的 REST API**（全部 `/api/*`，JSON）。
 - 上传流：浏览器先在 Worker 里分块算好每个文件的 SHA-256，`POST /api/upload/begin` 交清单（可带 `sha256`；预检云端：同名同大小的跳过、同名不同大小的 409），再 `POST /api/upload?task=` 流式发 multipart；后端**边收边传**——带哈希的文件字节经内存管道直传云端、不落盘（云端按哈希秒传时不收字节），没带哈希的走落盘暂存（额度 64 MiB，用完暂停读请求体），进度通过 SSE `GET /api/events` 推送（transfer_id, bytes, total, status）。
 - 下载：单文件 `GET /api/files/download` 取对象存储的预签名直链，浏览器直连、不经服务中转；目录 `POST /api/downloads` + `GET /api/downloads/{id}` 边拉云端边打包流式下发（进度 = 已推给浏览器的字节）；「下载到…」走 `POST /api/downloads/local`；缩略图走 `/api/thumb` 代理（稳定 URL `?path=&v=<size>-<modified>`：磁盘缓存 + 浏览器 7 天强缓存，未命中才取官方缩略图直链，文件变更时版本参数轮换）。
-- **请求来源分类**（`guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 认证出一种身份——**主人**（固定用户名 `admin` + 访问密码，全权限；账号名禁用 `admin` 保留给主人）或**账号**（账号名 + 账号密码，要有「读」权限），认证结果是 `Session` 随请求传递：账号会话按权限受限（路由 → 访问级别映射见 `guard.rs::required_access`，由 `api/routes.rs` 的路由声明同源生成；权限不够或碰管理类接口 403 `forbidden`）、限定在自己根文件夹内（越界 403 `out_of_scope`）、传输任务按发起账号隔离；依赖本机桌面的接口对远程一律 403 `local_only`（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open`）。`GET /api/auth/status` 带 `session` 字段（`{kind, name, root, permissions}`）。例外：`/dav` 只认带 WebDAV 权限账号的密码（不要访问密码、不套本机规则与跨站规则），但来源分类照常先行。vite dev 代理转发时改写 `Origin`。
+- **请求来源分类**（`security/guard.rs`，挂在所有路由上）：本机直连（回环对端 + 回环 Host + HTTP/1.1 及以上 + 无转发头）走原规则——`Host` 必须是回环地址 + 实际端口（防 DNS 重绑定）；非 GET/HEAD/OPTIONS 带 `Origin` 时必须同源（防跨站写）；`Sec-Fetch-Site: cross-site` 且非 navigate 的请求一律 403。其余请求在远程访问未开启、对端 IP 不在白名单、Host 不在域名白名单时**连接重置**（不回 HTTP 字节）；通过的要求 Basic 认证出一种身份——**主人**（固定用户名 `admin` + 访问密码，全权限；账号名禁用 `admin` 保留给主人）或**账号**（账号名 + 账号密码，要有「读」权限），认证结果是 `Session` 随请求传递：账号会话按权限受限（路由 → 访问级别映射见 `security/guard.rs::required_access`，由 `api/routes.rs` 的路由声明同源生成；权限不够或碰管理类接口 403 `forbidden`）、限定在自己根文件夹内（越界 403 `out_of_scope`）、传输任务按发起账号隔离；依赖本机桌面的接口对远程一律 403 `local_only`（`/api/upload/local`、`/api/downloads/local`、`/api/dialog/pick`、`/api/system/open`）。`GET /api/auth/status` 带 `session` 字段（`{kind, name, root, permissions}`）。例外：`/dav` 只认带 WebDAV 权限账号的密码（不要访问密码、不套本机规则与跨站规则），但来源分类照常先行。vite dev 代理转发时改写 `Origin`。
 - **缓存上限**：缩略图目录 512 MiB、预览原图目录 2 GiB，超限按修改时间从旧到新清理到 80%；启动时清一次，新缓存落盘后节流（10 分钟）后台清理。
 - 本地路径上传：`POST /api/upload/local {local_path, remote_dir, force?}` —— 因为只跑在本机，允许后端直接读本地文件上传（单用户可信模型），UI 需显式确认。
 - 凭据持久化到 `%APPDATA%/cirrus/`（dirs crate），不在 URL/日志中泄漏 token。

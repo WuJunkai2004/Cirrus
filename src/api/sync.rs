@@ -5,11 +5,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::base::TaskIdResult;
 use crate::schema::sync::{SyncExecuteRequest, SyncPlan, SyncPlanRequest};
 use crate::service::sync as sync_service;
-use crate::state::AppState;
 
 /// `POST /api/sync/plan`：扫描差异并生成计划，返回 plan_id 与动作列表。
 pub async fn plan(

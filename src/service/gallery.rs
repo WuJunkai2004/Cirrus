@@ -10,11 +10,11 @@ use std::sync::Arc;
 use cloud139::{Entry as CloudItem, EntryKind};
 use futures::StreamExt;
 
-use crate::error::ApiResult;
-use crate::remote::Session;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::repository::gallery::{self as repo, FetchResult};
 use crate::schema::gallery::{GalleryItem, GalleryQuery, GalleryResult, Media};
-use crate::state::AppState;
+use crate::security::remote::Session;
 
 /// 递归遍历的目录数上限。冷缓存下每个目录都是一次云端列表请求，
 /// 上限保证单次请求的耗时与云端请求数都有界（实测全盘 13 个目录冷扫描约 7 秒）。
@@ -453,8 +453,9 @@ mod tests {
     /// `out_of_scope`；根内起点放行（往下遍历仍在根内）。
     #[tokio::test]
     async fn gallery_root_is_pinned_to_account_scope() {
-        use crate::config::Permission;
-        let scoped = crate::guard::account_session_for_test("/相册", &[Permission::Read]).await;
+        use crate::core::config::Permission;
+        let scoped =
+            crate::security::guard::account_session_for_test("/相册", &[Permission::Read]).await;
         // 没带起点：从账号的根开始，而不是整盘 `/`。
         assert_eq!(gallery_root(&scoped, None).unwrap(), "/相册");
         // 根内的起点放行（不报错），但起点仍强制收敛到账号的根。
@@ -466,7 +467,7 @@ mod tests {
         }
         // 根为 `/` 的账号同样按会话收敛（简报口径：账号会话一律忽略请求
         // 起点，从 `session.root()` 开始遍历）。
-        let full = crate::guard::account_session_for_test("/", &[Permission::Read]).await;
+        let full = crate::security::guard::account_session_for_test("/", &[Permission::Read]).await;
         assert_eq!(gallery_root(&full, None).unwrap(), "/");
         assert_eq!(gallery_root(&full, Some("/手机图片")).unwrap(), "/");
     }

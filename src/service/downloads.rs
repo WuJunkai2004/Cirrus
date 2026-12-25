@@ -32,13 +32,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use crate::error::{ApiError, ApiResult};
-use crate::remote::Session;
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
 use crate::schema::downloads::*;
-use crate::state::AppState;
+use crate::security::remote::Session;
 
+use crate::core::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::schema::base as dto;
-use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::utils;
 use crate::utils::zip_stream::{ZipEntry, ZipStream};
 

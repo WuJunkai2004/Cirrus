@@ -5,7 +5,7 @@
 
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::error::{ApiError, ApiResult};
+use crate::core::error::{ApiError, ApiResult};
 use crate::schema::dialog::{PickRequest, PickResult};
 
 /// 对话框互斥锁：不排队，第二个请求 `try_lock` 失败立即返回冲突。

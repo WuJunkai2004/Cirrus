@@ -10,11 +10,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::accounts::{AccountList, AccountRequest, AccountUpdateRequest, AccountView};
 use crate::schema::base as dto;
 use crate::service::accounts as accounts_service;
-use crate::state::AppState;
 
 /// `GET /api/system/accounts`：全部账号。
 pub async fn list(State(state): State<Arc<AppState>>) -> ApiResult<Json<AccountList>> {

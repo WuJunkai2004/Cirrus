@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{self, Account, Permission};
+use crate::core::config::{self, Account, Permission};
 
 /// 账号的创建请求体（`POST /api/system/accounts`）：省略的字段取缺省值。
 ///

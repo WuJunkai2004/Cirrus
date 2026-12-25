@@ -346,7 +346,7 @@
       "type": "object"
     },
     "ErrorBody": {
-      "description": "所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。",
+      "description": "所有错误响应的统一形态（`{code, message}`，见 `crate::core::error::ApiError`）。",
       "properties": {
         "code": {
           "description": "业务错误码（如 `bad_request` / `forbidden` / `not_logged_in`）。",
@@ -365,6 +365,7 @@
       "type": "object"
     },
     "ExecuteRequest": {
+      "description": "`POST /api/sync/tasks/execute` 的请求体：任务 id + 此前预览得到的 plan id。",
       "properties": {
         "id": {
           "type": "string"

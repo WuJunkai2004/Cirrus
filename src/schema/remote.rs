@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::RemoteSettings;
+use crate::core::config::RemoteSettings;
 
 /// `GET` / `PUT /api/system/remote` 的响应：当前设置（不回密码本身，只回
 /// 是否已设置）。

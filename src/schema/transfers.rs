@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::transfer::TransferView;
+use crate::core::transfer::TransferView;
 
 /// `GET /api/transfers` 的响应：任务快照数组（按创建时间升序）。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]

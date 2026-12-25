@@ -1,28 +1,28 @@
 //! 桌面集成：托盘图标、单实例、打开窗口、开机自启与优雅退出。
 //!
-//! Windows 专属能力（托盘 / 快捷方式）失败时降级：记录一次 warn，
-//! 程序照常以「无托盘」形态运行，[`tray_available`] 返回 false。
+//! 托盘 / 开机自启按平台实现：Windows 用 Win32 托盘 + 开始菜单启动项；Linux 用
+//! `tray-icon` 的 ksni（StatusNotifierItem）后端 + XDG autostart；macOS 托盘需要
+//! 主线程 run loop，当前先降级为无托盘（其余功能正常）。能力初始化失败一律降级：
+//! 记录一次 warn，程序照常运行。
 
-/// 单实例：探测首选端口上是否已有 Cirrus 实例，并通知它打开窗口 / 退出。
+mod autostart;
 pub(crate) mod instance;
 mod progress;
 #[cfg(target_os = "windows")]
 mod shortcut;
-
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod tray;
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::config::AppSettings;
-use crate::state::AppState;
+use crate::core::config::AppSettings;
+use crate::core::state::AppState;
 
 // ---------- 优雅退出 ----------
 
@@ -45,49 +45,44 @@ pub async fn quit_requested() {
 
 // ---------- 托盘 ----------
 
-/// 托盘图标是否已成功创建。
-static TRAY_READY: AtomicBool = AtomicBool::new(false);
-
-/// 托盘图标是否已创建（当前平台不支持或创建失败时为 false）。
-pub fn tray_available() -> bool {
-    TRAY_READY.load(Ordering::Relaxed)
-}
-
 /// 主侧发往托盘线程的内部命令。
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) enum TrayCommand {
     /// 同步「开机自启」勾选状态。
     SetAutostart(bool),
 }
 
-/// 设置接口 → 托盘线程的命令通道（托盘线程启动时登记一次）。
-static TRAY_CMD_TX: OnceLock<mpsc::SyncSender<TrayCommand>> = OnceLock::new();
-
-/// 托盘线程启动时登记命令通道（仅调用一次）。
-fn set_tray_command_tx(tx: mpsc::SyncSender<TrayCommand>) {
-    let _ = TRAY_CMD_TX.set(tx);
+/// 托盘图标是否已创建（当前平台不支持或创建失败时为 false）。
+pub fn tray_available() -> bool {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        tray::tray_available()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        false
+    }
 }
 
 /// 把「开机自启」的最新状态同步到托盘勾选框（托盘不可用时静默忽略）。
 pub(crate) fn sync_tray_autostart(enable: bool) {
-    if let Some(tx) = TRAY_CMD_TX.get() {
-        let _ = tx.try_send(TrayCommand::SetAutostart(enable));
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    tray::sync_autostart(enable);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = enable;
     }
 }
 
 /// 启动托盘线程；创建结果（成功与否）经 [`tray_available`] 查询。
 pub fn spawn_tray(state: Arc<AppState>, handle: tokio::runtime::Handle) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     tray::spawn(state, handle);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         let _ = (state, handle);
-        tracing::warn!("当前平台不支持托盘图标");
+        tracing::warn!("macOS 托盘暂未启用（需要主线程 run loop）");
     }
-}
-
-/// 托盘线程创建图标成功后调用。
-fn mark_tray_ready() {
-    TRAY_READY.store(true, Ordering::Relaxed);
 }
 
 // ---------- 打开窗口 ----------
@@ -201,22 +196,19 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
 
 /// 当前平台是否支持「开机自启」。
 pub fn autostart_supported() -> bool {
-    cfg!(target_os = "windows")
+    cfg!(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos"
+    ))
 }
 
-/// 只做「开机自启」的快捷方式副作用（不落盘设置）。
-#[cfg(target_os = "windows")]
+/// 只做「开机自启」的副作用（不落盘设置）。
 pub async fn set_autostart(enable: bool) -> Result<(), String> {
-    shortcut::set_autostart(enable).await
+    autostart::set(enable).await
 }
 
-/// 其它平台不支持（[`autostart_supported`] 为 false，正常到不了这里）。
-#[cfg(not(target_os = "windows"))]
-pub async fn set_autostart(_enable: bool) -> Result<(), String> {
-    Err("当前平台不支持开机自启".into())
-}
-
-/// 托盘勾选「开机自启」：更新快捷方式 + 落盘设置 + 同步勾选状态。
+/// 托盘勾选「开机自启」：更新启动项 + 落盘设置 + 同步勾选状态。
 ///
 /// 顺序为「先副作用、再落盘」：落盘失败时回滚副作用（恢复原启动项状态），
 /// 保证 `config.toml` 与实际的启动项都不会停在半截状态。

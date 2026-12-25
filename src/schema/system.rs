@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::AppSettings;
+use crate::core::config::AppSettings;
 
 /// `GET /api/system/info` 的响应：版本 / 端口 / 目录 / 凭据状态 / 桌面集成状态。
 #[derive(Debug, Serialize, schemars::JsonSchema)]

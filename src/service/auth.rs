@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use crate::error::{ApiError, ApiResult};
-use crate::remote::Session;
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
 use crate::schema::auth::{AuthStatus, LoginRequest, LoginResult};
-use crate::state::AppState;
+use crate::security::remote::Session;
 
 /// `GET /api/auth/status`：组装登录状态。账号会话不外泄 139 的信息。
 pub async fn status(state: &Arc<AppState>, session: &Session) -> AuthStatus {

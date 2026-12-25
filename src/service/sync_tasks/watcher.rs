@@ -15,7 +15,7 @@ use notify::{Error as NotifyError, Event as NotifyEvent, EventKind, RecursiveMod
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::core::state::AppState;
 
 use super::model::RunTrigger;
 use super::run;

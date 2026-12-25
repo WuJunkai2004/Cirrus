@@ -8,10 +8,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Query, State};
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::recycle::{RecycleIdsRequest, RecycleList, RecycleMutationResult, RecycleQuery};
 use crate::service::recycle as recycle_service;
-use crate::state::AppState;
 
 /// `GET /api/recycle?cursor=&limit=`：回收站的一页（游标翻页）。
 pub async fn list(

@@ -13,11 +13,11 @@ use std::sync::Arc;
 use cloud139::sync::{SyncAction, SyncEndpoint, SyncOptions, SyncOutcome, SyncPlan, SyncRequest};
 use uuid::Uuid;
 
-use crate::error::{ApiError, ApiResult};
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
+use crate::core::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::schema::sync::SyncPlanAction;
 use crate::service::sync::StoredSyncPlan;
-use crate::state::AppState;
-use crate::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::utils;
 
 use super::model::{self, RunStatus, RunTrigger, SyncDirection, SyncRunSummary, SyncTaskDef};

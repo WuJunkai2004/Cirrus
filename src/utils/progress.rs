@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cloud139::progress::TransferProgress;
 
-use crate::state::AppState;
-use crate::transfer::Transfer;
+use crate::core::state::AppState;
+use crate::core::transfer::Transfer;
 
 /// 绑定单个传输文件的任务级进度实现。
 pub struct FileProgress {

@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use crate::config::AppSettings;
+use crate::core::config::AppSettings;
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
 use crate::desktop;
-use crate::error::{ApiError, ApiResult};
 use crate::schema::system::{
     OpenMode, OpenResult, SystemInfo, SystemSettings, SystemSettingsRequest,
 };
-use crate::state::AppState;
 use crate::utils::display_path;
 
 /// `GET /api/system/info`：版本 / 端口 / 目录 / 凭据状态 / 桌面集成状态。

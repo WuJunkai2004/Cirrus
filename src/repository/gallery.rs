@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cloud139::Entry as CloudItem;
 
-use crate::state::AppState;
+use crate::core::state::AppState;
 
 /// 单个目录的列表结果：`(库归一化路径, 全量条目)`；`Err` 为可读原因。
 pub type FetchResult = Result<(String, Arc<Vec<CloudItem>>), String>;

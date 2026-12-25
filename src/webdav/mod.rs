@@ -28,8 +28,8 @@ use dav_server::davpath::DavPath;
 use dav_server::fakels::FakeLs;
 use dav_server::{DavHandler, DavMethodSet};
 
-use crate::config::Account;
-use crate::state::AppState;
+use crate::core::config::Account;
+use crate::core::state::AppState;
 
 /// WebDAV 挂载在主服务上的路径前缀。
 pub const PREFIX: &str = "/dav";
@@ -125,7 +125,7 @@ impl DavService {
 /// 交给它处理；服务关闭（快照为 `None`）时一律 404 空响应体。
 pub async fn serve(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(conn): ConnectInfo<crate::remote::ConnInfo>,
+    ConnectInfo(conn): ConnectInfo<crate::security::remote::ConnInfo>,
     req: Request,
 ) -> Response {
     dav_response(&state, conn.peer.ip(), req).await
@@ -228,7 +228,7 @@ fn handler_for(
     state: &Arc<AppState>,
     root: &str,
     read_only: bool,
-    perms: &[crate::config::Permission],
+    perms: &[crate::core::config::Permission],
 ) -> DavHandler {
     let mut builder = DavHandler::builder()
         .filesystem(fs::filesystem(Arc::clone(state), root, perms))
@@ -359,8 +359,8 @@ mod tests {
     use dav_server::DavMethod;
 
     use super::*;
-    use crate::config::{Account, AppSettings, Permission, RemoteSettings, WebdavSettings};
-    use crate::state::AppState;
+    use crate::core::config::{Account, AppSettings, Permission, RemoteSettings, WebdavSettings};
+    use crate::core::state::AppState;
 
     /// 测试对端地址（本机回环）。
     fn peer() -> IpAddr {
@@ -387,8 +387,10 @@ mod tests {
     /// 主服务远程访问密码的哈希（集成测试用，全测试进程只跑一次）。
     fn gate_hash() -> String {
         static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        HASH.get_or_init(|| crate::remote::hash_password("gate-secret").expect("hash_password"))
-            .clone()
+        HASH.get_or_init(|| {
+            crate::security::remote::hash_password("gate-secret").expect("hash_password")
+        })
+        .clone()
     }
 
     /// 构造一个测试账号（根 `/`；只读 = 只有读 WebDAV，否则读写 WebDAV）。
@@ -1337,7 +1339,7 @@ mod tests {
 
     // ---------- 集成：真实的 origin_guard + api::router（回环 socket） ----------
     //
-    // `ConnectInfo<crate::remote::ConnInfo>` 无法在测试里凭空构造（重置标志是
+    // `ConnectInfo<crate::security::remote::ConnInfo>` 无法在测试里凭空构造（重置标志是
     // 私有字段），所以这几条用例起真实的回环服务：GatedListener + 主路由，
     // 与生产 serve_loop 完全同一条链路，用原始 HTTP 请求打过去。
 
@@ -1353,9 +1355,10 @@ mod tests {
             .expect("绑定回环端口");
         let port = listener.local_addr().expect("本地地址").port();
         let state = state_with(settings, port);
-        let gated = crate::remote::GatedListener::new(listener, Arc::clone(&state.remote));
+        let gated =
+            crate::security::remote::GatedListener::new(listener, Arc::clone(&state.remote));
         let app = crate::api::router(Arc::clone(&state))
-            .into_make_service_with_connect_info::<crate::remote::ConnInfo>();
+            .into_make_service_with_connect_info::<crate::security::remote::ConnInfo>();
         let handle = tokio::spawn(async move {
             let _ = axum::serve(gated, app).await;
         });

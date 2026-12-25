@@ -1,7 +1,7 @@
 //! Cirrus — 中国移动云盘（139）本地 Web 客户端后端入口。
 //!
 //! 默认仅监听 `127.0.0.1`；开启远程访问（`[remote]` 设置：白名单 +
-//! 独立访问密码）后改绑 `0.0.0.0`，不合格的来源由 [`remote`] 模块的
+//! 独立访问密码）后改绑 `0.0.0.0`，不合格的来源由 [`crate::security::remote`] 模块的
 //! 连接闸门重置。WebDAV 没有独立监听，挂在主服务的 `/dav` 路径下、受
 //! 同一道来源闸门保护。首选端口已有 Cirrus 实例时通知其打开窗口后本进程
 //! 退出（单实例）；被其他程序占用时自动顺延（最多 +20）。托盘、日志落盘、
@@ -12,16 +12,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
-mod config;
+mod core;
 mod desktop;
-mod error;
-mod guard;
-mod remote;
 mod repository;
 mod schema;
+mod security;
 mod service;
-mod state;
-mod transfer;
 mod utils;
 mod webdav;
 
@@ -33,7 +29,7 @@ use std::sync::Arc;
 #[cfg(debug_assertions)]
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
-use crate::config::default_config_dir;
+use crate::core::config::default_config_dir;
 
 /// 日志文件路径；日志初始化成功后写入（`/api/system/info` 的 `log_path`）。
 static LOG_PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -87,11 +83,11 @@ async fn main() {
     let config_dir = std::env::var_os("CIRRUS_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(default_config_dir);
-    let settings = config::load_or_create_settings(&config_dir);
+    let settings = core::config::load_or_create_settings(&config_dir);
     let cache_dir = std::env::var_os("CIRRUS_CACHE_DIR")
         .map(PathBuf::from)
         .or_else(|| settings.cache_dir.as_deref().map(PathBuf::from))
-        .unwrap_or_else(|| config::default_cache_dir(&config_dir));
+        .unwrap_or_else(|| core::config::default_cache_dir(&config_dir));
     for dir in [&config_dir, &cache_dir] {
         if let Err(e) = std::fs::create_dir_all(dir) {
             tracing::error!("无法创建目录 {}：{e}", dir.display());
@@ -123,7 +119,7 @@ async fn main() {
     };
 
     let (rebind_tx, rebind_rx) = tokio::sync::mpsc::unbounded_channel();
-    let state = state::AppState::build(port, settings, config_dir, cache_dir, rebind_tx);
+    let state = core::state::AppState::build(port, settings, config_dir, cache_dir, rebind_tx);
     // 启动时清理一次超限的缩略图 / 预览缓存（后台线程，不阻塞启动）。
     state.schedule_cache_trim();
     // 配置里开启了 WebDAV 时自动开启（构建快照放进共享状态，挂在 /dav）；
@@ -287,7 +283,7 @@ async fn shutdown_watcher(quit_tx: tokio::sync::watch::Sender<bool>) {
 /// 进程不重启。新地址绑定失败时回绑旧地址并应答原因；旧地址也恢复失败
 /// 则进程退出（启动期同样的失败路径）。
 async fn serve_loop(
-    state: Arc<state::AppState>,
+    state: Arc<core::state::AppState>,
     app: axum::Router,
     mut listener: tokio::net::TcpListener,
     mut port: u16,
@@ -302,14 +298,14 @@ async fn serve_loop(
         // serve 任务结束时通知本循环（收尾完成 = 所有在途连接已结束）。
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         // 连接层闸门：accept 时按对端 IP 过远程访问白名单，不合格直接重置。
-        let gated = remote::GatedListener::new(listener, Arc::clone(&state.remote));
+        let gated = security::remote::GatedListener::new(listener, Arc::clone(&state.remote));
         let serve = {
             let app = app.clone();
             let mut quit_rx = quit_rx.clone();
             tokio::spawn(async move {
                 let result = axum::serve(
                     gated,
-                    app.into_make_service_with_connect_info::<remote::ConnInfo>(),
+                    app.into_make_service_with_connect_info::<security::remote::ConnInfo>(),
                 )
                 .with_graceful_shutdown(async move {
                     // 退出标志置位后优雅收尾；发送端随进程消失时同样收尾。
@@ -458,9 +454,9 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("cirrus-rebind-test-{}", std::process::id()));
         std::fs::create_dir_all(tmp.join("config")).unwrap();
         let (rebind_tx, rebind_rx) = tokio::sync::mpsc::unbounded_channel();
-        let state = state::AppState::build(
+        let state = core::state::AppState::build(
             0,
-            crate::config::AppSettings::default(),
+            crate::core::config::AppSettings::default(),
             tmp.join("config"),
             tmp.join("cache"),
             rebind_tx.clone(),
@@ -539,9 +535,9 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("cirrus-rebind-fail-{}", std::process::id()));
         std::fs::create_dir_all(tmp.join("config")).unwrap();
         let (rebind_tx, rebind_rx) = tokio::sync::mpsc::unbounded_channel();
-        let state = state::AppState::build(
+        let state = core::state::AppState::build(
             0,
-            crate::config::AppSettings::default(),
+            crate::core::config::AppSettings::default(),
             tmp.join("config"),
             tmp.join("cache"),
             rebind_tx.clone(),

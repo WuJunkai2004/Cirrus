@@ -6,11 +6,11 @@ use axum::Extension;
 use axum::Json;
 use axum::extract::{Query, State};
 
-use crate::error::ApiResult;
-use crate::remote::Session;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::gallery::{GalleryQuery, GalleryResult};
+use crate::security::remote::Session;
 use crate::service::gallery as gallery_service;
-use crate::state::AppState;
 
 /// `GET /api/gallery?path=/`：`{items, dirs, truncated}`。
 pub async fn gallery(

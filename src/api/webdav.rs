@@ -5,10 +5,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::webdav::{WebdavSettingsRequest, WebdavStatus};
 use crate::service::webdav as webdav_service;
-use crate::state::AppState;
 
 /// `GET /api/system/webdav`：当前设置与运行状态。
 pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<WebdavStatus>> {

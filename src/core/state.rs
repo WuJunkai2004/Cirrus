@@ -17,9 +17,9 @@ use cloud139::{
     list::{ListOptions, ThumbnailMode},
 };
 
-use crate::config::{self, AppSettings, WebdavSettings};
-use crate::error::{ApiError, ApiResult};
-use crate::transfer::{Transfer, TransferKind};
+use crate::core::config::{self, AppSettings, WebdavSettings};
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::transfer::{Transfer, TransferKind};
 use crate::utils::progress::FileProgress;
 
 /// SSE 事件通道容量（慢消费者由 broadcast 丢弃并提示 lagged）。
@@ -81,7 +81,7 @@ pub struct AppState {
     pub webdav: RwLock<Option<Arc<crate::webdav::DavService>>>,
     /// 远程访问闸门：当前生效设置快照 + 独立认证表（设置落盘成功后刷新）。
     /// `Arc` 便于克隆进监听与中间件。
-    pub remote: Arc<crate::remote::RemoteGate>,
+    pub remote: Arc<crate::security::remote::RemoteGate>,
     /// 主服务监听重绑请求的发送端（接收端在 `serve_loop`）。
     pub rebind_tx: tokio::sync::mpsc::UnboundedSender<crate::RebindRequest>,
 }
@@ -109,7 +109,7 @@ impl AppState {
         clear_dir_contents(&uploads_dir);
         let credentials_path = config_dir.join("credentials.toml");
         let webdav_settings = RwLock::new(settings.webdav.clone());
-        let remote = Arc::new(crate::remote::RemoteGate::new(
+        let remote = Arc::new(crate::security::remote::RemoteGate::new(
             &settings.remote,
             &settings.accounts,
         ));

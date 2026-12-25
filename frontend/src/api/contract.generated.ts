@@ -172,7 +172,7 @@ export interface EndpointRequest {
 }
 
 /**
- * 所有错误响应的统一形态（`{code, message}`，见 `crate::error::ApiError`）。
+ * 所有错误响应的统一形态（`{code, message}`，见 `crate::core::error::ApiError`）。
  */
 export interface ErrorBody {
   /**
@@ -185,6 +185,9 @@ export interface ErrorBody {
   message: string
 }
 
+/**
+ * `POST /api/sync/tasks/execute` 的请求体：任务 id + 此前预览得到的 plan id。
+ */
 export interface ExecuteRequest {
   id: string
   plan_id: string

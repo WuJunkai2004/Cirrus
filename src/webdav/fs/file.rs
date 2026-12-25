@@ -23,7 +23,7 @@ use futures::{Stream, StreamExt};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::core::state::AppState;
 use crate::utils;
 
 use super::meta::{ItemMeta, resolve_seek};

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::dialog::{PickRequest, PickResult};
 use crate::service::dialog as dialog_service;
-use crate::state::AppState;
 
 /// `POST /api/dialog/pick`：`{kind: "files"|"folder", multiple?, dir?, title?}`
 /// → `{paths: [...]}`；取消返回空数组。

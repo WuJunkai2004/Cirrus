@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::core::state::AppState;
 
 use super::model::{self, RunTrigger};
 use super::run;

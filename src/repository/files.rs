@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use cloud139::{ConflictPolicy, Entry, EntryRef, remove::RemoveOptions};
 
-use crate::error::ApiResult;
-use crate::state::AppState;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 
 /// 列一个目录的全量条目。走目录 TTL 缓存 + 墓碑，返回库归一化路径。
 pub async fn list_dir(state: &Arc<AppState>, dir: &str) -> ApiResult<(String, Arc<Vec<Entry>>)> {

@@ -8,7 +8,6 @@ pub mod auth;
 mod contract;
 pub mod dialog;
 pub mod downloads;
-pub mod events;
 pub mod files;
 pub mod gallery;
 pub mod media;
@@ -33,9 +32,9 @@ use axum::routing::any;
 use rust_embed::RustEmbed;
 use tower_http::trace::TraceLayer;
 
-use crate::error::ApiError;
-use crate::guard;
-use crate::state::AppState;
+use crate::core::error::ApiError;
+use crate::core::state::AppState;
+use crate::security::guard;
 
 /// 前端构建产物：release 下嵌入二进制，debug 下从磁盘动态读取。
 /// 目录当前仅含 `.gitkeep`（前端由前端团队构建）。
@@ -44,7 +43,7 @@ use crate::state::AppState;
 struct Assets;
 
 pub fn router(state: Arc<AppState>) -> Router {
-    sync_tasks::init(&state);
+    crate::service::sync_tasks::init(&state);
     // 全部 /api 路由由 `routes!` 单一来源生成（router + 访问级别 + 契约）。
     routes::build(Router::new())
         // WebDAV 挂在主服务的 `/dav` 路径下：路由永远注册，开关在运行时看

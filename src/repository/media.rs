@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use cloud139::{Cloud139, Entry, EntryKind, download::DownloadOptions};
 
-use crate::error::{ApiError, ApiResult};
-use crate::state::AppState;
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
 use crate::utils;
 
 /// 查询云端文件元数据（经目录列表缓存定位），目录返回 400。

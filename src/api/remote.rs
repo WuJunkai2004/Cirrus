@@ -5,10 +5,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 
-use crate::error::ApiResult;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 use crate::schema::remote::{RemoteSettingsRequest, RemoteStatus};
 use crate::service::remote as remote_service;
-use crate::state::AppState;
 
 /// `GET /api/system/remote`：当前设置（不回密码本身，只回是否已设置）。
 pub async fn get(State(state): State<Arc<AppState>>) -> ApiResult<Json<RemoteStatus>> {

@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::config::{self, Account, AppSettings, Permission};
-use crate::error::{ApiError, ApiResult};
-use crate::remote::OWNER_USERNAME;
+use crate::core::config::{self, Account, AppSettings, Permission};
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
 use crate::schema::accounts::{AccountList, AccountRequest, AccountView};
-use crate::state::AppState;
+use crate::security::remote::OWNER_USERNAME;
 use crate::webdav;
 
 /// 账号条数上限。
@@ -310,7 +310,7 @@ fn normalize_root(raw: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ALL_PERMISSIONS;
+    use crate::core::config::ALL_PERMISSIONS;
     use axum::http::StatusCode;
     use serde_json::json;
 

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use cloud139::trash::{TrashListOptions, TrashPage};
 
-use crate::error::ApiResult;
-use crate::state::AppState;
+use crate::core::error::ApiResult;
+use crate::core::state::AppState;
 
 /// 拉回收站的一页（`cursor` 为空 = 第一页）。
 pub async fn trash_page(

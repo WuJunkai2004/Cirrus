@@ -9,11 +9,11 @@ use std::sync::Arc;
 use cloud139::sync::{SyncEndpoint, SyncOptions, SyncPlan as LibSyncPlan, SyncRequest};
 use uuid::Uuid;
 
-use crate::error::{ApiError, ApiResult};
+use crate::core::error::{ApiError, ApiResult};
+use crate::core::state::AppState;
+use crate::core::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::schema::base::TaskIdResult;
 use crate::schema::sync::*;
-use crate::state::AppState;
-use crate::transfer::{Transfer, TransferKind, TransferStatus};
 
 /// 存入 AppState 的同步计划及展示信息（库的 `SyncPlan` 不可 Clone，执行时取走）。
 pub struct StoredSyncPlan {
