@@ -18,6 +18,7 @@
   - 同步任务：`api/sync_tasks.rs`（薄入口）+ `service/sync_tasks/`（model / store / run / schedule / watcher 业务分层）+ `schema/sync_tasks.rs`（DTO）。
   - 各域：`api/<域>.rs` 是薄入口，业务在 `service/<域>.rs`；`files` / `recycle` / `gallery` / `media` 另有 `repository/<域>.rs`。选择器 / 下载（浏览器保存的流式下发 `utils/zip_stream.rs` + 下载落盘）/ 图片时间线 / 回收站 / 系统信息等均在对应 service 中。
   - 远程访问闸门 `security/remote.rs` + `service/remote.rs`（决定主服务监听回环还是 `0.0.0.0`、按来源重置或认证会话）；账号 `service/accounts.rs`（全局账号 `[[accounts]]` 的增删改）；WebDAV `webdav/` + `service/webdav.rs`（挂在主服务的 `/dav`，没有独立监听）。设置页对应的三张卡：账号（账号列表 + 权限）、WebDAV（只剩服务开关）、「远程访问」。
+- `test/` — Rust 测试源码，**镜像 `src/` 的目录结构**（`src/service/upload.rs` 的测试在 `test/service/upload.rs`）。测试模块经源文件末尾的 `#[cfg(test)] #[path = "..."] mod tests;` 引入，`src/` 里不写测试实现；`test/support.rs` 放跨模块共用的测试辅助（账号会话、时间解析）。`cargo test` 仍是同一个 bin 测试目标，从 380 个测试起算增长。
 - `vendor/cloud139/` — 139 客户端库，**submodule**：指向 fork [`WuJunkai2004/cloud139`](https://github.com/WuJunkai2004/cloud139) 的 `cirrus` 分支（`.gitmodules` 记了 `branch = cirrus`）。上游是 monorepo，库在它的 `packages/lib`（依赖路径 `vendor/cloud139/packages/lib`）。克隆要 `--recurse-submodules`；已有的检出、新建的 worktree 跑 `git submodule update --init`。**维护机制——上游是唯一的事实来源，我们只在其上加功能提交**：
   - fork 的 `main` 恒等于上游 `main`：只快进同步（`gh repo sync WuJunkai2004/cloud139`），从不合并。
   - `cirrus` = 上游最新 + 我们的功能提交，**一个功能一个提交**；每个功能另有一支主题分支（`feat/…` / `fix/…` / `test/…`）= 上游最新 + 那一个提交，专门用来给上游提 PR。
@@ -108,7 +109,7 @@ make package       # 四平台打包 → dist/
 
 ## 验证与测试
 
-- 没有测试 CI、没有 git hook（只有发布工作流，见「布局」）。Rust 单测都是模块内 `#[cfg(test)]` 的脱网测试，锁定了这些模块的规则：`security/guard.rs`（来源分类与路由 → 访问级别映射）、`security/remote.rs`、`webdav/`、`core/config.rs`（旧配置迁移）、`service/accounts.rs`（账号校验）、`service/webdav.rs` 与 `service/remote.rs`（设置校验）、`service/sync_tasks/`（任务校验与护栏）、`service/downloads.rs`（覆盖回滚、下发计划的排序与跳过、管道断开、响应体在 EOF 处报错）、`service/upload.rs`（清单校验含 sha256 形状、Staging 的两条生命周期不变量、泵的超长 / 停止路径、秒传判定）、`utils/zip_stream.rs`（流式 zip 的格式：用 `zip` crate 的读取器往返校验，含 zip64）、`utils/list_cache.rs`（墓碑）、`service/gallery.rs`、`desktop/`、`main.rs`（监听在线换绑）。
+- 没有测试 CI、没有 git hook（只有发布工作流，见「布局」）。Rust 单测都在根目录 `test/`（镜像 `src/` 路径，经 `#[cfg(test)] #[path]` 引入，`src/` 里只有模块声明），是脱网测试，锁定了这些模块的规则：`security/guard.rs`（来源分类与路由 → 访问级别映射）、`security/remote.rs`、`webdav/`、`core/config.rs`（旧配置迁移）、`service/accounts.rs`（账号校验）、`service/webdav.rs` 与 `service/remote.rs`（设置校验）、`service/sync_tasks/`（任务校验与护栏）、`service/downloads.rs`（覆盖回滚、下发计划的排序与跳过、管道断开、响应体在 EOF 处报错）、`service/upload.rs`（清单校验含 sha256 形状、Staging 的两条生命周期不变量、泵的超长 / 停止路径、秒传判定）、`utils/zip_stream.rs`（流式 zip 的格式：用 `zip` crate 的读取器往返校验，含 zip64）、`utils/list_cache.rs`（墓碑）、`service/gallery.rs`、`desktop/`、`main.rs`（监听在线换绑）。
 - **门槛**：Rust 改动要 `cargo fmt --all -- --check` 干净、`cargo clippy --all-targets` 零警告（保持）；前端 `vue-tsc` 零报错（开了 `noUnusedLocals` / `noUnusedParameters`）、`check:types` 零违规。
 - **rustfmt**：没有 `rustfmt.toml`，全部源码（含 submodule 里我们自己加的代码）都按默认配置格式化过；改完 Rust 跑 `cargo fmt --all`，不手写相左的排版。只查不改必须用 `--check`——`--files-with-diff`（`-l`）会写盘。
 - **非 Windows 平台本机检查不了**（`cargo check --target …` 会卡在 `aws-lc-sys` 的构建脚本上，它要目标平台的 C 编译器），只有发布工作流编译 Linux / macOS。动到平台门控、依赖或工作流后，在临时分支上跑「试运行版」：触发分支改成它、`release` 作业加 `draft: true`，判定原样——先验「版本号没变 → 跳过」这条首次运行必经的路；要验完整的编译 / 发布链路，再把判定里的 `if [ "$now" = "$before" ]` 改成 `if false`。跑完删分支与草稿（草稿不产生 tag）。CI 的构建不带 `--locked`（用户要求）：锁文件过期时 CI 会按 `Cargo.toml` 重新解析、可能拿到比本地新的依赖版本；`Cargo.lock` 仍然提交进仓库。

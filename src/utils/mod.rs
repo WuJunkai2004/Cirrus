@@ -230,18 +230,6 @@ pub async fn exists(path: &Path) -> bool {
     tokio::fs::try_exists(path).await.unwrap_or(false)
 }
 
-/// 仅测试用：把 `YYYY-MM-DD HH:MM:SS` 的东八区墙钟解析为 UTC 时刻
-/// （`Entry::modified` 字段是 `DateTime<Utc>`）。
-#[cfg(test)]
-pub(crate) fn parse_cloud_time_for_test(wall_clock: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    let naive = chrono::NaiveDateTime::parse_from_str(wall_clock, "%Y-%m-%d %H:%M:%S").ok()?;
-    let cst = chrono::FixedOffset::east_opt(8 * 3600)?;
-    use chrono::TimeZone as _;
-    cst.from_local_datetime(&naive)
-        .single()
-        .map(|dt| dt.with_timezone(&chrono::Utc))
-}
-
 /// 供展示用的绝对路径字符串。
 pub fn display_path(path: &Path) -> String {
     path.display().to_string()

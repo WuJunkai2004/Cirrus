@@ -20,6 +20,7 @@ Cirrus/
 │   ├── desktop/            # 桌面集成：mod.rs（统一门面）+ instance / autostart / shortcut / tray/{windows,linux}（macOS 待主线程引导）
 │   ├── utils/              # 通用工具：mod.rs（路径 / HTTP 响应 / 缩略图）、progress、list_cache、zip_stream
 │   └── webdav/             # WebDAV 服务（挂在主服务 /dav + 账号 Basic 认证 + 云盘适配）
+├── test/                   # Rust 测试源码（镜像 src/ 路径；support.rs = 共享测试辅助）
 ├── vendor/cloud139/        # 139 客户端库（submodule → fork 的 cirrus 分支，path 依赖）
 ├── specs/                  # DESIGN.md 设计与 API 契约、NEXT.md 下一轮计划、todo.md 未来计划
 └── frontend/               # Vue3 + Vite + TS + Tailwind v4 + daisyUI5
