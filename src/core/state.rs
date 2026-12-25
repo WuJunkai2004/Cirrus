@@ -51,6 +51,8 @@ pub struct AppState {
     pub settings: RwLock<AppSettings>,
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
+    /// SQLite 状态库（`<config_dir>/cirrus.db`）；打开失败时为 `None`，不影响主服务。
+    pub db: Option<Arc<crate::core::db::Db>>,
     pub downloads_dir: PathBuf,
     pub uploads_dir: PathBuf,
     pub thumbs_dir: PathBuf,
@@ -114,11 +116,19 @@ impl AppState {
             &settings.accounts,
         ));
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL);
+        let db = match crate::core::db::Db::open(&config_dir.join("cirrus.db")) {
+            Ok(db) => Some(Arc::new(db)),
+            Err(e) => {
+                tracing::warn!("无法打开状态数据库，运行历史不可用：{e}");
+                None
+            }
+        };
         let state = Arc::new(Self {
             port,
             settings: RwLock::new(settings),
             config_dir,
             cache_dir,
+            db,
             downloads_dir,
             uploads_dir,
             thumbs_dir,

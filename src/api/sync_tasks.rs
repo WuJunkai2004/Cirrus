@@ -1,6 +1,7 @@
 //! 同步任务的 REST 入口（业务在 [`crate::service::sync_tasks`]）。
 //!
 //! - `GET /api/sync/tasks` → `{tasks}`
+//! - `GET /api/sync/tasks/{id}/runs?limit=100` → `{runs}`，该任务最近的运行历史
 //! - `POST /api/sync/tasks`（body = SyncTaskDef）→ `{task}`，校验失败 400
 //! - `POST /api/sync/tasks/update`（body = `{id, ...SyncTaskDef}`）→ `{task}`
 //! - `POST /api/sync/tasks/delete`（body = `{id}`）→ `{ok: true}`
@@ -11,20 +12,44 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
+use serde::Deserialize;
 
 use crate::core::error::ApiResult;
 use crate::core::state::AppState;
 use crate::schema::base::{IdRequest, OkResult, TaskIdResult};
 use crate::schema::sync::SyncPlan;
 use crate::schema::sync_tasks::{
-    ExecuteRequest, SyncTaskDef, SyncTaskList, SyncTaskUpdateRequest, SyncTaskViewResult,
+    ExecuteRequest, SyncRunList, SyncTaskDef, SyncTaskList, SyncTaskUpdateRequest,
+    SyncTaskViewResult,
 };
 use crate::service::sync_tasks as service;
+
+/// 运行历史的查询参数。
+#[derive(Debug, Deserialize)]
+pub struct SyncRunQuery {
+    /// 最多返回多少条（默认 100，后端夹到 1..=200）。
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
 
 /// `GET /api/sync/tasks`：全部任务视图。
 pub async fn list(State(_state): State<Arc<AppState>>) -> ApiResult<Json<SyncTaskList>> {
     Ok(Json(service::list()?))
+}
+
+/// `GET /api/sync/tasks/{id}/runs`：运行历史（新 → 旧）。
+pub async fn runs(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(query): Query<SyncRunQuery>,
+) -> ApiResult<Json<SyncRunList>> {
+    let id = crate::utils::parse_uuid(&id)?;
+    Ok(Json(service::history(
+        &state,
+        id,
+        query.limit.unwrap_or(100),
+    )?))
 }
 
 /// `POST /api/sync/tasks`：新建任务。

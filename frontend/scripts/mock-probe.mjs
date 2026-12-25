@@ -228,6 +228,7 @@ await probe(PLAIN, 'POST', '/api/sync/tasks/update', { id: tid, ...def, directio
 const preview = await probe(PLAIN, 'POST', '/api/sync/tasks/preview', { id: tid })
 await probe(PLAIN, 'POST', '/api/sync/tasks/run', { id: tid })
 await probe(PLAIN, 'POST', '/api/sync/tasks/execute', { id: tid, plan_id: preview.json?.plan_id })
+await probe(PLAIN, 'GET', `/api/sync/tasks/${tid}/runs?limit=10`)
 await probe(PLAIN, 'POST', '/api/sync/tasks/delete', { id: tid })
 await probe(PLAIN, 'GET', '/api/system/info')
 await probe(PLAIN, 'POST', '/api/system/clear-cache')

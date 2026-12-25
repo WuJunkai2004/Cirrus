@@ -1,4 +1,8 @@
-//! 同步任务的持久化（`<config_dir>/sync-tasks.toml`）与运行时任务表。
+//! 同步任务的持久化与运行时任务表。
+//!
+//! 任务定义与最近一次结果在 `<config_dir>/sync-tasks.toml`；完整运行历史
+//! （含失败明细）在 SQLite `<config_dir>/cirrus.db` 的 `sync_runs` 表，由
+//! [`super::run`] 的收尾写入、`GET /api/sync/tasks/{id}/runs` 读取。
 //!
 //! 运行时状态（任务表、监控句柄、预览计划归属）挂在模块级 [`RUNTIME`]
 //! 单例上，由 [`init`] 在进程启动时创建；不改 `state.rs`。
@@ -163,6 +167,21 @@ impl Runtime {
         let mut entries = Vec::new();
         for record in file.tasks {
             let mut task = record.into_task();
+            // 运行历史以 SQLite 为准：TOML 里的 last_run 只作旧版本迁移前的兜底。
+            if let Some(db) = &self.state.db {
+                match db.latest_sync_run(&task.id.to_string()) {
+                    Ok(Some(run)) => {
+                        task.last_run = Some(run.summary());
+                        task.last_error = if run.is_failure() {
+                            run.message.clone()
+                        } else {
+                            None
+                        };
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("读取同步任务 {} 的运行历史失败：{e}", task.id),
+                }
+            }
             let schedule = task.schedule();
             task.next_run = model::next_run_after(&schedule, now).map(model::to_local);
             // 文件夹监控随任务恢复；目录不存在等原因失败只记日志，不影响启动。

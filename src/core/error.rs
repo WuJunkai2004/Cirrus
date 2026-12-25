@@ -52,6 +52,16 @@ impl ApiError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
     }
 
+    /// 追加一段面向用户的上下文（保留状态码 / 业务码）。
+    ///
+    /// 例：`生成同步计划：HTTP 错误: error sending request`。
+    pub fn context(self, context: impl AsRef<str>) -> Self {
+        Self {
+            message: truncate(format!("{}：{}", context.as_ref(), self.message)),
+            ..self
+        }
+    }
+
     pub fn not_logged_in() -> Self {
         Self::unauthorized("尚未登录，请先配置 139 凭据")
     }

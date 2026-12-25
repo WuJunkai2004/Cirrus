@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { watch } from 'vue'
 import { syncApi } from '../api/sync'
-import type { SyncPlan, SyncTaskDefInput, SyncTaskView } from '../api/types'
+import type { SyncPlan, SyncRunRecord, SyncTaskDefInput, SyncTaskView } from '../api/types'
 import { useTransferStore } from './transfer'
 
 /** 已见过的 kind=sync 传输任务是否处于终态（观察「上次结果」变化用） */
@@ -92,6 +92,15 @@ export const useSyncTasksStore = defineStore('syncTasks', {
         return await syncApi.previewTask({ id })
       } catch {
         return null
+      }
+    },
+
+    /** 运行历史（新 → 旧）；失败时返回空数组（toast 已由 client 处理） */
+    async history(id: string): Promise<SyncRunRecord[]> {
+      try {
+        return (await syncApi.listRuns(id)).runs
+      } catch {
+        return []
       }
     },
 

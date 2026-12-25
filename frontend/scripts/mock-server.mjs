@@ -581,6 +581,50 @@ function syncTaskView(t) {
   return { ...t, running: false, run_task_id: null, last_run: null, next_run: next, last_error: null }
 }
 
+/** 同步任务运行历史（mock：每个任务两条固定样本，字段与 Rust 契约一致） */
+const syncRuns = new Map()
+function syncRunsFor(task) {
+  if (!syncRuns.has(task.id)) {
+    const now = Date.now()
+    const base = {
+      task_id: task.id,
+      task_name: task.name || '同步',
+      direction: task.direction,
+      local_dir: task.local_dir,
+      cloud_dir: task.cloud_dir,
+      uploaded: 0,
+      downloaded: 0,
+      deleted: 0,
+      skipped: 0,
+      failures: [],
+    }
+    syncRuns.set(task.id, [
+      {
+        ...base,
+        id: 2,
+        trigger: 'schedule',
+        status: 'failed',
+        at: new Date(now - 60e3).toISOString(),
+        duration_ms: 3120,
+        message: '准备云端目标目录：HTTP 错误: error sending request',
+        failed: 0,
+      },
+      {
+        ...base,
+        id: 1,
+        trigger: 'manual',
+        status: 'ok',
+        at: new Date(now - 86400e3).toISOString(),
+        duration_ms: 1280,
+        message: null,
+        uploaded: 3,
+        failed: 0,
+      },
+    ])
+  }
+  return syncRuns.get(task.id)
+}
+
 // ---------- 回收站（内存态，重启即清空） ----------
 const recycleItems = []
 function addRecycle(name, isDir, size, ageDays, remainingDays) {
@@ -1365,6 +1409,14 @@ const server = createServer(async (req, res) => {
 
     // ---------- 同步任务（内存态，重启即清空） ----------
     if (p === '/api/sync/tasks' && req.method === 'GET') return ok(res, { tasks: syncTasks.map(syncTaskView) })
+    {
+      const match = p.match(/^\/api\/sync\/tasks\/([^/]+)\/runs$/)
+      if (match && req.method === 'GET') {
+        const task = syncTasks.find((t) => t.id === decodeURIComponent(match[1]))
+        if (!task) return bad(res, 404, '任务不存在')
+        return ok(res, { runs: syncRunsFor(task) })
+      }
+    }
     if (p === '/api/sync/tasks' && req.method === 'POST') {
       const body = normalizeTask(await readJson())
       if (body.error) return bad(res, 400, body.error)
@@ -1386,6 +1438,7 @@ const server = createServer(async (req, res) => {
       const task = syncTasks.find((t) => t.id === String(raw.id ?? ''))
       if (!task) return bad(res, 404, '任务不存在')
       syncTasks.splice(syncTasks.indexOf(task), 1)
+      syncRuns.delete(task.id)
       return ok(res)
     }
     if (p === '/api/sync/tasks/run' && req.method === 'POST') {

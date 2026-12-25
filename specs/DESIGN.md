@@ -11,7 +11,7 @@ Cirrus/
 ├── assets/                 # 图标资源（cirrus.ico / tray-icon.png）
 ├── src/
 │   ├── main.rs             # 入口：CLI、单实例、日志、托盘
-│   ├── core/               # 应用核心：state（AppState）/ config（设置与凭据）/ error / transfer（传输任务）
+│   ├── core/               # 应用核心：state（AppState）/ config（设置与凭据）/ error / transfer（传输任务）/ db（SQLite 状态库）
 │   ├── security/           # 安全边界：guard（来源校验 + 访问级别）/ remote（远程访问闸门与会话）
 │   ├── schema/             # HTTP 请求 / 响应 DTO（接口契约单一来源）
 │   ├── api/                # 薄 HTTP 入口（controller）；routes.rs = 路由单一来源；contract.rs = 契约汇总（仅测试）
@@ -123,6 +123,7 @@ vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个
 | POST | /api/sync/plan | 按一对端点（本地 / 云端）与选项生成计划（存 state） |
 | POST | /api/sync/execute | 按计划后台执行，SSE 进度 |
 | GET / POST | /api/sync/tasks | 全部任务 / 新建任务（校验失败 400）；持久化在 `<config_dir>/sync-tasks.toml` |
+| GET | /api/sync/tasks/{id}/runs | `?limit=100`：运行历史（SQLite `<config_dir>/cirrus.db` 的 `sync_runs` 表，新 → 旧，含逐文件失败明细） |
 | PUT / DELETE | /api/sync/tasks/{id} | 替换任务定义（目录 / 方向 / 计划 / 监控立即生效）/ 删除任务 |
 | POST | /api/sync/tasks/{id}/run | 手动运行一次（正在运行时 409） |
 | POST | /api/sync/tasks/{id}/preview | 只读扫描，得到计划与动作列表 |
@@ -140,7 +141,7 @@ vendored cloud139（上游 5.2.0，源提交 `36ed8ef`）实际能力：**仅个
 | PUT / DELETE | /api/system/accounts/{id} | 部分更新（省略 = 不改；密码省略 / null / 空串 = 不改）/ 删除。账号视图不外泄哈希，`permissions` 已补齐隐含项、按固定顺序排列。名字大小写不敏感唯一、`root` 归一化并拒绝点段、上限 64；服务开启时不允许删掉 / 改掉最后一个 WebDAV 账号（400）；只有本机 / 主人会话能到（账号会话 403）；增删改即时生效 |
 | GET / PUT | /api/system/remote | 远程访问的设置与状态；PUT 是整份替换，可带新密码（省略 / 空 = 不改），开启需已有密码、且白名单至少一条（IP 或域名）；开 ↔ 关即换绑监听地址（`0.0.0.0` ↔ `127.0.0.1`），换绑失败返回 500 且不落盘 |
 
-同步任务（`/api/sync/tasks`，持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。
+同步任务（`/api/sync/tasks`，定义持久化在 `<config_dir>/sync-tasks.toml`）：方向二选一——上传到云盘 / 下载到本地（底层库只支持单向，无双向）；计划为手动 / 间隔（≥5 分钟）/ 每天定时，上传方向另支持文件夹变化自动跑（事件停歇 5 秒触发、两次运行至少间隔 30 秒）。安全护栏：自动执行（定时 / 监控）永不删除；手动镜像删除在来源为空或来源目录不存在时不出手；「镜像删除 + 云端根目录 / 盘符根」在保存时拒绝。任务的一次运行就是一个普通传输任务（进度走 SSE）。每次运行的历史（状态、耗时、错误上下文、逐文件失败与重试次数）落在 `<config_dir>/cirrus.db` 的 `sync_runs` 表，卡片上的「运行历史」可查；`sync-tasks.toml` 只保留最近一次结果作兼容。
 
 后端细节要求：
 - `cloud139` 以 submodule 引入：`vendor/cloud139` 指向 fork `WuJunkai2004/cloud139` 的 `cirrus` 分支 = 上游最新 + 我们的功能提交（维护机制见 `AGENTS.md`）。`cirrus` 上现有三处功能提交：① `FileItem::for_test`（`FileItem` 是 `#[non_exhaustive]`，宿主脱网单测的构造入口）；② 目录下载的进度对象按整份计划一次性登记（`plan_progress`——上游每开始一个文件才登记，进度条会反复跳 100% 再回落）；③ `PersonalDrive::download_url_by_id`（按 ID 取下载直链；上游 5.4 起有按路径的 `download_url`）。取直链是对象存储预签名 URL，不绑定 IP / UA，2026-12-20 真机验证。流式读是上游的 `open_file_with_options` → `OpenedFile`（可 Range、不落盘，WebDAV 边下边传用）；回收站用上游的 `list_trash_with_options` / `restore_from_trash` / `purge_from_trash`。

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { FolderSync, Play, Plus } from 'lucide-vue-next'
-import type { SyncPlan, SyncTaskView } from '../../api/types'
+import type { SyncPlan, SyncRunRecord, SyncTaskView } from '../../api/types'
 import { useDialogsStore } from '../../stores/dialogs'
 import { useSyncTasksStore } from '../../stores/syncTasks'
 import { useToastStore } from '../../stores/toast'
 import { useUiStore } from '../../stores/ui'
 import GlassModal from '../common/GlassModal.vue'
 import SyncPlanPreview from '../sync/SyncPlanPreview.vue'
+import SyncRunHistory from '../sync/SyncRunHistory.vue'
 import SyncTaskCard from '../sync/SyncTaskCard.vue'
 import SyncTaskEditor from '../sync/SyncTaskEditor.vue'
 
@@ -29,6 +30,9 @@ const editorOpen = ref(false)
 const busyId = ref<string | null>(null)
 const previewState = ref<{ id: string; name: string; plan: SyncPlan } | null>(null)
 const previewExecuting = ref(false)
+const historyTask = ref<SyncTaskView | null>(null)
+const historyRuns = ref<SyncRunRecord[]>([])
+const historyLoading = ref(false)
 
 onMounted(() => {
   void store.load()
@@ -58,6 +62,13 @@ async function previewTask(t: SyncTaskView) {
   const plan = await store.preview(t.id)
   if (plan) previewState.value = { id: t.id, name: t.name, plan }
   busyId.value = null
+}
+
+async function openHistory(t: SyncTaskView) {
+  historyTask.value = t
+  historyLoading.value = true
+  historyRuns.value = await store.history(t.id)
+  historyLoading.value = false
 }
 
 function removeTask(t: SyncTaskView) {
@@ -125,6 +136,7 @@ async function executePreview() {
           :busy="busyId === t.id"
           @run="runTask(t)"
           @preview="previewTask(t)"
+          @history="openHistory(t)"
           @edit="openEdit(t)"
           @remove="removeTask(t)"
         />
@@ -149,6 +161,18 @@ async function executePreview() {
           <Play v-else :size="14" />
           执行
         </button>
+      </template>
+    </GlassModal>
+
+    <!-- 卡片上的运行历史 -->
+    <GlassModal
+      :open="!!historyTask"
+      :title="historyTask ? `运行历史 · ${historyTask.name || historyTask.cloud_dir}` : '运行历史'"
+      @close="historyTask = null"
+    >
+      <SyncRunHistory :runs="historyRuns" :loading="historyLoading" />
+      <template #footer>
+        <button class="btn btn-ghost btn-sm rounded-[0.625rem]" @click="historyTask = null">关闭</button>
       </template>
     </GlassModal>
   </div>

@@ -6,6 +6,7 @@ import type {
   SyncExecuteRequest,
   SyncPlan,
   SyncPlanRequest,
+  SyncRunList,
   SyncTaskDef,
   SyncTaskDefInput,
   SyncTaskList,
@@ -30,6 +31,8 @@ export const syncApi = {
   deleteTask: (body: IdRequest) => http.post<OkResult, IdRequest>('/api/sync/tasks/delete', body),
   /** 立即同步（手动执行：任务开了镜像就会删除）；返回传输任务 id，进度走 SSE */
   runTask: (body: IdRequest) => http.post<TaskIdResult, IdRequest>('/api/sync/tasks/run', body),
+  /** 运行历史（新 → 旧） */
+  listRuns: (id: string, limit = 100) => http.get<SyncRunList>(`/api/sync/tasks/${id}/runs?limit=${limit}`),
   /** 按任务配置生成计划（只读，不动两端） */
   previewTask: (body: IdRequest) => http.post<SyncPlan, IdRequest>('/api/sync/tasks/preview', body),
   /** 执行预览的计划，结果记入任务的上次运行 */

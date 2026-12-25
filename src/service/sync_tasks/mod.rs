@@ -29,7 +29,8 @@ use crate::core::state::AppState;
 use crate::schema::base::{IdRequest, OkResult, TaskIdResult};
 use crate::schema::sync::SyncPlan;
 use crate::schema::sync_tasks::{
-    ExecuteRequest, SyncTaskDef, SyncTaskList, SyncTaskUpdateRequest, SyncTaskViewResult,
+    ExecuteRequest, SyncRunList, SyncTaskDef, SyncTaskList, SyncTaskUpdateRequest,
+    SyncTaskViewResult,
 };
 use crate::utils;
 
@@ -94,6 +95,21 @@ pub fn remove(req: IdRequest) -> ApiResult<OkResult> {
         .ok_or_else(|| ApiError::not_found("任务不存在"))?;
     drop(watcher);
     Ok(OkResult { ok: true })
+}
+
+/// `GET /api/sync/tasks/{id}/runs`：该任务最近若干次运行（新 → 旧）。
+pub fn history(state: &Arc<AppState>, id: Uuid, limit: u32) -> ApiResult<SyncRunList> {
+    if runtime()?.get_task(id).is_none() {
+        return Err(ApiError::not_found("任务不存在"));
+    }
+    let db = state
+        .db
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("状态数据库未启用"))?;
+    let runs = db
+        .list_sync_runs(&id.to_string(), limit.clamp(1, 200))
+        .map_err(|e| ApiError::internal(format!("读取同步运行历史失败：{e}")))?;
+    Ok(SyncRunList { runs })
 }
 
 /// `POST /api/sync/tasks/run`：立即手动运行一次；正在运行时 409。

@@ -71,6 +71,9 @@ rfd = { version = "0.17.2", default-features = false, features = [
     "xdg-portal",
 ] }
 notify = "8.2.2"
+# SQLite 状态库：同步任务运行历史（<config_dir>/cirrus.db）。bundled 自带 SQLite，
+# 不依赖系统库；关闭默认特性避免拉 wasm 后端
+rusqlite = { version = "0.40.0", features = ["bundled"], default-features = false }
 
 # 仅测试：zip_stream 的单测用它的读取器读回自己写出的归档，校验格式
 [dev-dependencies]

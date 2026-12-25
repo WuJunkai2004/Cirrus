@@ -1382,6 +1382,142 @@
       "title": "SyncPlanRequest",
       "type": "object"
     },
+    "SyncRunFailure": {
+      "description": "单条同步运行失败明细（执行阶段按文件记录）。",
+      "properties": {
+        "error": {
+          "description": "失败原因。",
+          "type": "string"
+        },
+        "path": {
+          "description": "相对于同步根目录的路径。",
+          "type": "string"
+        },
+        "retries": {
+          "description": "已发生的重试次数。",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "error",
+        "retries"
+      ],
+      "type": "object"
+    },
+    "SyncRunList": {
+      "description": "`GET /api/sync/tasks/{id}/runs` 的响应：该任务最近若干次运行（新 → 旧）。",
+      "properties": {
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/SyncRunRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs"
+      ],
+      "title": "SyncRunList",
+      "type": "object"
+    },
+    "SyncRunRecord": {
+      "description": "一次同步任务运行的历史记录（`GET /api/sync/tasks/{id}/runs`）。",
+      "properties": {
+        "at": {
+          "description": "运行结束时刻（本地时区 ISO 8601，秒精度）。",
+          "type": "string"
+        },
+        "cloud_dir": {
+          "description": "运行时的云端目录快照。",
+          "type": "string"
+        },
+        "deleted": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "direction": {
+          "$ref": "#/$defs/SyncDirection"
+        },
+        "downloaded": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "description": "本次运行耗时（毫秒）。",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failures": {
+          "description": "逐文件失败明细；只有执行阶段能给出。",
+          "items": {
+            "$ref": "#/$defs/SyncRunFailure"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "自增主键。",
+          "type": "integer"
+        },
+        "local_dir": {
+          "description": "运行时的本地目录快照。",
+          "type": "string"
+        },
+        "message": {
+          "description": "失败 / 部分失败的原因；成功时 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skipped": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "task_name": {
+          "description": "运行时的任务名（任务后来改名 / 删除，历史仍按当时的名字展示）。",
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/RunTrigger"
+        },
+        "uploaded": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "task_id",
+        "task_name",
+        "direction",
+        "local_dir",
+        "cloud_dir",
+        "trigger",
+        "status",
+        "at",
+        "duration_ms",
+        "uploaded",
+        "downloaded",
+        "deleted",
+        "failed",
+        "skipped",
+        "failures",
+        "message"
+      ],
+      "type": "object"
+    },
     "SyncRunSummary": {
       "description": "单次运行的结果摘要（`SyncRunSummary` 契约）。",
       "properties": {
@@ -2305,6 +2441,12 @@
       "method": "POST",
       "path": "/api/sync/tasks/update",
       "type": "SyncTaskViewResult"
+    },
+    {
+      "dir": "res",
+      "method": "GET",
+      "path": "/api/sync/tasks/{id}/runs",
+      "type": "SyncRunList"
     },
     {
       "dir": "res",

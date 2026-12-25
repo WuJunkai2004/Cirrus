@@ -138,6 +138,53 @@ pub struct SyncRunSummary {
     pub skipped: u64,
 }
 
+/// 单条同步运行失败明细（执行阶段按文件记录）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SyncRunFailure {
+    /// 相对于同步根目录的路径。
+    pub path: String,
+    /// 失败原因。
+    pub error: String,
+    /// 已发生的重试次数。
+    pub retries: u32,
+}
+
+/// 一次同步任务运行的历史记录（`GET /api/sync/tasks/{id}/runs`）。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct SyncRunRecord {
+    /// 自增主键。
+    pub id: i64,
+    pub task_id: String,
+    /// 运行时的任务名（任务后来改名 / 删除，历史仍按当时的名字展示）。
+    pub task_name: String,
+    pub direction: SyncDirection,
+    /// 运行时的本地目录快照。
+    pub local_dir: String,
+    /// 运行时的云端目录快照。
+    pub cloud_dir: String,
+    pub trigger: RunTrigger,
+    pub status: RunStatus,
+    /// 运行结束时刻（本地时区 ISO 8601，秒精度）。
+    pub at: String,
+    /// 本次运行耗时（毫秒）。
+    pub duration_ms: u64,
+    /// 失败 / 部分失败的原因；成功时 null。
+    pub message: Option<String>,
+    pub uploaded: u64,
+    pub downloaded: u64,
+    pub deleted: u64,
+    pub failed: u64,
+    pub skipped: u64,
+    /// 逐文件失败明细；只有执行阶段能给出。
+    pub failures: Vec<SyncRunFailure>,
+}
+
+/// `GET /api/sync/tasks/{id}/runs` 的响应：该任务最近若干次运行（新 → 旧）。
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct SyncRunList {
+    pub runs: Vec<SyncRunRecord>,
+}
+
 /// 任务视图（`GET /api/sync/tasks`、`POST /api/sync/tasks`、`PUT /api/sync/tasks/{id}`
 /// 响应里 `task` 字段的形态）：定义字段平铺 + 运行态字段。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]

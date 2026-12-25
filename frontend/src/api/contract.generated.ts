@@ -744,6 +744,78 @@ export interface SyncPlanRequest {
 }
 
 /**
+ * 单条同步运行失败明细（执行阶段按文件记录）。
+ */
+export interface SyncRunFailure {
+  /**
+   * 失败原因。
+   */
+  error: string
+  /**
+   * 相对于同步根目录的路径。
+   */
+  path: string
+  /**
+   * 已发生的重试次数。
+   */
+  retries: number
+}
+
+/**
+ * `GET /api/sync/tasks/{id}/runs` 的响应：该任务最近若干次运行（新 → 旧）。
+ */
+export interface SyncRunList {
+  runs: SyncRunRecord[]
+}
+
+/**
+ * 一次同步任务运行的历史记录（`GET /api/sync/tasks/{id}/runs`）。
+ */
+export interface SyncRunRecord {
+  /**
+   * 运行结束时刻（本地时区 ISO 8601，秒精度）。
+   */
+  at: string
+  /**
+   * 运行时的云端目录快照。
+   */
+  cloud_dir: string
+  deleted: number
+  direction: SyncDirection
+  downloaded: number
+  /**
+   * 本次运行耗时（毫秒）。
+   */
+  duration_ms: number
+  failed: number
+  /**
+   * 逐文件失败明细；只有执行阶段能给出。
+   */
+  failures: SyncRunFailure[]
+  /**
+   * 自增主键。
+   */
+  id: number
+  /**
+   * 运行时的本地目录快照。
+   */
+  local_dir: string
+  /**
+   * 失败 / 部分失败的原因；成功时 null。
+   */
+  message: string | null
+  skipped: number
+  status: RunStatus
+  task_id: string
+  /**
+   * 运行时的任务名（任务后来改名 / 删除，历史仍按当时的名字展示）。
+   */
+  task_name: string
+  trigger: RunTrigger
+  uploaded: number
+}
+
+/**
  * 单次运行的结果摘要（`SyncRunSummary` 契约）。
  */
 export interface SyncRunSummary {

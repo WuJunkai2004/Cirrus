@@ -9,6 +9,7 @@ import {
   CloudUpload,
   Eye,
   HardDrive,
+  History,
   Info,
   Pencil,
   Play,
@@ -21,7 +22,7 @@ import { useTransferStore, type TransferTaskView } from '../../stores/transfer'
 import { formatBytes, formatShortTime, percent } from '../../utils/format'
 
 const props = defineProps<{ task: SyncTaskView; busy?: boolean }>()
-const emit = defineEmits<{ run: []; preview: []; edit: []; remove: [] }>()
+const emit = defineEmits<{ run: []; preview: []; history: []; edit: []; remove: [] }>()
 
 const transfer = useTransferStore()
 const syncTasks = useSyncTasksStore()
@@ -85,6 +86,14 @@ function runStatusClass(status: SyncRunSummary['status']): string {
           @click="emit('preview')"
         >
           <Eye :size="14" />
+        </button>
+        <button
+          class="icon-btn h-7 w-7 disabled:pointer-events-none disabled:opacity-40"
+          title="运行历史"
+          :disabled="busy"
+          @click="emit('history')"
+        >
+          <History :size="14" />
         </button>
         <button
           class="icon-btn h-7 w-7 disabled:pointer-events-none disabled:opacity-40"

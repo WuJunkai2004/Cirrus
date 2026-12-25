@@ -318,6 +318,10 @@ routes! {
             req: crate::schema::sync_tasks::SyncTaskDef,
             res: crate::schema::sync_tasks::SyncTaskViewResult;
     }
+    "/api/sync/tasks/{id}/runs" {
+        GET => sync_tasks::runs, access: Owner,
+            res: crate::schema::sync_tasks::SyncRunList;
+    }
     "/api/sync/tasks/update" {
         POST => sync_tasks::update, access: Owner,
             req: crate::schema::sync_tasks::SyncTaskUpdateRequest,

@@ -9,14 +9,18 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
-use cloud139::sync::{SyncAction, SyncEndpoint, SyncOptions, SyncOutcome, SyncPlan, SyncRequest};
+use cloud139::sync::{
+    SyncAction, SyncEndpoint, SyncOptions, SyncOutcome, SyncPlan, SyncPlanOptions, SyncRequest,
+};
 use uuid::Uuid;
 
 use crate::core::error::{ApiError, ApiResult};
 use crate::core::state::AppState;
 use crate::core::transfer::{Transfer, TransferKind, TransferStatus};
 use crate::schema::sync::SyncPlanAction;
+use crate::schema::sync_tasks::{SyncRunFailure, SyncRunRecord};
 use crate::service::sync::StoredSyncPlan;
 use crate::utils;
 
@@ -184,6 +188,7 @@ async fn run_body(
 ) {
     transfer.set_status(TransferStatus::Running, None);
     state.emit_transfer(&transfer, true);
+    let started = Instant::now();
 
     let manual = trigger == RunTrigger::Manual;
     let delete_requested = match &premade {
@@ -211,9 +216,11 @@ async fn run_body(
             finish(
                 &state,
                 task_id,
+                &def,
                 &transfer,
                 trigger,
                 RunResult::skipped(&message),
+                started,
             );
             return;
         }
@@ -221,9 +228,11 @@ async fn run_body(
             finish(
                 &state,
                 task_id,
+                &def,
                 &transfer,
                 trigger,
                 RunResult::failed(message),
+                started,
             );
             return;
         }
@@ -239,9 +248,11 @@ async fn run_body(
                 finish(
                     &state,
                     task_id,
+                    &def,
                     &transfer,
                     trigger,
                     RunResult::failed(e.message),
+                    started,
                 );
                 return;
             }
@@ -274,12 +285,29 @@ async fn run_body(
         Ok(outcome) => {
             // failed 计数从 SyncOutcome 取（Summary.failed 或 Report.failures.len()）。
             let failed = u64::try_from(outcome.failed()).unwrap_or(u64::MAX);
+            // 带路径明细的计划（任务运行统一用 `with_path_details`）会返回 Report，
+            // 失败文件逐条落库，历史里才能看到「哪个文件、重试了几次、什么错误」。
+            let failures = outcome
+                .as_report()
+                .map(|report| {
+                    report
+                        .failures
+                        .iter()
+                        .map(|failure| SyncRunFailure {
+                            path: failure.path.clone(),
+                            error: failure.error.clone(),
+                            retries: failure.retries,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             if failed > 0 {
                 RunResult {
                     status: RunStatus::Partial,
                     message: Some(format!("同步完成，但有 {failed} 项失败")),
                     counts,
                     failed,
+                    failures,
                 }
             } else {
                 RunResult {
@@ -287,11 +315,12 @@ async fn run_body(
                     message: None,
                     counts,
                     failed: 0,
+                    failures,
                 }
             }
         }
     };
-    finish(&state, task_id, &transfer, trigger, result);
+    finish(&state, task_id, &def, &transfer, trigger, result, started);
 }
 
 /// 一次运行收尾所需的结果描述。
@@ -300,6 +329,7 @@ struct RunResult {
     message: Option<String>,
     counts: ActionCounts,
     failed: u64,
+    failures: Vec<SyncRunFailure>,
 }
 
 impl RunResult {
@@ -309,6 +339,7 @@ impl RunResult {
             message: Some(message.into()),
             counts: ActionCounts::default(),
             failed: 0,
+            failures: Vec::new(),
         }
     }
 
@@ -318,6 +349,7 @@ impl RunResult {
             message: Some(message),
             counts: ActionCounts::default(),
             failed: 0,
+            failures: Vec::new(),
         }
     }
 }
@@ -349,13 +381,15 @@ impl ActionCounts {
     }
 }
 
-/// 收尾：置传输任务终态、写回 last_run / last_error 并落盘。
+/// 收尾：置传输任务终态、写回 last_run / last_error、写入运行历史并落盘。
 fn finish(
     state: &Arc<AppState>,
     task_id: Uuid,
+    def: &SyncTaskDef,
     transfer: &Arc<Transfer>,
     trigger: RunTrigger,
     result: RunResult,
+    started: Instant,
 ) {
     let rt = store::runtime();
     // last_error：成功清空；partial / failed 记原因；skipped 不算失败，保持原状。
@@ -366,17 +400,43 @@ fn finish(
             .and_then(|rt| rt.get_task(task_id))
             .and_then(|t| t.last_error),
     };
+    let at = model::now_iso();
     let summary = SyncRunSummary {
-        at: model::now_iso(),
+        at: at.clone(),
         trigger,
         status: result.status,
-        message: result.message,
+        message: result.message.clone(),
         uploaded: result.counts.uploaded,
         downloaded: result.counts.downloaded,
         deleted: result.counts.deleted,
         failed: result.failed,
         skipped: result.counts.skipped,
     };
+    // 运行历史落 SQLite：TOML 只保留最近一次结果，这里保留完整历史与失败明细。
+    if let Some(db) = &state.db {
+        let record = SyncRunRecord {
+            id: 0,
+            task_id: task_id.to_string(),
+            task_name: def.name.clone(),
+            direction: def.direction,
+            local_dir: def.local_dir.clone(),
+            cloud_dir: def.cloud_dir.clone(),
+            trigger,
+            status: result.status,
+            at: at.clone(),
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            message: result.message.clone(),
+            uploaded: result.counts.uploaded,
+            downloaded: result.counts.downloaded,
+            deleted: result.counts.deleted,
+            failed: result.failed,
+            skipped: result.counts.skipped,
+            failures: result.failures.clone(),
+        };
+        if let Err(e) = db.insert_sync_run(&record) {
+            tracing::warn!("写入同步运行历史失败：{e}");
+        }
+    }
     // skipped / partial / failed 在传输任务上统一表现为 failed + 原因（与一次性同步一致）。
     let transfer_result = match result.status {
         RunStatus::Ok => Ok(()),
@@ -420,7 +480,9 @@ async fn generate_plan(
     def: &SyncTaskDef,
     delete: bool,
 ) -> Result<SyncPlan, ApiError> {
-    ensure_cloud_target(state, def).await?;
+    ensure_cloud_target(state, def)
+        .await
+        .map_err(|e| e.context("准备云端目标目录"))?;
     let client = state.client().await?;
     let request = build_request(def, delete)?;
     // 库 future 的 Send 推断受 rustc #102472 影响，经阻塞线程桥接（与 api/sync.rs 一致）。
@@ -428,12 +490,17 @@ async fn generate_plan(
     let cloud_dir = def.cloud_dir.clone();
     let plan: SyncPlan = state
         .blocking(move || {
-            tokio::runtime::Handle::current().block_on(client.personal().plan_sync(request))
+            tokio::runtime::Handle::current().block_on(
+                client
+                    .personal()
+                    .plan_sync_with_options(request, SyncPlanOptions::with_path_details()),
+            )
         })
         .await?
         .map_err(ApiError::from)
         // 下载方向的来源目录不存在时，库只报「文件不存在」；换成指明目录的说法。
-        .map_err(|e| missing_cloud_dir(e, &cloud_dir))?;
+        .map_err(|e| missing_cloud_dir(e, &cloud_dir))
+        .map_err(|e| e.context("生成同步计划"))?;
     Ok(plan)
 }
 
@@ -481,7 +548,8 @@ async fn execute_core(
     let outcome = plan
         .execute_with_progress(Some(&make))
         .await
-        .map_err(ApiError::from)?;
+        .map_err(ApiError::from)
+        .map_err(|e| e.context("执行同步"))?;
     state.list_cache.clear();
     Ok(outcome)
 }

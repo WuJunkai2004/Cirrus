@@ -11,14 +11,14 @@
   - `src/api/` — 薄 HTTP 入口（controller）：提取参数 → 调 `service` → 包 `Json`；`api/mod.rs::router` 只做组装（挂 `/dav`、`fallback`、中间件、`service::sync_tasks::init`，**只在启动时调用一次**），**`/api` 路由在 `api/routes.rs`**。
   - `src/service/` — 业务逻辑（入参校验、`Session::check_path`、目录缓存失效、列表墓碑、DTO 映射）；**不依赖 axum**（文件 / SSE / multipart 这类端点的产物本身就是响应，例外地返回响应描述 / 流 / `Response`），经 `AppState` 访问云端。
   - `src/repository/` — 数据访问（cloud139 调用 + `state.blocking` 桥接 + 本地文件 I/O）；按域可选：内存注册表的 `transfers`、流式不可拆的 `downloads` / `upload` 由 service 直接经 `AppState` 访问，不单设 repository。
-  - `src/core/` — 应用核心基础设施：`state`（AppState）/ `config`（设置与凭据）/ `error`（ApiError）/ `transfer`（传输任务注册表与快照）。
+  - `src/core/` — 应用核心基础设施：`state`（AppState）/ `config`（设置与凭据）/ `error`（ApiError）/ `transfer`（传输任务注册表与快照）/ `db`（SQLite 状态库 `<config_dir>/cirrus.db`，同步运行历史）。
   - `src/security/` — 安全边界：`guard`（来源分类 + 路由访问级别）/ `remote`（远程访问闸门 / 会话认证）。
   - **路由单一来源 `api/routes.rs`** — 一处 `routes!` 声明同时生成三样：① axum 路由注册（`routes::build`）② `guard::required_access` 的访问级别查表（`routes::lookup`，支持 `{id}` 路径模板、GET 认 HEAD、未知路由 fail-closed → `Owner`）③ 接口契约的路由 → 类型登记（`routes::collect_contract`，仅测试编译）。**加 / 改路由只改这一处**，三处自动一致。
   - 桌面集成（托盘 / 单实例 / 打开窗口 / 开机自启）：`desktop/`（`mod.rs` 统一门面 + 平台实现）。`build.rs` 把 `assets/cirrus.ico` 连同版本信息嵌进 exe（仅 Windows；rc 脚本引号串里反斜杠是转义符，路径写双反斜杠）；托盘图标 `assets/tray-icon.png`。
-  - 同步任务：`api/sync_tasks.rs`（薄入口）+ `service/sync_tasks/`（model / store / run / schedule / watcher 业务分层）+ `schema/sync_tasks.rs`（DTO）。
+  - 同步任务：`api/sync_tasks.rs`（薄入口）+ `service/sync_tasks/`（model / store / run / schedule / watcher 业务分层）+ `schema/sync_tasks.rs`（DTO）。任务定义在 `<config_dir>/sync-tasks.toml`；每次运行（含 skipped / partial / failed 与逐文件失败明细）落 SQLite `<config_dir>/cirrus.db` 的 `sync_runs` 表，`GET /api/sync/tasks/{id}/runs` 查历史。
   - 各域：`api/<域>.rs` 是薄入口，业务在 `service/<域>.rs`；`files` / `recycle` / `gallery` / `media` 另有 `repository/<域>.rs`。选择器 / 下载（浏览器保存的流式下发 `utils/zip_stream.rs` + 下载落盘）/ 图片时间线 / 回收站 / 系统信息等均在对应 service 中。
   - 远程访问闸门 `security/remote.rs` + `service/remote.rs`（决定主服务监听回环还是 `0.0.0.0`、按来源重置或认证会话）；账号 `service/accounts.rs`（全局账号 `[[accounts]]` 的增删改）；WebDAV `webdav/` + `service/webdav.rs`（挂在主服务的 `/dav`，没有独立监听）。设置页对应的三张卡：账号（账号列表 + 权限）、WebDAV（只剩服务开关）、「远程访问」。
-- `test/` — Rust 测试源码，**镜像 `src/` 的目录结构**（`src/service/upload.rs` 的测试在 `test/service/upload.rs`）。测试模块经源文件末尾的 `#[cfg(test)] #[path = "..."] mod tests;` 引入，`src/` 里不写测试实现；`test/support.rs` 放跨模块共用的测试辅助（账号会话、时间解析）。`cargo test` 仍是同一个 bin 测试目标，从 380 个测试起算增长。
+- `test/` — Rust 测试源码，**镜像 `src/` 的目录结构**（`src/service/upload.rs` 的测试在 `test/service/upload.rs`）。测试模块经源文件末尾的 `#[cfg(test)] #[path = "..."] mod tests;` 引入，`src/` 里不写测试实现；`test/support.rs` 放跨模块共用的测试辅助（账号会话、时间解析）。`cargo test` 仍是同一个 bin 测试目标，当前 383 个测试。
 - `vendor/cloud139/` — 139 客户端库，**submodule**：指向 fork [`WuJunkai2004/cloud139`](https://github.com/WuJunkai2004/cloud139) 的 `cirrus` 分支（`.gitmodules` 记了 `branch = cirrus`）。上游是 monorepo，库在它的 `packages/lib`（依赖路径 `vendor/cloud139/packages/lib`）。克隆要 `--recurse-submodules`；已有的检出、新建的 worktree 跑 `git submodule update --init`。**维护机制——上游是唯一的事实来源，我们只在其上加功能提交**：
   - fork 的 `main` 恒等于上游 `main`：只快进同步（`gh repo sync WuJunkai2004/cloud139`），从不合并。
   - `cirrus` = 上游最新 + 我们的功能提交，**一个功能一个提交**；每个功能另有一支主题分支（`feat/…` / `fix/…` / `test/…`）= 上游最新 + 那一个提交，专门用来给上游提 PR。
