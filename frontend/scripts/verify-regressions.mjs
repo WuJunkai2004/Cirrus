@@ -3074,8 +3074,8 @@ async function accountsSection(browser, check, errors) {
     const bob = `wdtest-b-${suffix}`
     const prefix = 'wdtest-'
 
-    // 权限胶囊：组名 + 文案，勾选 = 胶囊按钮里有对勾 svg（title 是探针的定位锚点）
-    const CAPS = ['读 WebDAV', '写 WebDAV', '访问网页', '网页上传', '网页删除']
+    // 权限胶囊（四级：读/写/覆盖改/删除），勾选 = 胶囊按钮里有对勾 svg；用 data-perm 定位
+    const CAPS = ['read', 'write', 'overwrite', 'delete']
 
     // 记录打到 /api/system/accounts 的请求（即存断言用），其余放行
     const accountRequests = [] // { method, id, body }
@@ -3145,7 +3145,7 @@ async function accountsSection(browser, check, errors) {
                 // 行容器 = 所属的 [data-settings-row]：名字与胶囊分处两个兄弟 div，
                 // span 的 closest('div') 只罩住名字 / 编辑 / 删除那一层
                 const row = s.closest('[data-settings-row]')
-                const capBtn = (t) => [...row.querySelectorAll('button')].find((b) => b.title === t)
+                const capBtn = (t) => [...row.querySelectorAll('button[data-perm]')].find((b) => b.dataset.perm === t)
                 const caps = {}
                 for (const t of capTitles) caps[t] = capBtn(t) ? !!capBtn(t).querySelector('svg') : null
                 return {
@@ -3226,7 +3226,7 @@ async function accountsSection(browser, check, errors) {
         if (f.password !== null) set(m.querySelector('input[type="password"]'), f.password)
         if (f.root !== null) set(texts[1], f.root)
         for (const [title, want] of Object.entries(f.perms ?? {})) {
-          const btn = [...m.querySelectorAll('button')].find((b) => b.title === title)
+          const btn = [...m.querySelectorAll('button[data-perm]')].find((b) => b.dataset.perm === title)
           if (!btn) throw new Error(`找不到权限胶囊：${title}`)
           if (!!btn.querySelector('svg') !== want) {
             btn.click()
@@ -3243,7 +3243,7 @@ async function accountsSection(browser, check, errors) {
         const m = modals[modals.length - 1]
         const out = {}
         for (const t of capTitles) {
-          const btn = [...(m?.querySelectorAll('button') ?? [])].find((b) => b.title === t)
+          const btn = [...(m?.querySelectorAll('button[data-perm]') ?? [])].find((b) => b.dataset.perm === t)
           out[t] = btn ? !!btn.querySelector('svg') : null
         }
         return out
@@ -3274,7 +3274,9 @@ async function accountsSection(browser, check, errors) {
           const dav = document.querySelector('[data-settings-group="dav-users"]')
           const span = dav ? [...dav.querySelectorAll('span.font-mono')].find((s) => s.textContent.trim() === n) : null
           const btn = span
-            ? [...span.closest('[data-settings-row]').querySelectorAll('button')].find((b) => b.title === t)
+            ? [...span.closest('[data-settings-row]').querySelectorAll('button[data-perm]')].find(
+                (b) => b.dataset.perm === t
+              )
             : null
           if (!btn) return false
           btn.click()
@@ -3305,7 +3307,11 @@ async function accountsSection(browser, check, errors) {
           const st = await fetch('/api/system/accounts').then((r) => r.json())
           const ids = (st.accounts ?? []).filter((a) => a.name.startsWith(p)).map((a) => a.id)
           for (const id of ids) {
-            await fetch(`/api/system/accounts/${id}`, { method: 'DELETE' })
+            await fetch('/api/system/accounts/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id }),
+            })
           }
           return ids.length
         } catch {
@@ -3354,7 +3360,7 @@ async function accountsSection(browser, check, errors) {
       )
       hit('W2b 账号列表与弹窗都没有「管理」胶囊（兼容别名不展示）', manageCaps === 0, String(manageCaps))
 
-      // 添加：名称 / 密码 / 手输根文件夹 / 只带「读 WebDAV」的权限
+      // 添加：名称 / 密码 / 手输根文件夹 / 只带「读」的权限
       await openAdd()
       s = await waitFor(snap, (x) => x.titles.includes('添加账号'), '添加对话框打开')
       hit('W3 点「添加账号」弹出对话框', s.titles.length === 1, JSON.stringify(s.titles))
@@ -3362,7 +3368,7 @@ async function accountsSection(browser, check, errors) {
         name: alice,
         password: 'pw-123456',
         root: '/相册/测试',
-        perms: { '读 WebDAV': true, '写 WebDAV': false, '访问网页': false, '网页上传': false, '网页删除': false },
+        perms: { read: true, write: false, overwrite: false, delete: false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === alice), '保存后列表出现该行')
@@ -3373,17 +3379,17 @@ async function accountsSection(browser, check, errors) {
         JSON.stringify(s.rows.map((r) => r.name))
       )
       hit(
-        'W4b 创建请求体：permissions 只带授予的「读 WebDAV」',
+        'W4b 创建请求体：permissions 只带授予的「读」',
         createdReq?.method === 'POST' &&
           createdReq?.body?.name === alice &&
-          JSON.stringify(createdReq?.body?.permissions) === JSON.stringify(['dav-read']),
+          JSON.stringify(createdReq?.body?.permissions) === JSON.stringify(['read']),
         JSON.stringify(createdReq?.body ?? null)
       )
       hit(
         'W5 行内容：根文件夹路径、读胶囊已授予而写胶囊未授予',
         s.cardText.includes('/相册/测试') &&
-          capsOfRow(s, alice)?.['读 WebDAV'] === true &&
-          capsOfRow(s, alice)?.['写 WebDAV'] === false,
+          capsOfRow(s, alice)?.['read'] === true &&
+          capsOfRow(s, alice)?.['write'] === false,
         JSON.stringify(capsOfRow(s, alice))
       )
 
@@ -3396,7 +3402,7 @@ async function accountsSection(browser, check, errors) {
         const texts = [...m.querySelectorAll('input[type="text"]')]
         const caps = {}
         for (const t of capTitles) {
-          const btn = [...m.querySelectorAll('button')].find((b) => b.title === t)
+          const btn = [...m.querySelectorAll('button[data-perm]')].find((b) => b.dataset.perm === t)
           caps[t] = btn ? !!btn.querySelector('svg') : null
         }
         return {
@@ -3411,7 +3417,7 @@ async function accountsSection(browser, check, errors) {
         s.titles.includes('编辑账号') &&
           prefill.name === alice &&
           prefill.root === '/相册/测试' &&
-          prefill.caps['读 WebDAV'] === true &&
+          prefill.caps['read'] === true &&
           prefill.check,
         JSON.stringify({ titles: s.titles, ...prefill })
       )
@@ -3435,32 +3441,37 @@ async function accountsSection(browser, check, errors) {
         JSON.stringify(s.titles)
       )
 
-      // 对话框里勾「网页删除」：隐含链 web-delete ⇒ web-upload ⇒ web，两颗前置自动带上
-      await fillModal({ name: null, password: null, root: null, perms: { '网页删除': true } })
+      // 对话框里勾「删除」：隐含链 删除 ⇒ 覆盖改 ⇒ 写 ⇒ 读，三个前置自动带上
+      await fillModal({ name: null, password: null, root: null, perms: { delete: true } })
       const dlgCaps = await modalCaps()
       hit(
-        'W9 对话框里勾「网页删除」：「网页上传」「访问网页」（隐含项）自动带上',
-        dlgCaps['网页删除'] === true && dlgCaps['网页上传'] === true && dlgCaps['访问网页'] === true,
+        'W9 对话框里勾「删除」：「覆盖改」「写」「读」（隐含项）自动带上',
+        dlgCaps['delete'] === true &&
+          dlgCaps['overwrite'] === true &&
+          dlgCaps['write'] === true &&
+          dlgCaps['read'] === true,
         JSON.stringify(dlgCaps)
       )
-      // 对话框里关「网页上传」：「网页删除」连带关掉，「访问网页」保持
-      await fillModal({ name: null, password: null, root: null, perms: { '网页上传': false } })
+      // 对话框里关「写」：「覆盖改」「删除」连带关掉，「读」保持
+      await fillModal({ name: null, password: null, root: null, perms: { write: false } })
       const dlgCapsOff = await modalCaps()
       hit(
-        'W9a 对话框里关「网页上传」：「网页删除」连带关、「访问网页」保持',
-        dlgCapsOff['网页删除'] === false && dlgCapsOff['网页上传'] === false && dlgCapsOff['访问网页'] === true,
+        'W9a 对话框里关「写」：「覆盖改」「删除」连带关、「读」保持',
+        dlgCapsOff['write'] === false &&
+          dlgCapsOff['overwrite'] === false &&
+          dlgCapsOff['delete'] === false &&
+          dlgCapsOff['read'] === true,
         JSON.stringify(dlgCapsOff)
       )
       await modalButton('保存')
-      s = await waitFor(snap, (x) => !x.titles.length && capsOfRow(x, alice)?.['访问网页'] === true, 'W9 保存后回填')
+      s = await waitFor(snap, (x) => !x.titles.length && capsOfRow(x, alice)?.['read'] === true, 'W9 保存后回填')
       const put9 = lastWrite()
       hit(
-        'W9b 保存的 PUT：permissions 是对话框的全量集合（隐含项「访问网页」随勾选带上），后端回填后界面一致',
-        put9?.method === 'PUT' &&
-          put9?.body?.permissions?.join() === 'dav-read,web' &&
-          capsOfRow(s, alice)?.['访问网页'] === true &&
-          capsOfRow(s, alice)?.['读 WebDAV'] === true &&
-          capsOfRow(s, alice)?.['网页删除'] === false,
+        'W9b 保存的更新：permissions 是对话框的全量集合（只剩「读」），后端回填后界面一致',
+        put9?.method === 'POST' &&
+          put9?.body?.permissions?.join() === 'read' &&
+          capsOfRow(s, alice)?.['read'] === true &&
+          capsOfRow(s, alice)?.['write'] === false,
         JSON.stringify({ put: put9?.body ?? null, caps: capsOfRow(s, alice) })
       )
 
@@ -3469,7 +3480,7 @@ async function accountsSection(browser, check, errors) {
       await openAdd()
       await waitFor(snap, (x) => x.titles.includes('添加账号'), '重开添加对话框')
       const variant = alice.toUpperCase()
-      await fillModal({ name: variant, password: 'pw-123456', root: '/', perms: { '读 WebDAV': true } })
+      await fillModal({ name: variant, password: 'pw-123456', root: '/', perms: { read: true } })
       await modalButton('保存')
       await page.waitForFunction(() => document.body.innerText.includes('用户名已存在'), { timeout: 5000 })
       s = await snap()
@@ -3481,7 +3492,7 @@ async function accountsSection(browser, check, errors) {
 
       // 负向二：密码为空被拒（前端不拦，POST 真的发出去、被后端 400 拒绝）
       const postsBefore11 = accountResponses.filter((r) => r.method === 'POST').length
-      await fillModal({ name: bob, password: '', root: '/文档', perms: { '读 WebDAV': true } })
+      await fillModal({ name: bob, password: '', root: '/文档', perms: { read: true } })
       await modalButton('保存')
       const post11 = await waitFor(
         () => accountResponses.filter((r) => r.method === 'POST'),
@@ -3516,130 +3527,90 @@ async function accountsSection(browser, check, errors) {
         name: bob,
         password: 'pw-654321',
         root: '/文档',
-        perms: { '读 WebDAV': true, '写 WebDAV': true, '访问网页': true, '网页上传': false, '网页删除': false },
+        perms: { read: true, write: true, overwrite: false, delete: false },
       })
       await modalButton('保存')
       s = await waitFor(snap, (x) => !x.titles.length && x.rows.some((r) => r.name === bob), '第二个账号出现')
       hit(
-        'W12 新建第二个账号（读+写+网页）成功',
+        'W12 新建第二个账号（读+写）成功',
         !s.titles.length && s.rows.length === rowsBefore + 1 && s.rows.some((r) => r.name === bob),
         JSON.stringify(s.rows.map((r) => r.name))
       )
 
-      // 行内点「网页上传」即存：PUT 带 web-upload，后端补齐后界面回填。
-      // 回填要等「请求落定」（busy 解除）：乐观更新是先行的，请求还在途时整行胶囊
-      // 处于禁用态——不看 busy 就连点下一颗会被吞掉（实测踩过）
-      await rowCapsule(bob, '网页上传')
+      // —— 行内即存的四级隐含链联动（每步等回填落定再点下一颗）——
+      await rowCapsule(bob, 'overwrite')
       s = await waitFor(
         snap,
-        (x) => capsOfRow(x, bob)?.['网页上传'] === true && busyOfRow(x, bob) === false,
-        '行内「网页上传」保存并回填'
+        (x) => capsOfRow(x, bob)?.['overwrite'] === true && busyOfRow(x, bob) === false,
+        '行内开「覆盖改」并回填'
       )
       const putB = lastWrite()
       hit(
-        'W12b 行内点「网页上传」即存：PUT 带 web-upload，回填后「访问网页」已勾',
-        putB?.method === 'PUT' &&
-          putB?.body?.permissions?.join() === 'dav-read,dav-write,web,web-upload' &&
-          capsOfRow(s, bob)?.['访问网页'] === true,
+        'W12b 行内点「覆盖改」即存：body 带 overwrite，回填后「写」仍勾',
+        putB?.method === 'POST' &&
+          putB?.body?.permissions?.join() === 'read,write,overwrite' &&
+          capsOfRow(s, bob)?.['write'] === true,
         JSON.stringify({ put: putB?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
-      // 行内关「读 WebDAV」：「写 WebDAV」连带关闭，网页权限保持
-      await rowCapsule(bob, '读 WebDAV')
+      await rowCapsule(bob, 'write')
       s = await waitFor(
         snap,
-        (x) => capsOfRow(x, bob)?.['读 WebDAV'] === false && busyOfRow(x, bob) === false,
-        '行内取消「读 WebDAV」并回填'
+        (x) => capsOfRow(x, bob)?.['write'] === false && busyOfRow(x, bob) === false,
+        '行内关「写」并回填'
       )
       const putC = lastWrite()
       hit(
-        'W12c 行内关「读 WebDAV」：「写 WebDAV」连带关闭、网页权限保持，PUT 集合正确',
-        putC?.body?.permissions?.join() === 'web,web-upload' &&
-          capsOfRow(s, bob)?.['写 WebDAV'] === false &&
-          capsOfRow(s, bob)?.['访问网页'] === true &&
-          capsOfRow(s, bob)?.['网页上传'] === true,
+        'W12c 行内关「写」：「覆盖改」连带关、「读」保持，body 只剩 read',
+        putC?.body?.permissions?.join() === 'read' &&
+          capsOfRow(s, bob)?.['overwrite'] === false &&
+          capsOfRow(s, bob)?.['read'] === true,
         JSON.stringify({ put: putC?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
-      // —— 新的删除维度联动（行内即存，每步等回填落定再点下一颗）——
-      // 行内开「网页删除」：隐含项「网页上传」「访问网页」保持勾选，PUT 全集正确
-      await rowCapsule(bob, '网页删除')
+      await rowCapsule(bob, 'delete')
       s = await waitFor(
         snap,
-        (x) => capsOfRow(x, bob)?.['网页删除'] === true && busyOfRow(x, bob) === false,
-        '行内开「网页删除」并回填'
+        (x) => capsOfRow(x, bob)?.['delete'] === true && busyOfRow(x, bob) === false,
+        '行内开「删除」并回填'
       )
       const putD = lastWrite()
       hit(
-        'W12d 行内开「网页删除」：上传与访问保持勾选，PUT 集合正确',
-        putD?.method === 'PUT' &&
-          putD?.body?.permissions?.join() === 'web,web-upload,web-delete' &&
-          capsOfRow(s, bob)?.['网页上传'] === true &&
-          capsOfRow(s, bob)?.['访问网页'] === true,
+        'W12d 行内开「删除」：写与覆盖改保持勾选，body 全集',
+        putD?.method === 'POST' &&
+          putD?.body?.permissions?.join() === 'read,write,overwrite,delete' &&
+          capsOfRow(s, bob)?.['overwrite'] === true &&
+          capsOfRow(s, bob)?.['write'] === true,
         JSON.stringify({ put: putD?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
-      // 行内关「网页上传」：「网页删除」连带关闭，「访问网页」保持
-      await rowCapsule(bob, '网页上传')
+      await rowCapsule(bob, 'write')
       s = await waitFor(
         snap,
-        (x) => capsOfRow(x, bob)?.['网页上传'] === false && busyOfRow(x, bob) === false,
-        '行内关「网页上传」并回填'
+        (x) => capsOfRow(x, bob)?.['write'] === false && busyOfRow(x, bob) === false,
+        '行内再关「写」并回填'
       )
       const putE = lastWrite()
       hit(
-        'W12e 行内关「网页上传」：「网页删除」连带关、「访问网页」保持，PUT 集合正确',
-        putE?.body?.permissions?.join() === 'web' &&
-          capsOfRow(s, bob)?.['网页删除'] === false &&
-          capsOfRow(s, bob)?.['访问网页'] === true,
+        'W12e 行内关「写」：「覆盖改」「删除」连带关、「读」保持，body 只剩 read',
+        putE?.body?.permissions?.join() === 'read' &&
+          capsOfRow(s, bob)?.['delete'] === false &&
+          capsOfRow(s, bob)?.['overwrite'] === false &&
+          capsOfRow(s, bob)?.['read'] === true,
         JSON.stringify({ put: putE?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
-      // 行内开「读 WebDAV」（补回 WebDAV 权限，后面关「访问网页」时集合才不会变空被 400）
-      await rowCapsule(bob, '读 WebDAV')
+      await rowCapsule(bob, 'write')
       s = await waitFor(
         snap,
-        (x) => capsOfRow(x, bob)?.['读 WebDAV'] === true && busyOfRow(x, bob) === false,
-        '行内开「读 WebDAV」并回填'
+        (x) => capsOfRow(x, bob)?.['write'] === true && busyOfRow(x, bob) === false,
+        '行内开「写」并回填'
       )
       const putF = lastWrite()
       hit(
-        'W12f 行内开「读 WebDAV」：写不隐含带上，PUT 集合正确',
-        putF?.body?.permissions?.join() === 'dav-read,web',
+        'W12f 行内开「写」：body = read,write',
+        putF?.body?.permissions?.join() === 'read,write',
         JSON.stringify({ put: putF?.body ?? null })
-      )
-
-      // 行内开「网页上传」（为「关访问」铺：上传 / 删除都要在，才能观测连带关）
-      await rowCapsule(bob, '网页上传')
-      s = await waitFor(
-        snap,
-        (x) => capsOfRow(x, bob)?.['网页上传'] === true && busyOfRow(x, bob) === false,
-        '行内开「网页上传」并回填'
-      )
-
-      // 行内开「网页删除」
-      await rowCapsule(bob, '网页删除')
-      s = await waitFor(
-        snap,
-        (x) => capsOfRow(x, bob)?.['网页删除'] === true && busyOfRow(x, bob) === false,
-        '行内再开「网页删除」并回填'
-      )
-
-      // 行内关「访问网页」：上传、删除连带关闭（网页组整组清空），WebDAV 权限保持
-      await rowCapsule(bob, '访问网页')
-      s = await waitFor(
-        snap,
-        (x) => capsOfRow(x, bob)?.['访问网页'] === false && busyOfRow(x, bob) === false,
-        '行内关「访问网页」并回填'
-      )
-      const putG = lastWrite()
-      hit(
-        'W12g 行内关「访问网页」：上传与删除连带关、WebDAV 权限保持，PUT 集合正确',
-        putG?.body?.permissions?.join() === 'dav-read' &&
-          capsOfRow(s, bob)?.['网页上传'] === false &&
-          capsOfRow(s, bob)?.['网页删除'] === false &&
-          capsOfRow(s, bob)?.['读 WebDAV'] === true,
-        JSON.stringify({ put: putG?.body ?? null, caps: capsOfRow(s, bob) })
       )
 
       await rowButton(bob, '删除')
@@ -3685,9 +3656,8 @@ async function accountsSection(browser, check, errors) {
     }
 
     // 接口级护栏（跑在 mock 的内存态上；400 的控制台噪音已由 ignore4xx 过滤）。
-    // 「没有 WebDAV 账号时开启被拒」「开启时删最后一个 WebDAV 账号被拒」两条；会把全部
-    // 账号的 WebDAV 权限临时撤掉并开关服务，finally 里恢复进入本节时的账号权限与 enabled，
-    // 再按前缀把测试账号删干净。
+    // 四级统一后「没有 WebDAV 账号」不可经接口制造（凡有任一权限即可登 WebDAV、且接口不允许空权限），
+    // 改为断言这几条不变量本身：权限按契约顺序输出；空权限账号被拒；有账号时可开启。
     let webdav0 = null
     let accounts0 = null
     try {
@@ -3710,95 +3680,71 @@ async function accountsSection(browser, check, errors) {
         JSON.stringify({ webdavKeys: snapshot.webdavKeys, n: snapshot.accounts.length })
       )
 
-      // 撤掉全部账号的 WebDAV 权限（含权限全有的种子账号）→ 开启被拒
-      const stripped = await page.evaluate(async (list) => {
-        const out = []
-        for (const a of list) {
-          const res = await fetch(`/api/system/accounts/${a.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ permissions: ['web'] }),
-          })
-          out.push(res.status)
-        }
-        return out
-      }, accounts0)
-      const put0 = await page.evaluate(async () => {
-        const res = await fetch('/api/system/webdav', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: true }),
-        })
-        return { status: res.status, body: await res.json().catch(() => null) }
-      })
-      const after0 = await page.evaluate(() => fetch('/api/system/webdav').then((r) => r.json()))
-      hit(
-        'W19 全部账号都没有 WebDAV 权限时开启被拒：回 400、服务保持关闭、响应只有 enabled',
-        stripped.every((s) => s === 200) &&
-          put0.status === 400 &&
-          put0.body?.message === '开启服务需要先添加 WebDAV 账号' &&
-          after0.enabled === false &&
-          Object.keys(after0).sort().join() === 'enabled',
-        `${put0.status} ${put0.body?.message ?? ''} | enabled=${after0.enabled} keys=${JSON.stringify(Object.keys(after0))}`
-      )
-
-      // 建一个 WebDAV 账号 → 开启成功（响应形状只有 enabled）→ 删最后一个 WebDAV 账号被拒且账号仍在
       const guard = `wdtest-g-${suffix}`
       const made = await page.evaluate(async (u) => {
         const res = await fetch('/api/system/accounts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: u, password: 'pw-31337', root: '/', permissions: ['dav-read', 'dav-write'] }),
+          body: JSON.stringify({
+            name: u,
+            password: 'pw-31337',
+            root: '/',
+            permissions: ['read', 'write', 'overwrite', 'delete'],
+          }),
         })
         return { status: res.status, body: await res.json().catch(() => null) }
       }, guard)
       if (made.status !== 200 || !made.body?.id) throw new Error(`建测试账号失败：${JSON.stringify(made)}`)
       hit(
-        'W20a 账号响应形状：permissions 按契约顺序输出（隐含项已补齐）',
-        JSON.stringify(made.body.permissions) === JSON.stringify(['dav-read', 'dav-write']),
+        'W20a 账号响应形状：permissions 按契约顺序输出（四级）',
+        JSON.stringify(made.body.permissions) === JSON.stringify(['read', 'write', 'overwrite', 'delete']),
         JSON.stringify(made.body)
       )
+
       const on = await page.evaluate(async () => {
         const res = await fetch('/api/system/webdav', {
-          method: 'PUT',
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled: true }),
         })
         return { status: res.status, body: await res.json().catch(() => null) }
       })
       hit(
-        'W20 有 WebDAV 账号时开启成功：enabled=true、响应只有 enabled 字段',
+        'W20 有账号时开启成功：enabled=true、响应只有 enabled 字段',
         on.status === 200 && on.body?.enabled === true && Object.keys(on.body).sort().join() === 'enabled',
         JSON.stringify(on.body)
       )
-      const del = await page.evaluate(async (id) => {
-        const res = await fetch(`/api/system/accounts/${id}`, { method: 'DELETE' })
+
+      const empty = await page.evaluate(async () => {
+        const res = await fetch('/api/system/accounts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: `wdtest-e-${Math.random().toString(36).slice(2, 8)}`,
+            password: 'pw',
+            root: '/',
+            permissions: [],
+          }),
+        })
         return { status: res.status, body: await res.json().catch(() => null) }
-      }, made.body.id)
-      const afterDel = await page.evaluate(async (id) => {
-        const accs = await fetch('/api/system/accounts').then((r) => r.json())
-        return { n: (accs.accounts ?? []).length, still: (accs.accounts ?? []).some((a) => a.id === id) }
-      }, made.body.id)
+      })
       hit(
-        'W21 开启时删最后一个 WebDAV 账号被拒：回 400、账号仍在',
-        del.status === 400 &&
-          del.body?.message === 'WebDAV 开启时至少保留一个 WebDAV 账号' &&
-          afterDel.n === accounts0.length + 1 &&
-          afterDel.still,
-        `${del.status} ${del.body?.message ?? ''} | 剩 ${afterDel.n} 个`
+        'W21 不存在「无权限账号」：创建空权限账号被 400 拒绝',
+        empty.status === 400,
+        `${empty.status} ${empty.body?.message ?? ''}`
       )
     } catch (e) {
       hit('接口级护栏执行中断', false, String(e).slice(0, 300))
     } finally {
-      // 恢复顺序：先还原全部账号权限（种子回到 WebDAV 账号）→ 按前缀删测试账号 → 恢复 enabled
+      // 恢复顺序：还原全部账号权限 → 按前缀删测试账号 → 恢复 enabled
       if (accounts0) {
         await page
           .evaluate(async (list) => {
             for (const a of list) {
-              await fetch(`/api/system/accounts/${a.id}`, {
-                method: 'PUT',
+              await fetch('/api/system/accounts/update', {
+                method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ permissions: a.permissions }),
+                body: JSON.stringify({ id: a.id, permissions: a.permissions }),
               }).catch(() => {})
             }
           }, accounts0)
@@ -3809,7 +3755,7 @@ async function accountsSection(browser, check, errors) {
         await page
           .evaluate(async (enabled) => {
             await fetch('/api/system/webdav', {
-              method: 'PUT',
+              method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ enabled }),
             })

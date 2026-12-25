@@ -59,6 +59,7 @@ function toggle(p: Permission) {
       v-for="p in PERMISSIONS"
       :key="p"
       type="button"
+      :data-perm="p"
       class="flex items-center gap-0.5 rounded-full px-2 py-0.5 text-xs transition-colors duration-150 disabled:cursor-default disabled:opacity-60"
       :class="
         modelValue.includes(p) ? 'bg-primary/15 text-primary' : 'bg-base-content/8 text-faint hover:bg-base-content/12'
