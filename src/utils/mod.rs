@@ -198,15 +198,38 @@ pub fn parse_uuid(value: &str) -> ApiResult<uuid::Uuid> {
 /// 确保云端目录存在（根目录跳过；mkdir_all 幂等）。
 ///
 /// 参数取 owned 值，便于在 `tokio::spawn` 的任务体中跨 await 调用。
+///
+/// 库的 `mkdir_all` 内部用的是 `ListingRetry::None`（其他目录列表请求会重试，
+/// 它不会）。启动首跑的同步任务会在「代理 / VPN 还没就绪」时撞上
+/// `error sending request`；这里对瞬时错误按 2/4/8/16 秒重试，`mkdir_all`
+/// 幂等，重放安全。
 pub async fn ensure_remote_dir(
     client: Arc<cloud139::Cloud139>,
     dir: String,
 ) -> Result<(), cloud139::ClientError> {
+    const RETRIES: u32 = 4;
+    const BACKOFF_SECS: u64 = 2;
+
     let d = dir.trim().to_string();
     if d.is_empty() || d == "/" {
         return Ok(());
     }
-    client.personal().mkdir_all(&d).await.map(|_| ())
+    let mut attempt = 0u32;
+    loop {
+        match client.personal().mkdir_all(&d).await {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < RETRIES && error.is_transient() => {
+                let delay = std::time::Duration::from_secs(BACKOFF_SECS << attempt);
+                tracing::warn!(
+                    "确保云端目录 {d} 失败，{} 秒后重试：{error}",
+                    delay.as_secs()
+                );
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// 把库解析出的云端时间格式化为对外契约的 `YYYY-MM-DD HH:MM:SS` 字符串，
