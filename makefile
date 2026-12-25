@@ -22,7 +22,7 @@ else
 EXE :=
 endif
 
-.PHONY: help init webui frontend build debug release run dev dev-mock mock mock-probe \
+.PHONY: help init init-ci webui frontend build debug release run dev dev-mock mock mock-probe \
 	fmt fmt-check clippy test check check-types check-types-selftest tsc format format-check \
 	gen-api gen-api-check icons verify smoke clean distclean \
 	windows linux linux-musl macos release-all \
@@ -30,7 +30,8 @@ endif
 	package-windows package-linux package-linux-musl package-macos package
 
 help:
-	@echo "make init          submodules + frontend deps (first time)"
+	@echo "make init          submodules + frontend deps (npm install)"
+	@echo "make init-ci       submodules + frontend deps (npm ci, for CI)"
 	@echo "make build         debug binary -> target/debug/cirrus$(EXE)"
 	@echo "make release       release binary -> target/release/cirrus$(EXE)"
 	@echo "make run           run debug server (127.0.0.1:13900)"
@@ -65,6 +66,10 @@ help:
 init:
 	git submodule update --init --recursive
 	npm --prefix $(FRONTEND) install
+
+init-ci:
+	git submodule update --init --recursive
+	npm --prefix $(FRONTEND) ci
 
 # ---- build / run ----------------------------------------------------------
 webui frontend:

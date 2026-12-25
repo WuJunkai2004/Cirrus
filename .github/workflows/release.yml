@@ -106,17 +106,21 @@ jobs:
           - name: win-x64
             target: x86_64-pc-windows-msvc
             os: windows-2025
+            make_target: package-windows
           - name: linux-gnu-x64
             target: x86_64-unknown-linux-gnu
             os: ubuntu-24.04
+            make_target: package-linux
           - name: linux-musl-x64
             target: x86_64-unknown-linux-musl
             os: ubuntu-24.04
+            make_target: package-linux-musl
           - name: macos-arm64
             target: aarch64-apple-darwin
             os: macos-15
             # 最低系统版本。不设就是 runner 的版本（macOS 15），更老的系统上起不来
             deploy: "11.0"
+            make_target: package-macos
     env:
       # aws-lc-sys 等按 cc-rs 的约定找目标平台的 C 编译器；只对 musl 这一项有意义
       CC_x86_64_unknown_linux_musl: musl-gcc
@@ -127,15 +131,18 @@ jobs:
         with:
           submodules: true
 
-      # 前端先于 cargo：rust-embed 要求 frontend/dist 存在，release 构建把它编进可执行文件
+      # 前端先于 cargo：rust-embed 要求 frontend/dist 存在，release 构建把它编进可执行文件。
+      # 依赖安装 / 构建 / 打包全部走 make，与本地同一套命令。
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: 前端
-        run: npm ci && npm run build
-        working-directory: frontend
+      - name: 安装 make（Windows）
+        if: runner.os == 'Windows'
+        run: choco install make --no-progress -y
+      - name: 前端依赖
+        run: make init-ci
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
         with:
@@ -148,8 +155,8 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
 
-      - name: cargo build --release
-        run: cargo build --release --target ${{ matrix.target }}
+      - name: 构建并打包
+        run: make ${{ matrix.make_target }}
 
       # 起一下编出来的程序：Linux / macOS 没有真机验证，至少保证包里的东西能启动、
       # 报的版本号对、内嵌的前端页面能取到。临时配置目录，不碰 runner 的用户目录。
@@ -204,26 +211,6 @@ jobs:
         if: matrix.name == 'linux-gnu-x64'
         run: echo "glibc $(objdump -T target/${{ matrix.target }}/release/cirrus | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)"
 
-      - name: 打包（Windows）
-        if: runner.os == 'Windows'
-        env:
-          ASSET: dist/cirrus-${{ needs.version.outputs.version }}-${{ matrix.name }}.zip
-        run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive -Path target/${{ matrix.target }}/release/cirrus.exe -DestinationPath $env:ASSET
-          Get-ChildItem dist
-      - name: 打包（Unix）
-        if: runner.os != 'Windows'
-        env:
-          ASSET: dist/cirrus-${{ needs.version.outputs.version }}-${{ matrix.name }}.tar.gz
-        run: |
-          mkdir dist
-          bin=target/${{ matrix.target }}/release/cirrus
-          tar -C target/${{ matrix.target }}/release -czf "$ASSET" cirrus
-          file "$bin"
-          # macOS：记下二进制声明的最低系统版本（= 部署目标）
-          [ "$(uname)" != Darwin ] || otool -l "$bin" | grep -E '^ *(minos|sdk) '
-          ls -la dist
 
       - uses: actions/upload-artifact@v7.0.2
         with:
