@@ -1,6 +1,6 @@
 [package]
 name = "cirrus"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Cirrus — 中国移动云盘（139）本地 Web 客户端后端"
@@ -73,7 +73,9 @@ rfd = { version = "0.17.2", default-features = false, features = [
 notify = "8.2.2"
 # SQLite 状态库：同步任务运行历史（<config_dir>/cirrus.db）。bundled 自带 SQLite，
 # 不依赖系统库；关闭默认特性避免拉 wasm 后端
-rusqlite = { version = "0.40.0", features = ["bundled"], default-features = false }
+rusqlite = { version = "0.40.0", features = [
+    "bundled",
+], default-features = false }
 
 # 仅测试：zip_stream 的单测用它的读取器读回自己写出的归档，校验格式
 [dev-dependencies]
@@ -95,7 +97,9 @@ raw-window-handle = "0.6"
 
 # 仅 Linux：托盘用 tray-icon 的 ksni（纯 Rust D-Bus）后端，不依赖 GTK / libappindicator
 [target.'cfg(target_os = "linux")'.dependencies]
-tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.29.0", default-features = false, features = [
+    "ksni",
+] }
 
 # 非 Windows：开机自启用 auto-launch（XDG autostart / LaunchAgent）
 [target.'cfg(not(windows))'.dependencies]
