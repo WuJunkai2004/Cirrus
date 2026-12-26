@@ -182,9 +182,8 @@ async function probe(port, method, pathname, body) {
   return res
 }
 const q = encodeURIComponent
-const multipart = (dir, name) => {
+const multipart = (name) => {
   const fd = new FormData()
-  fd.append('path', dir)
   fd.append('file', new Blob(['probe']), name)
   return fd
 }
@@ -257,12 +256,11 @@ await probe(PLAIN, 'POST', '/api/downloads/cancel', { id: download.json?.task_id
 await probe(PLAIN, 'POST', '/api/downloads/local', { paths: [fp], local_dir: 'C:/probe' })
 await probe(PLAIN, 'POST', '/api/transfers/cancel', { id: download.json?.task_id })
 await probe(PLAIN, 'POST', '/api/transfers/cancel', { id: 'no-such-task' })
-await probe(PLAIN, 'POST', '/api/upload', multipart('/', 'probe.txt'))
 const begin = await probe(PLAIN, 'POST', '/api/upload/begin', {
   path: '/',
   files: [{ name: 'probe.txt', size: 3 }],
 })
-await probe(PLAIN, 'POST', `/api/upload?task=${begin.json?.task_id}`, multipart('/', 'probe.txt'))
+await probe(PLAIN, 'POST', `/api/upload?task=${begin.json?.task_id}`, multipart('probe.txt'))
 await probe(PLAIN, 'POST', '/api/upload/local', { local_path: 'C:/probe/probe.txt', remote_dir: '/' })
 await probe(PLAIN, 'POST', '/api/dialog/pick', { kind: 'files' })
 
@@ -279,8 +277,11 @@ for (const A of [ACCOUNT, ACCOUNT_DEL]) {
   if (af) await probe(A, 'GET', `/api/files/download?path=${q(`${r}/${af.name}`)}`)
   await probe(A, 'GET', '/api/gallery')
   await probe(A, 'GET', '/api/recycle')
-  await probe(A, 'POST', '/api/upload/begin', { path: r, files: [{ name: '__probe.txt', size: 3 }] })
-  await probe(A, 'POST', '/api/upload', multipart(r, '__probe.txt'))
+  const abound = await probe(A, 'POST', '/api/upload/begin', {
+    path: r,
+    files: [{ name: '__probe.txt', size: 3 }],
+  })
+  await probe(A, 'POST', `/api/upload?task=${abound.json?.task_id}`, multipart('__probe.txt'))
   const ad = await probe(A, 'POST', '/api/downloads', { remote_path: r })
   await probe(A, 'GET', '/api/transfers')
   await probe(A, 'POST', '/api/transfers/cancel', { id: ad.json?.task_id })

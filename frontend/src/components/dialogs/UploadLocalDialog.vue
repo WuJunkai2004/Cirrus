@@ -4,7 +4,6 @@ import { TriangleAlert } from 'lucide-vue-next'
 import { uploadLocal } from '../../api/uploads'
 import { useDialogsStore, type UploadLocalRequest } from '../../stores/dialogs'
 import { useDirsStore } from '../../stores/dirs'
-import { useTabsStore } from '../../stores/tabs'
 import { useToastStore } from '../../stores/toast'
 import { useTransferStore } from '../../stores/transfer'
 import GlassModal from '../common/GlassModal.vue'
@@ -14,7 +13,6 @@ const props = defineProps<{ req: UploadLocalRequest }>()
 const dialogs = useDialogsStore()
 const dirs = useDirsStore()
 const toast = useToastStore()
-const tabs = useTabsStore()
 const transfer = useTransferStore()
 
 const busy = ref(false)
@@ -59,13 +57,11 @@ const cleanPaths = computed(() => {
 async function run(paths: string[], force: boolean) {
   busy.value = true
   let failed = 0
-  let handover = 0
   for (const p of paths) {
     transfer.expectLocalUpload()
     try {
       const r = await uploadLocal(p, props.req.remoteDir, force)
-      if (transfer.claimUploadTask(r.task_id ?? null)) handover += 1
-      else transfer.releaseUploadSlot()
+      if (!transfer.claimUploadTask(r.task_id)) transfer.releaseUploadSlot()
     } catch {
       transfer.releaseUploadSlot()
       failed += 1
@@ -73,11 +69,6 @@ async function run(paths: string[], force: boolean) {
   }
   busy.value = false
   if (failed) toast.error(`${failed} 项提交失败`)
-  if (!handover) {
-    // 旧后端没回 task_id：保持原有的提交提示与立即刷新
-    toast.success(paths.length === 1 ? `已提交本机上传：${localName(paths[0])}` : `已提交本机上传：${paths.length} 项`)
-    tabs.bumpRefresh()
-  }
   // 收尾只关自己这一层（同 ConfirmDialog）
   dialogs.close(props.req)
 }

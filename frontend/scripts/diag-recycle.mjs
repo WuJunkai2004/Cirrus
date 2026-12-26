@@ -130,15 +130,27 @@ try {
   await api('POST', '/api/files/mkdir', { path: '/cirrus-test' })
   const mk = await api('POST', '/api/files/mkdir', { path: TMP })
   check('创建云端临时目录', mk.status === 200, `${mk.status} ${mk.json?.message ?? ''}`)
-  const form = new FormData()
-  form.append('path', TMP)
-  form.append('file', new Blob(['cirrus recycle diag\n'], { type: 'text/plain' }), PROBE)
-  const upRes = await fetch(API + '/api/upload', { method: 'POST', body: form, signal: AbortSignal.timeout(60_000) })
-  const upJson = await upRes.json().catch(() => null)
+  const payload = 'cirrus recycle diag\n'
+  const begun = await api('POST', '/api/upload/begin', {
+    path: TMP,
+    files: [{ name: PROBE, size: Buffer.byteLength(payload) }],
+  })
+  const upJson = begun.json
+  let upStatus = begun.status
+  if (upJson?.task_id) {
+    const form = new FormData()
+    form.append('file', new Blob([payload], { type: 'text/plain' }), PROBE)
+    const upRes = await fetch(API + `/api/upload?task=${encodeURIComponent(upJson.task_id)}`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    })
+    upStatus = upRes.status
+  }
   check(
-    'multipart 上传受理',
-    upRes.status === 200 && typeof upJson?.task_id === 'string',
-    `${upRes.status} ${JSON.stringify(upJson)}`
+    '两步上传受理',
+    upStatus === 200 && typeof upJson?.task_id === 'string',
+    `${upStatus} ${JSON.stringify(upJson)}`
   )
   const upTransfer = upJson?.task_id ? await waitTransfer(upJson.task_id) : { status: 'none' }
   check(

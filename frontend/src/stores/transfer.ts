@@ -300,9 +300,8 @@ export const useTransferStore = defineStore('transfer', {
 
     // ---------- 本地上传（本地任务行 + 待认领槽位，随后端 SSE 接管） ----------
     /**
-     * 发起本地上传：建一条本地任务行并登记待认领槽位。老流程里它跟踪浏览器 → 本地服务的
-     * XHR 进度；两步流程里它在拖入当下就给反馈（算哈希期间是不确定态：indeterminate），
-     * 登记响应一到就并入后端任务。
+     * 发起本地上传：建一条本地任务行并登记待认领槽位。它在拖入当下就给反馈（算哈希期间
+     * 是不确定态：indeterminate），登记响应一到就并入后端任务。
      */
     addLocalUpload(name: string, total: number, opts: { indeterminate?: boolean } = {}): string {
       const id = `local-${uid()}`
@@ -336,15 +335,12 @@ export const useTransferStore = defineStore('transfer', {
       pruneSlots()
       uploadSlots.push({ rowId: null, at: Date.now() })
     },
-    /** 上传没能交给后端任务（请求失败 / 旧后端无 task_id）时作废槽位 */
+    /** 上传没能交给后端任务（请求失败）时作废槽位 */
     releaseUploadSlot(rowId: string | null = null) {
       const i = uploadSlots.findIndex((s) => (s.rowId ?? null) === (rowId ?? null))
       if (i !== -1) uploadSlots.splice(i, 1)
     },
-    /**
-     * 上传响应带回 task_id：认领后端任务，本地行就地并入（见 mergeLocalUploadInto）。
-     * 返回 false 表示响应没有 task_id（旧后端 / mock 未对齐），调用方应保持原有行为。
-     */
+    /** 上传响应带回 task_id：认领后端任务，本地行就地并入（见 mergeLocalUploadInto）。 */
     claimUploadTask(taskId: string | null): boolean {
       if (!taskId) return false
       pruneSlots()
@@ -352,12 +348,12 @@ export const useTransferStore = defineStore('transfer', {
       return true
     },
     /**
-     * 上传响应带回 task_id 且事件通道在线：认领后端任务并确保本地行并入（槽位被
-     * 误耗时也按响应给的 task_id 兜底合并）。返回 false 表示走不了交接
-     * （无 task_id 或事件通道离线），调用方保持原有立即收尾。
+     * 上传响应带回 task_id：认领后端任务并确保本地行并入（槽位被误耗时也按响应
+     * 给的 task_id 兜底合并）。事件通道暂时离线也照样并入：重连后的任务列表重放
+     * 会继续更新它。
      */
     adoptUpload(rowId: string, taskId: string | null): boolean {
-      if (!taskId || this.sseState !== 'open') return false
+      if (!taskId) return false
       this.claimUploadTask(taskId)
       this.mergeLocalUploadInto(rowId, taskId)
       return true
@@ -385,35 +381,6 @@ export const useTransferStore = defineStore('transfer', {
       if (remote) this.tasks.splice(this.tasks.indexOf(local), 1)
       else local.id = taskId
     },
-    updateLocalUpload(id: string, processed: number) {
-      const t = this.tasks.find((x) => x.id === id)
-      if (!t) return
-      const now = Date.now()
-      const dt = (now - t.updatedAt) / 1000
-      if (dt > 0.1 && processed >= t.processed) {
-        const instant = (processed - t.processed) / dt
-        t.speed = t.speed > 0 ? t.speed * 0.6 + instant * 0.4 : instant
-      }
-      t.processed = processed
-      t.updatedAt = now
-    },
-    finishLocalUpload(id: string, ok: boolean, error?: string) {
-      const t = this.tasks.find((x) => x.id === id)
-      if (!t) return
-      t.speed = 0
-      t.updatedAt = Date.now()
-      if (ok) {
-        t.processed = t.total
-        t.done = true
-        // 旧代码写的是 'completed'（后端从不发这个值）；契约枚举里成功是 'finished'
-        t.status = 'finished'
-      } else {
-        t.failed = true
-        t.status = 'failed'
-        t.error = error ?? '上传失败'
-      }
-    },
-
     // ---------- 浏览器上传的两步流程（先登记、再流式发数据）的收尾 ----------
     /** 算哈希期间登记停止计算的入口；哈希结束（无论成败）要注销 */
     registerHashingCancel(rowId: string, cancel: () => void) {

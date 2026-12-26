@@ -195,27 +195,6 @@ fn item(temp_name: &str, sub_path: &str) -> UploadItem {
     }
 }
 
-/// 目标落点：子路径的父目录部分决定云端父目录，临时文件名就是落地名。
-#[test]
-fn upload_targets_split_by_sub_path() {
-    let targets = upload_targets(
-        "/目标",
-        &[
-            item("a.txt", "a.txt"),
-            item("b.txt", "sub/b.txt"),
-            item("c.txt", "sub/dir/c.txt"),
-        ],
-    );
-    assert_eq!(
-        targets,
-        vec![
-            ("/目标".to_string(), "a.txt".to_string()),
-            ("/目标/sub".to_string(), "b.txt".to_string()),
-            ("/目标/sub/dir".to_string(), "c.txt".to_string()),
-        ]
-    );
-}
-
 /// 落点目录：没有子路径的文件就在目标目录；带子路径的归到父目录；
 /// 子路径以 `/` 开头（父目录为空）时也按目标目录处理。
 #[test]
@@ -225,50 +204,6 @@ fn target_dir_follows_sub_path() {
     assert_eq!(target_dir_of("/目标", "sub/dir/c.txt"), "/目标/sub/dir");
     assert_eq!(target_dir_of("/目标", "/a.txt"), "/目标");
     assert_eq!(target_dir_of("/目标", ""), "/目标");
-}
-
-/// 撞名判定只看落地目录的条目名：同名拒、不同名放；顶层文件夹已存在
-/// 不影响它里面新名字的文件；子路径同名照拒。
-#[test]
-fn first_conflict_checks_exact_name_in_target_dir() {
-    let mut existing: HashMap<String, HashSet<String>> = HashMap::new();
-    existing.insert(
-        "/目标".to_string(),
-        ["旧.txt".to_string(), "目录".to_string()].into(),
-    );
-    existing.insert("/目标/目录".to_string(), HashSet::new());
-    // 普通文件同名 → 拒。
-    let targets = vec![("/目标".to_string(), "旧.txt".to_string())];
-    assert_eq!(
-        first_conflict(&targets, &existing).as_deref(),
-        Some("/目标/旧.txt")
-    );
-    // 不同名 → 放。
-    let targets = vec![("/目标".to_string(), "新.txt".to_string())];
-    assert_eq!(first_conflict(&targets, &existing), None);
-    // 顶层「目录」已存在，但里面的文件是新名字 → 放。
-    let targets = vec![("/目标/目录".to_string(), "新.txt".to_string())];
-    assert_eq!(first_conflict(&targets, &existing), None);
-    // 子路径同名 → 拒。
-    existing
-        .get_mut("/目标/目录")
-        .expect("子目录条目")
-        .insert("旧.txt".to_string());
-    let targets = vec![("/目标/目录".to_string(), "旧.txt".to_string())];
-    assert_eq!(
-        first_conflict(&targets, &existing).as_deref(),
-        Some("/目标/目录/旧.txt")
-    );
-    // 多个文件里有一个撞名就拒（整个请求拒绝，返回第一个撞上的）。
-    let targets = vec![
-        ("/目标".to_string(), "新.txt".to_string()),
-        ("/目标".to_string(), "旧.txt".to_string()),
-    ];
-    assert!(first_conflict(&targets, &existing).is_some());
-    // 表里没有的目录不误报。生产路径上走不到这里：overwrite_conflict 先把每个
-    // 目标目录都查一遍（目录不存在 = 空集；拉取失败则整个请求被拒，不放行）。
-    let targets = vec![("/没查过的目录".to_string(), "旧.txt".to_string())];
-    assert_eq!(first_conflict(&targets, &existing), None);
 }
 
 /// 覆盖闸只对没有「覆盖改」的账号会话生效：本机、主人、带覆盖改的账号都不受限。

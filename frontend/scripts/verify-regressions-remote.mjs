@@ -428,7 +428,7 @@ async function accountScenario(browser, hit, errors) {
       // —— 上传已存在的名字：没有 web-delete 的账号只能上传目标位置不存在的名字 ——
       // 往窗格内容区投递一个合成 drop 事件（文件名与目录里已有的「账号样本.txt」同名、大小不同）。
       // 两步上传下这道闸在登记接口（POST /api/upload/begin）就判：403 forbidden，前端撤掉本地行、
-      // 弹出后端原话（与 api/upload.rs::begin 同一句；老流程整批发数据时才是「目标目录已有同名条目」）
+      // 弹出后端原话（与 api/upload.rs::begin 同一句）
       await page.evaluate(() => {
         const zone = document.querySelector('[data-pane-root]')?.firstElementChild
         if (!zone) throw new Error('找不到拖放目标（窗格内容区）')

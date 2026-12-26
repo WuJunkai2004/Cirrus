@@ -1,6 +1,6 @@
 //! 上传的 HTTP 入口（浏览器 multipart 与本地路径直传的实现在 [`crate::service::upload`]）。
 //!
-//! - `POST /api/upload`：浏览器上传的 multipart 数据（带 `?task=` 走两步流式）。
+//! - `POST /api/upload`：浏览器上传的 multipart 数据（必须带 `?task=`，走两步流式）。
 //! - `POST /api/upload/begin`：登记上传清单。
 //! - `POST /api/upload/local`：本机路径直传。
 
@@ -16,7 +16,7 @@ use crate::schema::upload::{BeginUploadRequest, BeginUploadResult, LocalUploadRe
 use crate::security::remote::Session;
 use crate::service::upload as upload_service;
 
-/// `POST /api/upload`：浏览器上传的 multipart 数据。
+/// `POST /api/upload?task=<id>`：浏览器上传的 multipart 数据。
 pub async fn multipart(
     State(state): State<Arc<AppState>>,
     Extension(session): Extension<Session>,

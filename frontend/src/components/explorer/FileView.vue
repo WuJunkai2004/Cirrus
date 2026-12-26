@@ -842,108 +842,65 @@ function uploadName(list: UploadEntry[]): string {
 async function startUpload(raw: UploadEntry[], force: boolean) {
   const list = uniqueEntries(raw)
   if (!list.length) return
-  // 事件通道在线：先算哈希、再登记（预检 + 续传判定），然后流式发数据。行在拖入当下就
-  // 建出来（哈希和登记都要时间，不能这段时间里什么反馈都没有），登记响应一到就并进后端
+  // 先算哈希、再登记（预检 + 续传判定），然后流式发数据。行在拖入当下就建出来
+  //（哈希和登记都要时间，不能这段时间里什么反馈都没有），登记响应一到就并进后端
   // 任务，之后进度按云端确认的字节走。
-  // 通道离线、或后端还没有登记接口（404）：退回老流程。
-  if (transfer.sseState === 'open') {
-    // 算哈希期间行是「不确定态」：条在动，不显示百分比与字节、也到不了 100%
-    //（算完等登记的那几秒同样如此），并入后端任务后才恢复真实百分比
-    const rowId = transfer.addLocalUpload(
-      uploadName(list),
-      list.reduce((s, e) => s + e.file.size, 0),
-      { indeterminate: true }
-    )
-    // 浏览器先把每个文件的 SHA-256 流式算好（Worker 后台分块算，不占主线程、内存只跟
-    // 分块有关）；这期间可以取消这一行。个别文件算不出来就省略它的哈希，后端对它退回
-    // 落盘路径。
-    const job = hashEntries(list.map((e) => ({ key: relPathOf(e), file: e.file })))
-    transfer.registerHashingCancel(rowId, job.cancel)
-    let hashes: Map<string, string>
-    try {
-      const out = await job.result
-      if (out.cancelled) {
-        // 用户取消：行已被标成已取消，槽位作废，不发登记
-        transfer.releaseUploadSlot(rowId)
-        return
-      }
-      hashes = out.hashes
-    } finally {
-      transfer.disposeHashingCancel(rowId)
-    }
-    let plan: BeginUploadResult
-    try {
-      plan = await beginUpload(props.state.path, list, force, hashes)
-    } catch (e) {
-      transfer.dropLocalUpload(rowId)
-      if (e instanceof ApiError && e.status === 404) return startUploadLegacy(list, force)
-      if (e instanceof ApiError && e.isConflict && !force) {
-        dialogs.open({
-          kind: 'confirm',
-          title: '存在同名文件',
-          message: `${e.message}，是否覆盖上传？`,
-          confirmText: '覆盖上传',
-          submit: () => startUpload(list, true),
-        })
-        return
-      }
-      toast.error(e instanceof Error ? e.message : '上传失败')
-      return
-    }
-    if (!plan.task_id) {
-      transfer.dropLocalUpload(rowId)
-      toast.info(`已在云端，跳过 ${plan.skip.length} 项`)
-      return
-    }
-    transfer.adoptUpload(rowId, plan.task_id)
-    const skip = new Set(plan.skip)
-    const sending = list.filter((e) => !skip.has(relPathOf(e)))
-    try {
-      // 响应只代表本地服务收完了数据；完成提示与目录刷新都等任务的终态事件
-      await uploadMultipart(props.state.path, sending, force, undefined, plan.task_id)
-    } catch {
-      // 数据流断了：任务怎么收尾由后端定（见 settleBrokenUpload），这里不重复提示
-      void transfer.settleBrokenUpload(plan.task_id)
-    }
-    return
-  }
-  return startUploadLegacy(list, force)
-}
-
-/** 老流程：一次请求整批发给后端，它落完盘再上传（事件通道离线、或旧后端） */
-async function startUploadLegacy(list: UploadEntry[], force: boolean) {
-  const total = list.reduce((s, e) => s + e.file.size, 0)
-  const name = uploadName(list)
-  const rowId = transfer.addLocalUpload(name, total)
+  // 算哈希期间行是「不确定态」：条在动，不显示百分比与字节、也到不了 100%
+  //（算完等登记的那几秒同样如此），并入后端任务后才恢复真实百分比
+  const rowId = transfer.addLocalUpload(
+    uploadName(list),
+    list.reduce((s, e) => s + e.file.size, 0),
+    { indeterminate: true }
+  )
+  // 浏览器先把每个文件的 SHA-256 流式算好（Worker 后台分块算，不占主线程、内存只跟
+  // 分块有关）；这期间可以取消这一行。个别文件算不出来就省略它的哈希，后端对它退回
+  // 落盘路径。
+  const job = hashEntries(list.map((e) => ({ key: relPathOf(e), file: e.file })))
+  transfer.registerHashingCancel(rowId, job.cancel)
+  let hashes: Map<string, string>
   try {
-    // 响应只代表本地服务收下了文件，云端上传在后台任务里继续：
-    // 交给后端任务后，「上传完成」提示与目录刷新都等真正的终态事件
-    const taskId = await uploadMultipart(props.state.path, list, force, (loaded) =>
-      transfer.updateLocalUpload(rowId, loaded)
-    )
-    if (transfer.adoptUpload(rowId, taskId)) return
-    // 旧后端（无 task_id）或事件通道离线：保持原有立即收尾
-    transfer.finishLocalUpload(rowId, true)
-    transfer.releaseUploadSlot(rowId)
-    toast.success(`上传完成：${name}`)
-    tabs.bumpRefresh()
+    const out = await job.result
+    if (out.cancelled) {
+      // 用户取消：行已被标成已取消，槽位作废，不发登记
+      transfer.releaseUploadSlot(rowId)
+      return
+    }
+    hashes = out.hashes
+  } finally {
+    transfer.disposeHashingCancel(rowId)
+  }
+  let plan: BeginUploadResult
+  try {
+    plan = await beginUpload(props.state.path, list, force, hashes)
   } catch (e) {
-    transfer.releaseUploadSlot(rowId)
-    const status = (e as { status?: number }).status
-    if (status === 409 && !force) {
-      transfer.finishLocalUpload(rowId, false, '存在同名文件')
+    transfer.dropLocalUpload(rowId)
+    if (e instanceof ApiError && e.isConflict && !force) {
       dialogs.open({
         kind: 'confirm',
         title: '存在同名文件',
-        message: `「${name}」在当前目录已存在，是否覆盖上传？`,
+        message: `${e.message}，是否覆盖上传？`,
         confirmText: '覆盖上传',
-        submit: () => startUploadLegacy(list, true),
+        submit: () => startUpload(list, true),
       })
-    } else {
-      const msg = e instanceof Error ? e.message : '上传失败'
-      transfer.finishLocalUpload(rowId, false, msg)
-      toast.error(msg)
+      return
     }
+    toast.error(e instanceof Error ? e.message : '上传失败')
+    return
+  }
+  if (!plan.task_id) {
+    transfer.dropLocalUpload(rowId)
+    toast.info(`已在云端，跳过 ${plan.skip.length} 项`)
+    return
+  }
+  transfer.adoptUpload(rowId, plan.task_id)
+  const skip = new Set(plan.skip)
+  const sending = list.filter((e) => !skip.has(relPathOf(e)))
+  try {
+    // 响应只代表本地服务收完了数据；完成提示与目录刷新都等任务的终态事件
+    await uploadMultipart(sending, plan.task_id)
+  } catch {
+    // 数据流断了：任务怎么收尾由后端定（见 settleBrokenUpload），这里不重复提示
+    void transfer.settleBrokenUpload(plan.task_id)
   }
 }
 

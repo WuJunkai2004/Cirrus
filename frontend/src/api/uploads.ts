@@ -28,8 +28,7 @@ function failure(status: number, message: string): UploadFailure {
  * 同名同大小的跳过（中断后重新拖入即续传），同名不同大小的 409——并建好任务。
  * sha256 是浏览器流式算好的文件哈希（hashEntries）：带了的条目后端直接把数据流传上云端、
  * 不落盘，云端还能按哈希秒传；缺了的条目（算不出来 / 被取消）后端退回落盘路径。
- * 不经 http：409 交给调用方走「覆盖」交互，404（旧后端没有这个接口）由调用方退回
- * 一次请求整批上传的老流程，都不该弹全局提示。
+ * 不经 http：409 交给调用方走「覆盖」交互，不弹全局提示。
  */
 export async function beginUpload(
   remoteDir: string,
@@ -80,40 +79,27 @@ export async function beginUpload(
 }
 
 /**
- * multipart 上传：字段 path（远程目录）/ force + 文件 parts。
- * 文件夹递归时以 relPath 作为 multipart filename 传给后端。
+ * 两步上传的第二步：把文件 parts 流式发给 beginUpload 登记好的任务（`?task=`），
+ * 后端边收边传。文件夹递归时以 relPath 作为 multipart filename 传给后端。
  * XHR 以获得 upload.onprogress；后端转发云端的进度由 SSE 接管。
- * 返回响应里的 task_id（云端上传的后台任务），旧后端没有时为 null。
- * `task` 给了就是先经 beginUpload 登记过的任务：数据流式发给它（`?task=`），后端边收边传。
  */
 export function uploadMultipart(
-  remoteDir: string,
   entries: UploadEntry[],
-  force: boolean,
-  onProgress?: (loaded: number, total: number) => void,
-  task: string | null = null
-): Promise<string | null> {
+  task: string,
+  onProgress?: (loaded: number, total: number) => void
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const fd = new FormData()
-    fd.append('path', remoteDir)
-    fd.append('force', force ? 'true' : 'false')
     for (const e of entries) fd.append('files', e.file, relPathOf(e))
 
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', task ? `/api/upload?task=${encodeURIComponent(task)}` : '/api/upload')
+    xhr.open('POST', `/api/upload?task=${encodeURIComponent(task)}`)
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable) onProgress?.(ev.loaded, ev.total)
     }
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        let taskId: string | null = null
-        try {
-          const body = JSON.parse(xhr.responseText) as Record<string, unknown>
-          if (typeof body.task_id === 'string' && body.task_id) taskId = body.task_id
-        } catch {
-          /* 旧后端可能不返回 JSON，按无 task_id 处理 */
-        }
-        resolve(taskId)
+        resolve()
         return
       }
       let message = `上传失败（HTTP ${xhr.status}）`
@@ -135,7 +121,7 @@ export function uploadMultipart(
   })
 }
 
-/** 后端直读本机文件上传（需 UI 显式确认）。返回后台任务的 task_id，旧后端没有时为空 */
+/** 后端直读本机文件上传（需 UI 显式确认） */
 export function uploadLocal(localPath: string, remoteDir: string, force = false) {
   return http.post<TaskIdResult, LocalUploadRequest>('/api/upload/local', {
     local_path: localPath,

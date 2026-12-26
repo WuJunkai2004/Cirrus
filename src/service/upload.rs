@@ -1,6 +1,6 @@
 //! 上传：浏览器上传（multipart）与本地路径直传。
 //!
-//! 浏览器上传分两步（新前端）：
+//! 浏览器上传分两步：
 //! 1. [`begin`] 交清单（每个文件的相对路径与大小，可带内容 SHA-256）。后端对着目标
 //!    目录的实时列表预检：同名同大小的是上次传上去的，跳过（上传中断后重新拖入同一
 //!    文件夹就续上了）；同名不同大小的是冲突，没带 `force` 就 409。然后登记任务、按
@@ -14,9 +14,6 @@
 //!    字节的剩余部分就地排空。上传失败的文件：剩余不超过暂存额度就排空后继续
 //!    整批，超过（或字段超出清单声明的大小）就中断接收，不再白读浏览器还在发的
 //!    几十 GB。
-//!
-//! 不带 `task` 的 `POST /api/upload` 是旧前端（PWA 还没更新）的形态：整个请求落完
-//! 临时盘再整批上传（[`legacy_multipart`]）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -77,22 +74,20 @@ pub struct UploadPlan {
     pub skipped: usize,
 }
 
-/// `POST /api/upload`：浏览器上传的 multipart 数据。
+/// `POST /api/upload?task=<id>`：浏览器上传的 multipart 数据。
 ///
-/// 带 `?task=<id>`（新前端先经 [`begin`] 登记）：边收边传，见 [`stream`]。
-/// 不带：旧前端的形态——表单字段 `path`（远程目录）、`force`（可选）；其余携带
-/// `filename` 的字段视为文件。`filename` 可能包含相对子路径（如 `sub/dir/a.txt`，
-/// 目录拖拽上传），后端会先对父目录 `mkdir_all`，再把文件传进该父目录。
+/// `task` 是 [`begin`] 登记的任务 id，必填；边收边传，见 [`stream`]。文件字段的
+/// `filename` 可能包含相对子路径（如 `sub/dir/a.txt`，目录拖拽上传），后端会先对
+/// 父目录 `mkdir_all`，再把文件传进该父目录。
 pub async fn multipart(
     state: Arc<AppState>,
     session: Session,
     query: Option<String>,
     multipart: Multipart,
 ) -> ApiResult<dto::TaskIdResult> {
-    match task_of_query(query.as_deref()) {
-        Some(id) => stream(state, session, utils::parse_uuid(id)?, multipart).await,
-        None => legacy_multipart(state, session, multipart).await,
-    }
+    let id = task_of_query(query.as_deref())
+        .ok_or_else(|| ApiError::bad_request("缺少上传任务：请先登记上传清单"))?;
+    stream(state, session, utils::parse_uuid(id)?, multipart).await
 }
 
 /// `POST /api/upload?task=<id>` 的任务 id（纯函数）：没有 `task` 参数或值为空都是 `None`。
@@ -741,16 +736,8 @@ async fn receive(
         match &decl.sha256 {
             None => {
                 staging.reserve(decl.size, transfer).await?;
-                let stored = store_field(
-                    upload_dir,
-                    &filename,
-                    field,
-                    FieldCheck::Sized {
-                        size: decl.size,
-                        stop: (staging, transfer),
-                    },
-                )
-                .await;
+                let stored =
+                    store_field(upload_dir, &filename, field, decl.size, staging, transfer).await;
                 match stored {
                     Ok(item) => staging.push(Staged::Disk {
                         item,
@@ -1017,17 +1004,6 @@ fn instant_note(skipped: usize, instant: usize) -> String {
     parts.join("，")
 }
 
-/// 接收一个文件字段时的附加约束。
-enum FieldCheck<'a> {
-    /// 旧形态：不看大小、不看停止条件（整个请求落完盘才开始传，没有谁会中途停）。
-    Loose,
-    /// 流式：写进来的字节数必须等于清单声明的；每写一块之前看一眼该不该停手。
-    Sized {
-        size: u64,
-        stop: (&'a Staging, &'a Arc<Transfer>),
-    },
-}
-
 /// 后台上传：从暂存队列逐个取文件传 139；队列排空且生产者已收尾后给任务收尾。
 ///
 /// 句柄不挂到任务上——取消靠协作（生产者停读、这里传完当前文件就停、最后自己
@@ -1235,187 +1211,6 @@ async fn drop_staged(temp: &Path) {
     }
 }
 
-// ---------- 旧形态：整个请求落完盘再整批上传 ----------
-
-async fn legacy_multipart(
-    state: Arc<AppState>,
-    session: Session,
-    mut multipart: Multipart,
-) -> ApiResult<dto::TaskIdResult> {
-    let upload_dir = state.uploads_dir.join(Uuid::new_v4().to_string());
-    tokio::fs::create_dir_all(&upload_dir).await?;
-
-    let mut remote_dir = String::new();
-    let mut force = false;
-    let mut items: Vec<UploadItem> = Vec::new();
-
-    loop {
-        let field = match multipart.next_field().await {
-            Ok(field) => field,
-            Err(e) => {
-                let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-                return Err(multipart_error(e));
-            }
-        };
-        let Some(field) = field else { break };
-        let name = field.name().unwrap_or("").to_string();
-        match name.as_str() {
-            "path" => {
-                remote_dir = field.text().await.unwrap_or_default();
-                // 账号会话：目标目录必须落在根文件夹内。读到即检查，
-                // 出错清掉已落的临时目录再返回（与其它错误路径一致）。
-                let probe = if remote_dir.trim().is_empty() {
-                    "/"
-                } else {
-                    remote_dir.trim()
-                };
-                if let Err(e) = session.check_path(probe) {
-                    let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-                    return Err(e);
-                }
-            }
-            "force" => {
-                force = matches!(
-                    field.text().await.unwrap_or_default().trim(),
-                    "true" | "1" | "on"
-                )
-            }
-            _ => {
-                // 没有文件名的字段忽略（容忍前端附加的文本字段）。
-                let filename = match field.file_name() {
-                    Some(f) if !f.is_empty() => f.to_string(),
-                    _ => continue,
-                };
-                // 账号会话：携带的相对子路径必须是安全的相对路径——后端会按它
-                // mkdir_all 出云端父目录，绝不能让它爬出目标目录。
-                if session.is_account() && !sub_path_in_scope(&filename) {
-                    let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-                    return Err(out_of_scope());
-                }
-                match store_field(&upload_dir, &filename, field, FieldCheck::Loose).await {
-                    Ok(item) => items.push(item),
-                    Err(e) => {
-                        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-                        return Err(e);
-                    }
-                }
-            }
-        }
-    }
-
-    if items.is_empty() {
-        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-        return Err(ApiError::bad_request("请求中未包含文件字段"));
-    }
-
-    let remote_dir = normalized_dir(&remote_dir);
-    // 兜底：请求没带 `path` 字段时目标默认是 `/`——账号会话同样要过根限定
-    // （上面的字段级检查只在带 `path` 字段时发生）。出错同样清掉临时目录。
-    if let Err(e) = session.check_path(&remote_dir) {
-        let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-        return Err(e);
-    }
-    // 覆盖闸：没有 web-delete 的账号不能碰云端已有条目——任何一个文件的目标
-    // 位置已有同名条目，整个请求就在这里 403，一个都不传。必须在启动后台任务
-    // 之前判定（HTTP 应答要在任何上传开始前给出）。force 标志不豁免：这条
-    // 上传链路的 force 只是「同名时让云端给新文件另分配名字」（vendor
-    // cloud139 的 `check_upload_conflicts`：force=false 同名直接报错），照样
-    // 会在用户的目录里塞进重复条目。本机 / 主人会话、带 web-delete 的账号
-    // 不受限制。
-    if needs_no_overwrite_gate(&session) {
-        match overwrite_conflict(&state, &remote_dir, &items).await {
-            Ok(Some(path)) => {
-                let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-                return Err(ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "forbidden",
-                    format!("云端已有同名条目：{path}，该账号不能覆盖"),
-                ));
-            }
-            Ok(None) => {}
-            Err(e) => {
-                let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-                return Err(e);
-            }
-        }
-    }
-    let name = if items.len() == 1 {
-        utils::basename_of(&items[0].sub_path)
-    } else {
-        format!("上传 {} 个文件", items.len())
-    };
-    // 整批的大小开工前就登记（见 `Transfer::plan_bytes`）：库是每开始一个文件才向
-    // 进度工厂要对象，总量那时才累计的话，每传完一个文件「已传」都恰好追平「总量」，
-    // 进度条会反复跳到 100% 再回落。
-    let planned = planned_bytes(&items).await;
-    let transfer =
-        state.register_transfer_planned(TransferKind::Upload, name, remote_dir.clone(), planned);
-    // 登记发起的账号（本机 / 主人是 None）：任务列表与事件按发起者隔离。
-    transfer.set_owner(session.account_name().map(str::to_string));
-    transfer.register_cleanup(upload_dir.clone());
-
-    let items = Arc::new(items);
-    let task_transfer = Arc::clone(&transfer);
-    let task = multipart_upload_task(
-        Arc::clone(&state),
-        task_transfer,
-        remote_dir.clone(),
-        force,
-        Arc::clone(&items),
-        upload_dir,
-    );
-    let handle = tokio::spawn(task);
-    transfer.attach_handle(handle);
-    Ok(dto::TaskIdResult {
-        task_id: transfer.id.to_string(),
-    })
-}
-
-/// multipart 上传的后台任务体（库 future 的 Send 推断受 rustc #102472 影响，
-/// 传输链路统一放入阻塞线程 + `block_on` 执行以绕过）。
-async fn multipart_upload_task(
-    state: Arc<AppState>,
-    transfer: Arc<Transfer>,
-    remote_dir: String,
-    force: bool,
-    items: Arc<Vec<UploadItem>>,
-    upload_dir: PathBuf,
-) {
-    transfer.set_status(TransferStatus::Running, None);
-    state.emit_transfer(&transfer, true);
-    let result = {
-        let state = Arc::clone(&state);
-        let transfer = Arc::clone(&transfer);
-        match tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current()
-                .block_on(run_upload(state, transfer, remote_dir, force, items))
-        })
-        .await
-        {
-            Ok(inner) => inner,
-            Err(e) => Err(ApiError::internal(format!("任务线程异常：{e}"))),
-        }
-    };
-    // 无论成败都清理本请求的临时目录。
-    let _ = tokio::fs::remove_dir_all(&upload_dir).await;
-    // 预登记了却没传到的字节（中途出错）从总量里扣掉。
-    transfer.settle_planned();
-    transfer.complete(result.map_err(|e: ApiError| e.message));
-    state.emit_transfer(&transfer, true);
-}
-
-/// 整批待上传文件的总字节数：临时文件已全部落盘，落盘大小就是上传大小。
-/// 读不到大小的按 0 计——轮到它时库会如实报错。
-async fn planned_bytes(items: &[UploadItem]) -> i64 {
-    let mut total: u64 = 0;
-    for item in items {
-        if let Ok(meta) = tokio::fs::metadata(&item.temp).await {
-            total = total.saturating_add(meta.len());
-        }
-    }
-    total.min(i64::MAX as u64) as i64
-}
-
 /// `POST /api/upload/local`：后端直接读本机文件上传（单用户可信模型，
 /// 前端需显式确认）。支持文件或目录。
 pub async fn local(state: Arc<AppState>, dto: LocalUploadRequest) -> ApiResult<dto::TaskIdResult> {
@@ -1474,7 +1269,7 @@ async fn local_upload_task(
 
 /// 账号会话下的上传子路径校验（纯函数）：必须是相对路径且不含 `.` / `..` 段。
 ///
-/// 后端会拿子路径的父目录部分 `mkdir_all`（见 [`run_upload`]），反斜杠按
+/// 后端会拿子路径的父目录部分 `mkdir_all`（见 [`run_streamed`]），反斜杠按
 /// 路径分隔符同样拒绝——绝不能让目录拖拽上传的文件爬出目标目录。
 /// 本机 / 主人会话不做此检查（沿用原有行为）。
 fn sub_path_in_scope(sub_path: &str) -> bool {
@@ -1490,74 +1285,17 @@ fn needs_no_overwrite_gate(session: &Session) -> bool {
     session.is_account() && !session.has(Permission::Overwrite)
 }
 
-/// 一个上传目标的云端落点：(父目录, 落地文件名)。
-type UploadTarget = (String, String);
-
 /// 一个待上传文件的云端落点目录（纯函数）：带相对子路径的归到它的父目录
 /// （目录拖拽上传保持目录结构），其余就是目标目录。
 ///
-/// 覆盖闸（[`upload_targets`]）、预检（[`classify`]）、建父目录、真正的上传
-/// 都共用它——判的位置、建的目录、传的位置必须是同一个，否则闸门查的是子目录、
-/// 文件却落在别处。库上传单个文件时只认「传进某目录 + 以本地文件名作云端名」，
-/// 落点目录由这里决定。
+/// 预检（[`classify`]）、建父目录、真正的上传都共用它——判的位置、建的目录、
+/// 传的位置必须是同一个，否则闸门查的是子目录、文件却落在别处。库上传单个
+/// 文件时只认「传进某目录 + 以本地文件名作云端名」，落点目录由这里决定。
 fn target_dir_of(remote_dir: &str, sub_path: &str) -> String {
     match sub_path.rsplit_once('/') {
         Some((parent, _)) if !parent.is_empty() => utils::join_remote(remote_dir, parent),
         _ => remote_dir.to_string(),
     }
-}
-
-/// 把待上传清单折算成云端落点清单（纯函数）：带子路径的文件按它的父目录
-/// 归位（目录拖拽上传的中间目录是逐级 `mkdir_all` 出来的）；落地文件名 =
-/// 临时文件名（上传即以本地文件名作云端名，见 [`store_field`]）。
-fn upload_targets(remote_dir: &str, items: &[UploadItem]) -> Vec<UploadTarget> {
-    items
-        .iter()
-        .map(|item| {
-            let name = item
-                .temp
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            (target_dir_of(remote_dir, &item.sub_path), name)
-        })
-        .collect()
-}
-
-/// 在已有条目名里找第一个撞上的目标（纯函数）：返回撞名的完整云端路径。
-///
-/// `existing` 是「父目录 → 该目录现有条目名集合」。只比对落地目录的名字：
-/// 顶层文件夹已存在不影响它里面新名字的文件（目录上传按每个文件的完整
-/// 目标路径逐个判）。
-fn first_conflict(
-    targets: &[UploadTarget],
-    existing: &HashMap<String, HashSet<String>>,
-) -> Option<String> {
-    targets.iter().find_map(|(dir, name)| {
-        existing
-            .get(dir)
-            .is_some_and(|names| names.contains(name))
-            .then(|| utils::join_remote(dir, name))
-    })
-}
-
-/// 覆盖闸的检查体：逐个目标父目录实时拉取云端条目名（每个目录一次往返），
-/// 返回第一个撞名的完整云端路径（无撞名 = `None`）。拉取失败原样上抛，
-/// 由调用方清掉临时目录后转成响应。
-async fn overwrite_conflict(
-    state: &Arc<AppState>,
-    remote_dir: &str,
-    items: &[UploadItem],
-) -> ApiResult<Option<String>> {
-    let targets = upload_targets(remote_dir, items);
-    let mut parents: Vec<&str> = targets.iter().map(|(dir, _)| dir.as_str()).collect();
-    parents.sort_unstable();
-    parents.dedup();
-    let mut existing: HashMap<String, HashSet<String>> = HashMap::with_capacity(parents.len());
-    for parent in parents {
-        existing.insert(parent.to_string(), state.fresh_dir_names(parent).await?);
-    }
-    Ok(first_conflict(&targets, &existing))
 }
 
 /// 一个文件字段在临时目录里的落盘路径（纯函数）：每个字段独占一个 `slot` 子目录，
@@ -1584,7 +1322,9 @@ async fn store_field(
     dir: &Path,
     filename: &str,
     mut field: Field<'_>,
-    check: FieldCheck<'_>,
+    size: u64,
+    staging: &Staging,
+    transfer: &Arc<Transfer>,
 ) -> ApiResult<UploadItem> {
     let temp = temp_path_for(dir, &Uuid::new_v4().to_string(), filename);
     let slot = temp.parent().unwrap_or(dir).to_path_buf();
@@ -1593,21 +1333,14 @@ async fn store_field(
     let mut written = 0u64;
     while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
         // 流式：取消或后台上传已停，就不再把请求体往磁盘上写（单个大文件要写很久）。
-        if let FieldCheck::Sized {
-            stop: (staging, transfer),
-            ..
-        } = &check
-            && let Some(e) = staging.stop_reason(transfer)
-        {
+        if let Some(e) = staging.stop_reason(transfer) {
             return Err(e);
         }
         file.write_all(&chunk).await.map_err(stage_error)?;
         written += chunk.len() as u64;
     }
     file.flush().await.map_err(stage_error)?;
-    if let FieldCheck::Sized { size, .. } = &check
-        && *size != written
-    {
+    if size != written {
         return Err(ApiError::bad_request(format!(
             "「{}」的大小与清单不符：声明 {size} 字节，收到 {written} 字节",
             utils::basename_of(filename)
@@ -1630,55 +1363,6 @@ fn stage_error(e: std::io::Error) -> ApiError {
     } else {
         ApiError::from(e)
     }
-}
-
-async fn run_upload(
-    state: Arc<AppState>,
-    transfer: Arc<Transfer>,
-    remote_dir: String,
-    force: bool,
-    items: Arc<Vec<UploadItem>>,
-) -> Result<(), ApiError> {
-    // 共享客户端：为带子路径的文件创建云端父目录。
-    let base = state.client().await?;
-    for item in items.iter() {
-        let dir = target_dir_of(&remote_dir, &item.sub_path);
-        if dir != remote_dir {
-            utils::ensure_remote_dir(Arc::clone(&base), dir).await?;
-        }
-    }
-    // 专属客户端：绑定进度桥接。
-    let config = state.fresh_config().await?;
-    let client = state.progress_client(config, Arc::clone(&transfer))?;
-    let mut options = UploadOptions::default();
-    options.conflict = if force {
-        ConflictPolicy::AllowFileConflict
-    } else {
-        ConflictPolicy::Reject
-    };
-    for item in items.iter() {
-        // 每个文件传进它自己的落点目录。库上传单个文件只会「传进给定目录」，
-        // 全传进 remote_dir 会让目录拖拽上传的文件平铺、子目录建出来是空的。
-        let dir = target_dir_of(&remote_dir, &item.sub_path);
-        client
-            .personal()
-            .upload_with_options(&item.temp, &dir, options)
-            .await?;
-    }
-    // 解除目标目录的墓碑：带子路径（目录拖拽）不知道会创建哪些名字，解除
-    // 整棵树（取舍见 ListCache::unhide_tree）；其余按文件名精准解除。
-    if items.iter().any(|item| item.sub_path.contains('/')) {
-        state.list_cache.unhide_tree(&remote_dir);
-    } else {
-        let names: Vec<String> = items
-            .iter()
-            .map(|item| utils::basename_of(&item.sub_path))
-            .collect();
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        state.list_cache.unhide(&remote_dir, &refs);
-    }
-    state.invalidate_dirs(&[&remote_dir]);
-    Ok(())
 }
 
 /// 本地路径的上传计划字节数（纯同步磁盘 IO，只在阻塞线程里调用）：文件取自身大小，

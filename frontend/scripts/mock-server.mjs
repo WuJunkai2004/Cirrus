@@ -943,15 +943,15 @@ const server = createServer(async (req, res) => {
       if (!perms.includes('write')) {
         return { status: 403, code: 'forbidden', message: '账号没有此权限' }
       }
-      // multipart 也要过根限定（照 src/api/upload.rs）：path 字段（目标
-      // 目录，缺省 /）必须在根文件夹内；账号会话还要求每个文件字段的子路径是安全的
+      // 数据请求必须带 ?task=（照 src/service/upload.rs）；目标目录取自登记的
+      // 任务（begin 时已经过根限定），账号会话还要求每个文件字段的子路径是安全的
       // 相对路径（后端会按它 mkdir_all 出云端父目录）
-      const text = (await readBody()).toString('utf8')
-      const field = text.match(/name="path"\r?\n\r?\n([\s\S]*?)\r?\n--/)
-      const target = field ? field[1].trim() || '/' : '/'
-      if (!inSessionRoot(target)) {
+      const bound = q.get('task')
+      const boundTask = bound ? transfers.get(bound) : null
+      if (boundTask && !inSessionRoot(boundTask.target)) {
         return { status: 403, code: 'out_of_scope', message: '超出账号的根文件夹' }
       }
+      const text = (await readBody()).toString('utf8')
       const safeSubPath = safeUploadSubPath
       const fileNameOf = (raw) => {
         let decoded = raw
@@ -1271,24 +1271,17 @@ const server = createServer(async (req, res) => {
       return ok(res, { task_id: task.id, name, skip: [] })
     }
     if (p === '/api/upload' && req.method === 'POST') {
+      // 数据请求只认 begin 登记过的任务（?task=）
+      const bound = q.get('task')
+      if (!bound) return bad(res, 400, '缺少上传任务：请先登记上传清单')
+      const task = transfers.get(bound)
+      if (!task) return bad(res, 404, '上传任务不存在')
       const body = await readBody()
-      // 粗略解析 multipart 中的 filename 只为取任务名；与真实后端一致：每个请求一个任务
       const text = body.toString('latin1')
       const names = [...text.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])
       if (!names.length) return bad(res, 400, '未找到文件字段')
-      // 登记过的任务（?task=）：数据是流给它的，不再另建
-      const bound = q.get('task')
-      if (bound && transfers.has(bound)) {
-        transfers.get(bound).status = 'running'
-        return ok(res, { task_id: bound })
-      }
-      // 未登记的旧形态请求：multipart 里的 path 字段就是云端目标目录（拿不到按根）
-      const utf8 = body.toString('utf8')
-      const field = utf8.match(/name="path"\r?\n\r?\n([\s\S]*?)\r?\n--/)
-      const target = field ? field[1].trim() || '/' : '/'
-      const name = names.length === 1 ? decodeURIComponent(names[0]) : `上传 ${names.length} 个文件`
-      const task = makeTask(name, 15 * 1024 * 1024, 'upload', target)
-      return ok(res, { task_id: task.id })
+      task.status = 'running'
+      return ok(res, { task_id: bound })
     }
     if (p === '/api/upload/local' && req.method === 'POST') {
       const body = await readJson()

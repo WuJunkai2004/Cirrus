@@ -135,21 +135,34 @@ const json = (method, path, value, headers = {}, port = PORT) =>
     body: value === undefined ? undefined : JSON.stringify(value),
   })
 /**
- * multipart 上传（与前端 api/uploads.ts 同形态：path / force / files 字段）。
- * POST 只落临时盘并返回 task_id；离线实例的云端上传在后台失败，任务本身存在。
+ * 两步上传（与前端 api/uploads.ts 同形态：先登记、再发文件 parts）。
+ * 数据请求只落临时盘并返回 task_id；离线实例的云端上传在后台失败，任务本身存在。
  */
-function uploadRaw(remoteDir, extraHeaders, filename) {
+async function uploadRaw(remoteDir, extraHeaders, filename) {
+  const payload = 'diag upload'
+  const begun = await raw('POST', '/api/upload/begin', {
+    headers: { 'content-type': 'application/json', ...extraHeaders },
+    body: JSON.stringify({
+      path: remoteDir,
+      force: false,
+      files: [{ name: filename, size: Buffer.byteLength(payload) }],
+    }),
+  })
+  if (begun.status !== 200) return begun
+  let taskId = null
+  try {
+    taskId = JSON.parse(begun.text)?.task_id ?? null
+  } catch {
+    /* 形态问题由断言报告 */
+  }
+  if (!taskId) return begun
   const boundary = '----cirrusdiagupload'
   const body = Buffer.from(
     `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="path"\r\n\r\n${remoteDir}\r\n` +
-      `--${boundary}\r\n` +
-      `Content-Disposition: form-data; name="force"\r\n\r\nfalse\r\n` +
-      `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="files"; filename="${filename}"\r\n` +
-      `Content-Type: text/plain\r\n\r\ndiag upload\r\n--${boundary}--\r\n`
+      `Content-Type: text/plain\r\n\r\n${payload}\r\n--${boundary}--\r\n`
   )
-  return raw('POST', '/api/upload', {
+  return raw('POST', `/api/upload?task=${encodeURIComponent(taskId)}`, {
     headers: {
       'content-type': `multipart/form-data; boundary=${boundary}`,
       'content-length': String(body.length),
@@ -869,8 +882,6 @@ async function accountChecks() {
   check('没有 web-upload：POST /api/files/mkdir → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
   r = await raw('GET', '/api/recycle', asAccount(webAcc))
   check('没有 web-delete：GET /api/recycle → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
-  r = await uploadRaw(`${ACC_ROOT}/`, asAccount(webAcc).headers, 'no-permission.txt')
-  check('没有 web-upload：POST /api/upload → 403 forbidden', denied(r), `${r.status} ${r.text.slice(0, 60)}`)
 
   /** 以账号身份经穿透代理发一个 JSON 请求 */
   const accJson = (a, method, path, value) =>
@@ -989,9 +1000,9 @@ async function accountChecks() {
     )
   }
 
-  // ⑧ 账号会话的传输列表只含它自己发起的任务：主人（本机直连）先建一个上传任务
-  //    （离线实例只有上传能真的建出任务：POST 只落临时盘，云端上传在后台失败不影响任务存在）
-  r = await uploadRaw('/', {}, 'owner-task.txt')
+  // ⑧ 账号会话的传输列表只含它自己发起的任务：主人（本机直连）先登记一个下载任务
+  //    （POST /api/downloads 只登记 pending，不碰云端，离线实例也能建出任务）
+  r = await json('POST', '/api/downloads', { remote_path: '/owner-task.txt' })
   let ownerTaskId = null
   try {
     ownerTaskId = JSON.parse(r.text)?.task_id ?? null
@@ -999,7 +1010,7 @@ async function accountChecks() {
     /* 形态问题由断言报告 */
   }
   check(
-    '主人（本机直连）上传任务创建成功',
+    '主人（本机直连）下载任务创建成功',
     !r.reset && r.status === 200 && !!ownerTaskId,
     `${r.status} ${r.text.slice(0, 60)}`
   )
@@ -1023,10 +1034,9 @@ async function accountChecks() {
     !r.reset && r.status === 200 && !accIds.includes(ownerTaskId),
     `账号可见 ${accIds.length} 个`
   )
-  // 账号（带 web-delete，不过覆盖闸）自己发起的任务在列表里、主人的仍不在。
-  // 不用只上传账号：它的上传要先过覆盖闸，离线实例判不了同名就拒了、建不出任务（见 ⑥b）。
+  // 账号自己发起的任务在列表里、主人的仍不在（下载登记同样按发起账号隔离）。
   {
-    r = await uploadRaw(`${ACC_ROOT}/`, asAccount(deleteAcc).headers, 'acc-task.txt')
+    r = await accJson(deleteAcc, 'POST', '/api/downloads', { remote_path: `${ACC_ROOT}/acc-task.txt` })
     let accTaskId = null
     try {
       accTaskId = JSON.parse(r.text)?.task_id ?? null
@@ -1059,7 +1069,7 @@ async function accountChecks() {
         `账号可见 ${upOwn.length} 个`
       )
     } else {
-      skip('账号自己的任务在列表里、主人的不在', `账号发起上传被拒（${r.status}），无法构造`)
+      skip('账号自己的任务在列表里、主人的不在', `账号登记下载被拒（${r.status}），无法构造`)
     }
   }
 

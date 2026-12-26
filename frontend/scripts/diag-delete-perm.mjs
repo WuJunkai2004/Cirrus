@@ -94,15 +94,12 @@ const asBasic = (username, password) => ({
 })
 
 /**
- * multipart 上传（与前端 api/uploads.ts 同形态：path / force / files 字段）。
- * `files` 的每一项是 [文件名（可带相对子路径）, 内容]。`task` 给了就是流给登记过的任务（?task=）。
+ * 两步上传的数据请求：把文件 parts 流给登记好的任务（?task=）。
+ * `files` 的每一项是 [文件名（可带相对子路径）, 内容]。
  */
-function upload(remoteDir, files, { force = false, account, task } = {}) {
+function sendData(files, { account, task }) {
   const boundary = '----cirrusdiagdeleteperm'
-  const parts = [
-    `--${boundary}\r\nContent-Disposition: form-data; name="path"\r\n\r\n${remoteDir}\r\n`,
-    `--${boundary}\r\nContent-Disposition: form-data; name="force"\r\n\r\n${force ? 'true' : 'false'}\r\n`,
-  ]
+  const parts = []
   for (const [filename, content] of files) {
     parts.push(
       `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${filename}"\r\n` +
@@ -111,7 +108,7 @@ function upload(remoteDir, files, { force = false, account, task } = {}) {
   }
   parts.push(`--${boundary}--\r\n`)
   const body = Buffer.from(parts.join(''), 'utf8')
-  return raw('POST', task ? `/api/upload?task=${encodeURIComponent(task)}` : '/api/upload', {
+  return raw('POST', `/api/upload?task=${encodeURIComponent(task)}`, {
     viaProxy: Boolean(account),
     headers: {
       'content-type': `multipart/form-data; boundary=${boundary}`,
@@ -166,17 +163,9 @@ async function names(dirPath, account, kind) {
   }
 }
 const denied = (r) => !r.reset && r.status === 403 && r.text.includes('"forbidden"')
-/** 发一个上传并等它结束：返回 { res, task }（任务没建出来或没等到终态时 task 为 null）。 */
+/** 发一个两步上传并等它结束：返回 { res, plan, data, task }（res 是登记响应）。 */
 async function uploadAndWait(remoteDir, files, opts = {}) {
-  const res = await upload(remoteDir, files, opts)
-  let id = null
-  try {
-    id = JSON.parse(res.text)?.task_id ?? null
-  } catch {
-    /* 形态问题由断言报告 */
-  }
-  const task = id ? await waitTask(id, opts.account) : null
-  return { res, task }
+  return beginStream(remoteDir, files, opts)
 }
 /**
  * 新前端的两步上传：先登记（POST /api/upload/begin），建了任务就把没被跳过的文件流给它
@@ -204,7 +193,7 @@ async function beginStream(remoteDir, files, { force = false, account, feedAs } 
   if (res.reset || res.status !== 200 || !plan?.task_id) return { res, plan, data: null, task: null }
   const rest = files.filter(([name]) => !plan.skip.includes(name))
   // `feedAs`：换一个身份去喂数据（任务只认登记它的会话）
-  const data = await upload(remoteDir, rest, { force, account: feedAs ?? account, task: plan.task_id })
+  const data = await sendData(rest, { account: feedAs ?? account, task: plan.task_id })
   // 数据没被收下（身份不对等）：任务没人喂，到点自己作废，这里不等它
   if (data.reset || data.status !== 200) return { res, plan, data, task: null }
   return { res, plan, data, task: await waitTask(plan.task_id, account) }
@@ -435,17 +424,6 @@ try {
     r = await json('POST', '/api/files/mkdir', { path: `${TMP}/${P}u-dir` }, true, asBasic(A.name, A.password))
     check('新建文件夹 → 200（mkdir 归上传权限）', !r.reset && r.status === 200, `${r.status} ${r.text.slice(0, 60)}`)
 
-    const before = await names(TMP)
-    let up1 = await upload(TMP, [[`${P}seed.txt`, 'tamper']], { account: A })
-    check(
-      '上传已存在的名字 → 403 forbidden，提示已有同名条目',
-      denied(up1) && /同名/.test(up1.text),
-      `${up1.status} ${up1.text.slice(0, 100)}`
-    )
-    check('被拒的上传没有建出任务', JSON.stringify(await taskIds(A)) === '[]', JSON.stringify(await taskIds(A)))
-    got = await names(TMP)
-    check('被拒后目录内容没变', JSON.stringify(got) === JSON.stringify(before), `${before?.length} → ${got?.length} 项`)
-
     let u1 = await uploadAndWait(TMP, [[`${P}u-new.txt`, 'fresh']], { account: A })
     check(
       '上传新名字 → 200 且任务成功',
@@ -454,24 +432,6 @@ try {
     )
     got = await names(TMP)
     check('新文件出现在目录里', Array.isArray(got) && got.includes(`${P}u-new.txt`), String(got))
-
-    let up2 = await upload(TMP, [[`${P}u-new.txt`, 'again']], { account: A })
-    check('自己刚传的文件再传一次（同名）→ 403 forbidden', denied(up2), `${up2.status} ${up2.text.slice(0, 80)}`)
-
-    let up3 = await upload(
-      TMP,
-      [
-        [`${P}u-multi.txt`, 'fresh'],
-        [`${P}seed.txt`, 'tamper'],
-      ],
-      { account: A }
-    )
-    check('多文件里有一个撞名 → 整个请求 403', denied(up3), `${up3.status} ${up3.text.slice(0, 80)}`)
-    got = await names(TMP)
-    check('整批被拒：没撞名的那一个也没传', Array.isArray(got) && !got.includes(`${P}u-multi.txt`), String(got))
-
-    let up4 = await upload(TMP, [[`${P}seed.txt`, 'tamper']], { account: A, force: true })
-    check('带 force 也不豁免 → 403 forbidden', denied(up4), `${up4.status} ${up4.text.slice(0, 80)}`)
 
     // 目录上传：文件名带相对子路径。顶层文件夹 sub 已存在，里面是新名字 → 放行，且必须落在 sub 里
     let u2 = await uploadAndWait(TMP, [[`sub/${P}u-in-sub.txt`, 'in sub']], { account: A })
@@ -490,8 +450,6 @@ try {
         !inTop.includes(`${P}u-in-sub.txt`),
       `sub: ${String(inSub)}；顶层: ${String(inTop)}`
     )
-    let up5 = await upload(TMP, [[`sub/${P}u-in-sub.txt`, 'again']], { account: A })
-    check('目录上传里子路径同名 → 403 forbidden', denied(up5), `${up5.status} ${up5.text.slice(0, 80)}`)
     // 新的一层子目录（云端还不存在）：里面是新名字 → 放行
     let u3 = await uploadAndWait(TMP, [[`newdir/${P}u-in-new.txt`, 'in new']], { account: A })
     check(
@@ -682,9 +640,12 @@ try {
       asBasic(C.name, C.password)
     )
     check('删除目录 → 200（行为不变）', !r.reset && r.status === 200, `${r.status} ${r.text.slice(0, 80)}`)
-    let c1 = await upload(TMP, [[`${P}seed.txt`, 'v3']], { account: C, force: true })
-    check('上传已存在的名字不过闸 → 200', !c1.reset && c1.status === 200, `${c1.status} ${c1.text.slice(0, 60)}`)
-    if (c1.status === 200) await waitTask(JSON.parse(c1.text).task_id, C)
+    let c1 = await beginStream(TMP, [[`${P}seed.txt`, 'v3']], { account: C, force: true })
+    check(
+      '上传已存在的名字不过闸 → 200',
+      !c1.res.reset && c1.res.status === 200,
+      `${c1.res.status} ${c1.res.text.slice(0, 60)}`
+    )
 
     // ---------- D. 根是 / 的删除账号：回收站可用（只读列举，不打印内容）----------
     console.log('—— D 回收站（根 = /）——')

@@ -1,14 +1,14 @@
 // 一次性端到端：传输进度是否单调——三条「每个文件开工时才登记总量」的链路，改完预登记额度后跑：
-//   ① multipart 上传（旧形态：一次请求整批落盘再传，POST /api/upload 不带 task）
+//   ① multipart 上传（两步：POST /api/upload/begin 登记，再 POST /api/upload?task= 流式发数据）
 //   ② 本机目录上传（POST /api/upload/local，库自己递归整棵目录）
 //   ③ 多选「下载到…」（POST /api/downloads/local，条目之间）
 // 逐个登记时每传完一个文件「已传」都恰好追平「总量」，进度条反复跳到 100% 再回落；
 // 现在整批的大小开工前就登记，总量从头到尾不变、百分比单调不减。
 // ① 顺带锁定「目录拖拽上传时不同子目录的同名文件不互相覆盖」（临时落盘路径曾经撞车）。
-// ④ 浏览器上传的新形态（先 POST /api/upload/begin 登记，再 POST /api/upload?task= 流式发数据）：
-//    服务器边收边传——盯着它暂存目录的峰值，任何时刻不超过暂存额度；发到一半断开后再拖入
-//    同一批，已传的被跳过、只传剩下的；同名不同大小的冲突；登记后不发数据的任务到点作废。
-//    改 api/upload.rs 的 begin / stream / Staging 后跑。
+// ④ 浏览器上传的完整形态（登记 → 流式）的暂存额度：服务器边收边传——盯着它暂存目录的峰值，
+//    任何时刻不超过暂存额度；发到一半断开后再拖入同一批，已传的被跳过、只传剩下的；
+//    同名不同大小的冲突；登记后不发数据的任务到点作废。改 api/upload.rs 的 begin / stream /
+//    Staging 后跑。
 // ⑤ 带哈希的流式直传（begin 清单条目可带 sha256）：带哈希的文件字节经内存管道直接进库的
 //    upload_stream，服务器磁盘不落文件、不占暂存额度；云端按哈希秒传时库不读输入，任务备注
 //    写「N 项秒传」。哈希不符 / 字段比清单小 → 该文件失败、云端无条目；字段比清单大 → 整个
@@ -257,10 +257,6 @@ async function streamData(dir, files, taskId, { abortAt = Infinity } = {}) {
   const boundary = `----cirrusdiag${TS}`
   let sent = 0
   async function* parts() {
-    yield encoder.encode(
-      `--${boundary}\r\nContent-Disposition: form-data; name="path"\r\n\r\n${dir}\r\n` +
-        `--${boundary}\r\nContent-Disposition: form-data; name="force"\r\n\r\nfalse\r\n`
-    )
     for (const f of files) {
       yield encoder.encode(
         `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${f.name}"\r\n` +
@@ -320,17 +316,19 @@ try {
   const extras = ['e1.bin', 'e2.bin', 'e3.bin'].map((name) => ({ name: `乙/${name}`, data: sample() }))
   const batch = [...top, { name: `甲/${SAME}`, data: SAME_A }, { name: `乙/${SAME}`, data: SAME_B }, ...extras]
   const mpTotal = batch.reduce((s, f) => s + f.data.length, 0)
-  const form = new FormData()
-  form.append('path', MP_DIR)
-  form.append('force', 'false')
-  for (const f of batch) form.append('files', new Blob([f.data]), f.name)
-  const mp = await api('POST', '/api/upload', form)
+  const mp = await begin(MP_DIR, batch)
   check(
-    'POST /api/upload → 200 + task_id',
+    'POST /api/upload/begin → 200 + task_id',
     mp.status === 200 && typeof mp.json?.task_id === 'string',
     `${mp.status} ${mp.json?.message ?? ''}`
   )
   if (mp.json?.task_id) {
+    const data = await streamData(MP_DIR, batch, mp.json.task_id)
+    check(
+      'POST /api/upload?task= → 200 + task_id',
+      data.status === 200 && data.json?.task_id === mp.json.task_id,
+      `${data.status} ${data.json?.message ?? ''}`
+    )
     const run = await waitTask(mp.json.task_id)
     printRows(run.rows, run.t0)
     checkMonotonic('① multipart 上传', run, mpTotal)
@@ -704,10 +702,6 @@ try {
       const boundary = `----cirrusdiag${TS}h${Math.random().toString(36).slice(2)}`
       let sent = 0
       async function* parts() {
-        yield encoder.encode(
-          `--${boundary}\r\nContent-Disposition: form-data; name="path"\r\n\r\n${target}\r\n` +
-            `--${boundary}\r\nContent-Disposition: form-data; name="force"\r\n\r\nfalse\r\n`
-        )
         for (const f of entries) {
           yield encoder.encode(
             `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${f.name}"\r\n` +
